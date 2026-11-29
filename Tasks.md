@@ -11,9 +11,10 @@
   - Functions taking `Arena<?own>` work on both and preserve the caller's exact state with zero monomorphization, keeping headers small and avoiding complex `byref` lowering.
 - [x] **Exhaustive choice `switch` + `CE_UNREACHABLE()`**: Compiler verifies all variants are handled and emits `CE_UNREACHABLE()` so `gcc -Werror=return-type` stays happy.
 - [x] **Choice-propagation enforcement + `boundary` keyword**: Any function calling a `choice`-returning function must return a `choice` itself unless explicitly marked `boundary` (for entry points like `main`/`WinMain`, C ABI callbacks, or error sinks). Discarding any `choice` return value is also a compile error.
+- [x] **Split handles backed by a caller-provided `Arena`**: When one underlying OS resource must be split into independent linear handles (e.g., `Socket<Readable>` + `Socket<Writeable>` that can finish in separate contexts/threads):
+  > **Pattern Callout (Arena-Backed Shared Control Block):** Uncommon in general, but when two linear handles share one OS handle and close independently, have the caller pass an explicit `Arena<?own>` (e.g., a pre-allocated static buffer `Arena<External>`, or a freelist `Pool` for long-lived servers) to allocate a tiny shared control block (`{ fd, open_halves }`). Higher RAII statically proves each linear half decrements `open_halves` (`2 → 1 → 0`) **exactly once**, so the final close runs once with zero leaks, zero double-close, zero hidden globals, and zero `malloc`. (See [winsock_demo.ce](file:///e:/projects/c_extended/examples/winsock_demo.ce).)
 
 ## 1. Language & Syntax Decisions to Review
-- [ ] **Joining split handles on close**: In real OS sockets (where `Readable` and `Writeable` share one underlying `fd`), explore whether `shutdown(SHUT_RD)` / `shutdown(SHUT_WR)` + a refcount/join or a closing token is best so `close(fd)` happens exactly once after both halves finish.
 - [ ] **Struct unpacking / partial field consumption**: Define clean syntax for taking apart a `linear struct` that owns multiple linear fields so fields can be consumed individually.
 - [ ] **Scoping `transition()` and `forget()`**: Decide whether `transition()` / `forget()` should be allowed anywhere or restricted to the module/file that defines the `linear struct`.
 
