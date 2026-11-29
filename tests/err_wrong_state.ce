@@ -1,0 +1,9 @@
+linear struct Socket<Readable, Writeable, Errored> { int fd; };
+extern Socket<Readable> get_reader(void);
+extern void sock_write(Socket<Writeable> s);
+extern void sock_close(Socket<_> s);
+
+void bad(void) {
+    Socket<Readable> r = get_reader();
+    sock_write(r); /* ERROR: wrong typestate */
+}

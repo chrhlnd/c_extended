@@ -1,0 +1,159 @@
+#include <stdio.h>
+#include <stddef.h>
+#include <stdlib.h>
+
+extern int printf(const char *fmt, ...);
+extern void *malloc(size_t size);
+extern void free(void *ptr);
+
+/* One single Arena struct (24-byte header), two compile-time ownership states:
+ *   Owned    -> backed by heap memory; MUST end in arena_destroy() (calls free)
+ *   External -> backed by static/stack memory; MUST end in arena_release() (no free)
+ *
+ * Functions taking Arena<?own> work on BOTH states and preserve S,
+ * compiling down to a single plain C function with zero monomorphization. */
+linear struct Arena<Owned, External> {
+    char *base;
+    size_t cap;
+    size_t offset;
+    int live_blocks;
+};
+
+linear struct Block {
+    void *ptr;
+    size_t len;
+};
+
+/* Heap-backed constructor -> Arena<Owned> */
+linear choice {
+    Ok  { Arena<Owned> arena; };
+    Oom {};
+}
+arena_create(size_t cap) {
+    char *mem = (char *)malloc(cap);
+    if (!mem) {
+        return Oom {};
+    }
+    return Ok {
+        .arena = Arena<Owned>{ .base = mem, .cap = cap, .offset = 0, .live_blocks = 0 }
+    };
+}
+
+/* Pre-allocated / static-buffer constructor -> Arena<External> (will NOT be freed) */
+Arena<External> arena_from_buffer(void *buf, size_t cap) {
+    return Arena<External>{ .base = (char *)buf, .cap = cap, .offset = 0, .live_blocks = 0 };
+}
+
+/* Explicit ownership adoption -> Arena<Owned> (caller transfers heap ownership) */
+Arena<Owned> arena_adopt(void *buf, size_t cap) {
+    return Arena<Owned>{ .base = (char *)buf, .cap = cap, .offset = 0, .live_blocks = 0 };
+}
+
+/* Polymorphic over S (Owned or External) — returns the EXACT same state S! */
+linear choice {
+    Ok  { Arena<?own> arena; Block block; };
+    Oom { Arena<?own> arena; };
+}
+arena_alloc(Arena<?own> a, size_t n) {
+    if (a.offset + n > a.cap) {
+        return Oom { .arena = a };
+    }
+    Block b = Block { .ptr = a.base + a.offset, .len = n };
+    a.offset += n;
+    a.live_blocks = a.live_blocks + 1;
+    return Ok { .arena = a, .block = b };
+}
+
+Arena<?own> arena_free(Arena<?own> a, Block b) {
+    a.live_blocks = a.live_blocks - 1;
+    forget(b);
+    return a;
+}
+
+/* Only Owned arenas can be destroyed (freeing heap memory) */
+void arena_destroy(Arena<Owned> a) {
+    printf("[Owned]    destroy: free(%p), used=%zu/%zu, live_blocks=%d\n",
+           (void *)a.base, a.offset, a.cap, a.live_blocks);
+    free(a.base);
+    forget(a);
+}
+
+/* Only External arenas can be released (does NOT call free) */
+void arena_release(Arena<External> a) {
+    printf("[External] release: keeping static/stack buffer, used=%zu/%zu, live_blocks=%d\n",
+           a.offset, a.cap, a.live_blocks);
+    forget(a);
+}
+
+/* Shared workload function: doesn't care if the Arena is Owned or External! */
+linear choice {
+    Ok  { Arena<?own> arena; };
+    Oom { Arena<?own> arena; };
+}
+do_work(Arena<?own> a) {
+    arena_alloc.Result r1 = arena_alloc(a, 64);
+    switch (r1) {
+        case Oom(a_oom):
+            return Oom { .arena = a_oom };
+        case Ok(a1, b1): {
+            arena_alloc.Result r2 = arena_alloc(a1, 128);
+            switch (r2) {
+                case Oom(a_oom2):
+                    printf("second alloc OOM (freeing b1 first)\n");
+                    a_oom2 = arena_free(a_oom2, b1);
+                    return Oom { .arena = a_oom2 };
+                case Ok(a2, b2):
+                    printf("Allocated blocks: %zu and %zu bytes\n", b1.len, b2.len);
+                    a2 = arena_free(a2, b2);
+                    a2 = arena_free(a2, b1);
+                    return Ok { .arena = a2 };
+            }
+        }
+    }
+}
+
+static char g_static_backing[512];
+
+boundary int main(void) {
+    int rc1 = -1;
+    int rc2 = -1;
+
+    printf("--- 1. Dynamic heap arena (Arena<Owned>) ---\n");
+    arena_create.Result cr = arena_create(1024);
+    switch (cr) {
+        case Oom:
+            printf("arena_create OOM\n");
+            return 1;
+        case Ok(heap_arena): {
+            do_work.Result w = do_work(heap_arena);
+            switch (w) {
+                case Ok(a):
+                    arena_destroy(a); /* Owned -> must destroy */
+                    rc1 = 0;
+                    break;
+                case Oom(a):
+                    arena_destroy(a);
+                    rc1 = -1;
+                    break;
+            }
+            break;
+        }
+    }
+
+    printf("\n--- 2. Static pre-allocated arena (Arena<External>) ---\n");
+    Arena<External> ext_arena = arena_from_buffer(g_static_backing, sizeof(g_static_backing));
+    do_work.Result w2 = do_work(ext_arena);
+    switch (w2) {
+        case Ok(a):
+            arena_release(a); /* External -> must release, CANNOT call arena_destroy! */
+            rc2 = 0;
+            break;
+        case Oom(a):
+            arena_release(a);
+            rc2 = -1;
+            break;
+    }
+
+    printf("\nDone: rc1=%d rc2=%d\n", rc1, rc2);
+    return (rc1 == 0 && rc2 == 0) ? 0 : 1;
+}

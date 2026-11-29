@@ -1,0 +1,9 @@
+linear struct Handle { int fd; };
+extern Handle open_h(void);
+extern void close_h(Handle h);
+
+void bad(void) {
+    Handle h = open_h();
+    h = open_h(); /* ERROR: overwrite live linear variable */
+    close_h(h);
+}

@@ -1,0 +1,78 @@
+$ErrorActionPreference = "Stop"
+
+New-Item -ItemType Directory -Force -Path build | Out-Null
+
+$passed = 0
+$failed = 0
+
+Write-Host "=== Positive End-to-End Tests (transpile -> gcc -Wall -Wextra -Werror -> run) ===" -ForegroundColor Cyan
+$examples = @(
+    @{ File = "examples/socket_demo.ce";  Libs = @() },
+    @{ File = "examples/arena_demo.ce";   Libs = @() },
+    @{ File = "examples/winsock_demo.ce"; Libs = @("-lws2_32") }
+)
+foreach ($ex in $examples) {
+    $path = $ex.File
+    $libs = $ex.Libs
+    $name = [System.IO.Path]::GetFileNameWithoutExtension($path)
+    $outC = "build/$name.c"
+    $outExe = "build/$name.exe"
+
+    .\ce.exe $path -o $outC
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "[FAIL] $path (ce failed)" -ForegroundColor Red
+        $failed++
+        continue
+    }
+
+    gcc -std=c99 -Wall -Wextra -Werror $outC -o $outExe @libs
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "[FAIL] $path (gcc failed)" -ForegroundColor Red
+        $failed++
+        continue
+    }
+
+    & ".\$outExe"
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "[FAIL] $path (runtime exit $LASTEXITCODE)" -ForegroundColor Red
+        $failed++
+        continue
+    }
+
+    Write-Host "[PASS] $path" -ForegroundColor Green
+    $passed++
+}
+
+Write-Host "`n=== Negative Static Checker Tests (must reject with expected diagnostic) ===" -ForegroundColor Cyan
+$negTests = @(
+    @{ File = "tests/err_leak_return.ce";          Expect = "leaked at return" },
+    @{ File = "tests/err_leak_branch.ce";          Expect = "inconsistent linear state" },
+    @{ File = "tests/err_double_consume.ce";       Expect = "double consume" },
+    @{ File = "tests/err_use_after_consume.ce";    Expect = "use of consumed linear variable" },
+    @{ File = "tests/err_wrong_state.ce";          Expect = "wrong typestate" },
+    @{ File = "tests/err_overwrite_live.ce";       Expect = "cannot overwrite live linear variable" },
+    @{ File = "tests/err_non_exhaustive.ce";       Expect = "non-exhaustive switch" },
+    @{ File = "tests/err_discard_linear_ret.ce";   Expect = "discarded without being consumed" },
+    @{ File = "tests/err_loop_consume_mismatch.ce";Expect = "inconsistent linear state" },
+    @{ File = "tests/err_goto_leak.ce";            Expect = "inconsistent linear state" },
+    @{ File = "tests/err_unknown_fn.ce";           Expect = "undeclared function" },
+    @{ File = "tests/err_free_external_arena.ce";  Expect = "wrong typestate" },
+    @{ File = "tests/err_missing_boundary.ce";     Expect = "must return a choice or be marked 'boundary'" }
+)
+
+$ErrorActionPreference = "Continue"
+foreach ($t in $negTests) {
+    $output = (& .\ce.exe $t.File --check-only 2>&1 | Out-String -Width 4096)
+    $code = $LASTEXITCODE
+    if ($code -ne 0 -and $output -match [regex]::Escape($t.Expect)) {
+        Write-Host "[PASS] $($t.File) -> $($output.Trim().Split("`n")[0])" -ForegroundColor Green
+        $passed++
+    } else {
+        Write-Host "[FAIL] $($t.File) (exit=$code, expected '$($t.Expect)')" -ForegroundColor Red
+        Write-Host $output
+        $failed++
+    }
+}
+
+Write-Host "`n=== Summary: $passed passed, $failed failed ===" -ForegroundColor Cyan
+if ($failed -gt 0) { exit 1 }

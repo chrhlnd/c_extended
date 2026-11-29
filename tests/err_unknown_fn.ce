@@ -1,0 +1,3 @@
+int bad(void) {
+    return undeclared_helper(42); /* ERROR: undeclared function */
+}

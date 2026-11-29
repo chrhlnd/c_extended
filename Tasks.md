@@ -1,0 +1,35 @@
+# `ce` (C Extended) — Next Steps & Discussion Tasks
+
+## Locked-In Design (Implemented in v0.1)
+- [x] **Function-scoped result types (`<fn>.Result`)**: Inline `linear choice { ... } fn_name(...)` lowers to `<fn_name>_Result` with namespaced tags `<fn_name>_Result_<Variant>`. Unqualified `return Ok { ... };` resolves against the enclosing function's result choice.
+- [x] **Pure consume-and-return linearity (no `borrow` / `consume` keywords)**: Passing a linear value to a function always consumes it; state transitions return the resource in `<fn>.Result`.
+- [x] **Split stream handles (`Socket<Readable>` + `Socket<Writeable>`)**: `socket_accept` returns independent linear read and write handles, eliminating `ReadClosed`/`WriteClosed` sub-types.
+- [x] **3-way ownership pattern with `<?var>` state polymorphism (`<Owned, External>`)**:
+  1. `create(...)` → `<Owned>` (managed allocation, must end in `destroy`)
+  2. `from_buffer(p, ...)` → `<External>` (uses static/stack/external memory without owning it, must end in `release`)
+  3. `adopt(p, ...)` → `<Owned>` (explicitly takes ownership of an external allocation, must end in `destroy`)
+  - Functions taking `Arena<?own>` work on both and preserve the caller's exact state with zero monomorphization, keeping headers small and avoiding complex `byref` lowering.
+- [x] **Exhaustive choice `switch` + `CE_UNREACHABLE()`**: Compiler verifies all variants are handled and emits `CE_UNREACHABLE()` so `gcc -Werror=return-type` stays happy.
+- [x] **Choice-propagation enforcement + `boundary` keyword**: Any function calling a `choice`-returning function must return a `choice` itself unless explicitly marked `boundary` (for entry points like `main`/`WinMain`, C ABI callbacks, or error sinks). Discarding any `choice` return value is also a compile error.
+
+## 1. Language & Syntax Decisions to Review
+- [ ] **Joining split handles on close**: In real OS sockets (where `Readable` and `Writeable` share one underlying `fd`), explore whether `shutdown(SHUT_RD)` / `shutdown(SHUT_WR)` + a refcount/join or a closing token is best so `close(fd)` happens exactly once after both halves finish.
+- [ ] **Struct unpacking / partial field consumption**: Define clean syntax for taking apart a `linear struct` that owns multiple linear fields so fields can be consumed individually.
+- [ ] **Scoping `transition()` and `forget()`**: Decide whether `transition()` / `forget()` should be allowed anywhere or restricted to the module/file that defines the `linear struct`.
+
+## 2. Checker Hardening & Edge Cases
+- [ ] **Short-circuiting boolean expressions (`&&`, `||`)**: Flag conditional linear consumption inside the RHS of `a && consume_it(x)`.
+- [ ] **Multi-file / shared interface story**: Add a `.ceh` (or `#import "socket.ceh"`) mechanism so `linear struct`, inline `<fn>.Result` prototypes, and `extern` signatures can be shared across `.ce` files.
+- [ ] **Richer diagnostics**: Show the offending source line + caret (`^`) and, for branch-merge mismatches, print both the consumed line and the merge line.
+- [ ] **Contagious linearity tests**: Add explicit tests for structs containing linear structs/choices by value.
+
+## 3. High-Leverage Next Features
+- [x] **Real Winsock2 / POSIX socket demo**: Built [winsock_demo.ce](file:///e:/projects/c_extended/examples/winsock_demo.ce) wrapping real `ws2_32` TCP loopback sockets with a user-preallocated 4 KB static `Arena<External>`, split `Readable`/`Writeable` streams, and linear `WsaCtx`.
+- [ ] **Parameterized `defer`**: Support `defer arena_free(a, blk);` lowering to C before `return`/`break`/`goto` and satisfying the linear checker.
+- [ ] **Driver mode (`ce build`)**: Invoke `gcc`/`clang` directly and clean up intermediate `.c` files unless `-o` / `--emit-c` is passed.
+- [ ] **Optional slices (`T[]`)**: Fat pointers `{ T *ptr; size_t len; }` with opt-in bounds checks for debug/audit builds.
+
+## 4. Compiler Internals & C99 Coverage
+- [ ] **Arena memory management**: Replace per-node `malloc`/`calloc` in the frontend with a bump arena.
+- [ ] **Broader C99 parser coverage**: Add `do { ... } while (...)`, multi-variable declarations (`int a = 1, b = 2;`), bitwise assignment operators (`|=`, `&=`, `^=`, `<<=`, `>>=`), and function pointer types.
+- [ ] **Expanded test suite**: Add tests for nested `switch`-inside-`while`, `continue` inside `for` with linear vars, and `goto` jumping backward/forward across scopes.

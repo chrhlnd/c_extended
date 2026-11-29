@@ -1,0 +1,487 @@
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <stdio.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+
+extern type SOCKET;
+extern type WSADATA;
+extern type WORD;
+
+extern int printf(const char *fmt, ...);
+extern int snprintf(char *buf, size_t n, const char *fmt, ...);
+extern size_t strlen(const char *s);
+extern int strcmp(const char *a, const char *b);
+extern void *memset(void *p, int v, size_t n);
+
+extern int WSAStartup(WORD version, WSADATA *data);
+extern int WSACleanup(void);
+extern int WSAGetLastError(void);
+extern WORD MAKEWORD(int low, int high);
+extern uint16_t htons(uint16_t hostshort);
+extern uint16_t ntohs(uint16_t netshort);
+extern uint32_t htonl(uint32_t hostlong);
+extern SOCKET socket(int af, int type, int protocol);
+extern int bind(SOCKET s, const struct sockaddr *name, int namelen);
+extern int getsockname(SOCKET s, struct sockaddr *name, int *namelen);
+extern int listen(SOCKET s, int backlog);
+extern SOCKET accept(SOCKET s, struct sockaddr *addr, int *addrlen);
+extern int connect(SOCKET s, const struct sockaddr *name, int namelen);
+extern int send(SOCKET s, const char *buf, int len, int flags);
+extern int recv(SOCKET s, char *buf, int len, int flags);
+extern int shutdown(SOCKET s, int how);
+extern int closesocket(SOCKET s);
+
+/* =========================================================================
+ * Linear Winsock Subsystem Obligation (cannot forget WSACleanup!)
+ * ========================================================================= */
+linear struct WsaCtx {
+    int started;
+};
+
+linear choice {
+    Ok    { WsaCtx wsa; };
+    Error { int err; };
+}
+wsa_init(void) {
+    WSADATA wd;
+    int rc = WSAStartup(MAKEWORD(2, 2), &wd);
+    if (rc != 0) {
+        return Error { .err = rc };
+    }
+    return Ok { .wsa = WsaCtx { .started = 1 } };
+}
+
+void wsa_shutdown(WsaCtx wsa) {
+    WSACleanup();
+    forget(wsa);
+}
+
+/* =========================================================================
+ * Linear Arena<Owned, External> (backed by user's 4 KB static buffer)
+ * ========================================================================= */
+linear struct Arena<Owned, External> {
+    char *base;
+    size_t cap;
+    size_t offset;
+};
+
+Arena<External> arena_from_buffer(void *buf, size_t cap) {
+    return Arena<External>{ .base = (char *)buf, .cap = cap, .offset = 0 };
+}
+
+void arena_release(Arena<External> a) {
+    printf("[Arena] released static buffer (used=%zu/%zu bytes)\n", a.offset, a.cap);
+    forget(a);
+}
+
+linear choice {
+    Ok  { Arena<?own> arena; void *ptr; };
+    Oom { Arena<?own> arena; };
+}
+arena_alloc_raw(Arena<?own> a, size_t n) {
+    size_t aligned = (a.offset + 7) & ~((size_t)7);
+    if (aligned + n > a.cap) {
+        return Oom { .arena = a };
+    }
+    void *p = (void *)(a.base + aligned);
+    a.offset = aligned + n;
+    return Ok { .arena = a, .ptr = p };
+}
+
+/* =========================================================================
+ * Shared Socket Control Block (allocated from the caller's Arena)
+ * ========================================================================= */
+typedef struct SocketCtrl {
+    SOCKET fd;
+    int open_halves;
+} SocketCtrl;
+
+linear struct Socket<Unbound, Listening, Readable, Writeable, Errored> {
+    SocketCtrl *ctrl;
+};
+
+linear choice {
+    Ok      { Arena<?own> arena; Socket<Unbound> sock; };
+    Oom     { Arena<?own> arena; };
+    OsError { Arena<?own> arena; int err; };
+}
+socket_open(Arena<?own> arena) {
+    arena_alloc_raw.Result ar = arena_alloc_raw(arena, sizeof(SocketCtrl));
+    switch (ar) {
+        case Oom(a):
+            return Oom { .arena = a };
+        case Ok(a, mem): {
+            SOCKET fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+            if (fd == INVALID_SOCKET) {
+                return OsError { .arena = a, .err = WSAGetLastError() };
+            }
+            SocketCtrl *ctrl = (SocketCtrl *)mem;
+            ctrl->fd = fd;
+            ctrl->open_halves = 1;
+            return Ok { .arena = a, .sock = Socket<Unbound>{ .ctrl = ctrl } };
+        }
+    }
+}
+
+linear choice {
+    Ok      { Socket<Listening> sock; int port; };
+    Errored { Socket<Errored>   sock; int err; };
+}
+socket_listen_loopback(Socket<Unbound> s, int backlog) {
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(struct sockaddr_in));
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = htons(0); /* ephemeral port */
+
+    if (bind(s.ctrl->fd, (const struct sockaddr *)&addr, (int)sizeof(struct sockaddr_in)) != 0) {
+        return Errored { .sock = transition(s, Socket<Errored>), .err = WSAGetLastError() };
+    }
+    if (listen(s.ctrl->fd, backlog) != 0) {
+        return Errored { .sock = transition(s, Socket<Errored>), .err = WSAGetLastError() };
+    }
+
+    int addrlen = (int)sizeof(struct sockaddr_in);
+    if (getsockname(s.ctrl->fd, (struct sockaddr *)&addr, &addrlen) != 0) {
+        return Errored { .sock = transition(s, Socket<Errored>), .err = WSAGetLastError() };
+    }
+    int port = (int)ntohs(addr.sin_port);
+    printf("[Server] listening on 127.0.0.1:%d\n", port);
+    return Ok { .sock = transition(s, Socket<Listening>), .port = port };
+}
+
+linear choice {
+    Ok      { Socket<Readable> reader; Socket<Writeable> writer; };
+    Errored { Socket<Errored>  sock;   int err; };
+}
+socket_connect_loopback(Socket<Unbound> s, int port) {
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(struct sockaddr_in));
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = htons((uint16_t)port);
+
+    if (connect(s.ctrl->fd, (const struct sockaddr *)&addr, (int)sizeof(struct sockaddr_in)) != 0) {
+        return Errored { .sock = transition(s, Socket<Errored>), .err = WSAGetLastError() };
+    }
+
+    /* Split connected handle into 2 linear streams sharing ctrl */
+    SocketCtrl *ctrl = s.ctrl;
+    ctrl->open_halves = 2;
+    forget(s);
+    return Ok {
+        .reader = Socket<Readable> { .ctrl = ctrl },
+        .writer = Socket<Writeable>{ .ctrl = ctrl }
+    };
+}
+
+linear choice {
+    Ok {
+        Arena<?own>       arena;
+        Socket<Listening> listener;
+        Socket<Readable>  reader;
+        Socket<Writeable> writer;
+    };
+    Oom {
+        Arena<?own>       arena;
+        Socket<Listening> listener;
+    };
+    Errored {
+        Arena<?own>     arena;
+        Socket<Errored> listener;
+        int err;
+    };
+}
+socket_accept(Arena<?own> arena, Socket<Listening> listener) {
+    arena_alloc_raw.Result ar = arena_alloc_raw(arena, sizeof(SocketCtrl));
+    switch (ar) {
+        case Oom(a):
+            return Oom { .arena = a, .listener = listener };
+        case Ok(a, mem): {
+            SOCKET client_fd = accept(listener.ctrl->fd, NULL, NULL);
+            if (client_fd == INVALID_SOCKET) {
+                return Errored {
+                    .arena = a,
+                    .listener = transition(listener, Socket<Errored>),
+                    .err = WSAGetLastError()
+                };
+            }
+            SocketCtrl *ctrl = (SocketCtrl *)mem;
+            ctrl->fd = client_fd;
+            ctrl->open_halves = 2;
+            return Ok {
+                .arena = a,
+                .listener = listener,
+                .reader = Socket<Readable> { .ctrl = ctrl },
+                .writer = Socket<Writeable>{ .ctrl = ctrl }
+            };
+        }
+    }
+}
+
+linear choice {
+    Ok         { Socket<Writeable> sock; int written; };
+    WouldBlock { Socket<Writeable> sock; };
+    Errored    { Socket<Errored>   sock; int err; };
+}
+socket_write(Socket<Writeable> s, const char *buf, int len) {
+    int n = send(s.ctrl->fd, buf, len, 0);
+    if (n < 0) {
+        int err = WSAGetLastError();
+        if (err == WSAEWOULDBLOCK) {
+            return WouldBlock { .sock = s };
+        }
+        return Errored { .sock = transition(s, Socket<Errored>), .err = err };
+    }
+    return Ok { .sock = s, .written = n };
+}
+
+linear choice {
+    Data       { Socket<Readable> sock; int n; };
+    WouldBlock { Socket<Readable> sock; };
+    Eof        { Socket<Readable> sock; };
+    Errored    { Socket<Errored>  sock; int err; };
+}
+socket_read(Socket<Readable> s, char *buf, int cap) {
+    int n = recv(s.ctrl->fd, buf, cap, 0);
+    if (n < 0) {
+        int err = WSAGetLastError();
+        if (err == WSAEWOULDBLOCK) {
+            return WouldBlock { .sock = s };
+        }
+        return Errored { .sock = transition(s, Socket<Errored>), .err = err };
+    }
+    if (n == 0) {
+        return Eof { .sock = s };
+    }
+    return Data { .sock = s, .n = n };
+}
+
+static void ctrl_release_half(SocketCtrl *ctrl, const char *side) {
+    ctrl->open_halves = ctrl->open_halves - 1;
+    if (ctrl->open_halves == 0) {
+        printf("[Socket] %s closed last half -> closesocket()\n", side);
+        closesocket(ctrl->fd);
+    } else {
+        printf("[Socket] %s half shut down (remaining=%d)\n", side, ctrl->open_halves);
+    }
+}
+
+void socket_close_read(Socket<Readable> s) {
+    shutdown(s.ctrl->fd, SD_RECEIVE);
+    ctrl_release_half(s.ctrl, "read");
+    forget(s);
+}
+
+void socket_close_write(Socket<Writeable> s) {
+    shutdown(s.ctrl->fd, SD_SEND);
+    ctrl_release_half(s.ctrl, "write");
+    forget(s);
+}
+
+void socket_close(Socket<Unbound | Listening | Errored> s) {
+    ctrl_release_half(s.ctrl, "handle");
+    forget(s);
+}
+
+/* =========================================================================
+ * Helper: send all bytes over a Writeable stream, then shut down write half
+ * ========================================================================= */
+choice {
+    Ok {};
+    WriteFailed { int err; };
+}
+write_all_and_close(Socket<Writeable> w, const char *msg) {
+    int len = (int)strlen(msg);
+    int offset = 0;
+    while (offset < len) {
+        socket_write.Result r = socket_write(w, msg + offset, len - offset);
+        switch (r) {
+            case Ok(sock, n):
+                offset += n;
+                w = sock;
+                break;
+            case WouldBlock(sock):
+                w = sock;
+                break;
+            case Errored(sock, err):
+                socket_close(sock);
+                return WriteFailed { .err = err };
+        }
+    }
+    socket_close_write(w);
+    return Ok {};
+}
+
+choice {
+    Ok         { int bytes; };
+    ReadFailed { int err; };
+}
+read_all_and_close(Socket<Readable> r, char *out, int cap) {
+    int total = 0;
+    while (total < cap - 1) {
+        socket_read.Result res = socket_read(r, out + total, cap - 1 - total);
+        switch (res) {
+            case Data(sock, n):
+                total += n;
+                r = sock;
+                break;
+            case WouldBlock(sock):
+                r = sock;
+                break;
+            case Eof(sock):
+                out[total] = '\0';
+                socket_close_read(sock);
+                return Ok { .bytes = total };
+            case Errored(sock, err):
+                socket_close(sock);
+                return ReadFailed { .err = err };
+        }
+    }
+    out[total] = '\0';
+    socket_close_read(r);
+    return Ok { .bytes = total };
+}
+
+/* User-preallocated 4 KB static buffer (zero malloc!) */
+static char g_arena_buf[4096];
+
+boundary int main(void) {
+    int exit_code = 1;
+
+    wsa_init.Result wr = wsa_init();
+    switch (wr) {
+        case Error(err):
+            printf("WSAStartup failed: %d\n", err);
+            return 1;
+        case Ok(wsa): {
+            Arena<External> arena = arena_from_buffer(g_arena_buf, sizeof(g_arena_buf));
+
+            /* 1. Open and listen on loopback ephemeral port */
+            socket_open.Result srv_open = socket_open(arena);
+            switch (srv_open) {
+                case Oom(a):
+                    arena_release(a);
+                    wsa_shutdown(wsa);
+                    return 1;
+                case OsError(a, err):
+                    printf("server socket_open failed: %d\n", err);
+                    arena_release(a);
+                    wsa_shutdown(wsa);
+                    return 1;
+                case Ok(a1, srv_unbound): {
+                    socket_listen_loopback.Result lr = socket_listen_loopback(srv_unbound, 8);
+                    switch (lr) {
+                        case Errored(es, err):
+                            printf("listen failed: %d\n", err);
+                            socket_close(es);
+                            arena_release(a1);
+                            wsa_shutdown(wsa);
+                            return 1;
+                        case Ok(listener, port): {
+                            /* 2. Open client socket and connect to loopback */
+                            socket_open.Result cli_open = socket_open(a1);
+                            switch (cli_open) {
+                                case Oom(a2):
+                                    socket_close(listener);
+                                    arena_release(a2);
+                                    wsa_shutdown(wsa);
+                                    return 1;
+                                case OsError(a2, err):
+                                    printf("client socket_open failed: %d\n", err);
+                                    socket_close(listener);
+                                    arena_release(a2);
+                                    wsa_shutdown(wsa);
+                                    return 1;
+                                case Ok(a2, cli_unbound): {
+                                    socket_connect_loopback.Result cr = socket_connect_loopback(cli_unbound, port);
+                                    switch (cr) {
+                                        case Errored(es, err):
+                                            printf("connect failed: %d\n", err);
+                                            socket_close(es);
+                                            socket_close(listener);
+                                            arena_release(a2);
+                                            wsa_shutdown(wsa);
+                                            return 1;
+                                        case Ok(cli_r, cli_w): {
+                                            /* 3. Accept on server -> split Readable + Writeable */
+                                            socket_accept.Result ar = socket_accept(a2, listener);
+                                            switch (ar) {
+                                                case Oom(a3, lst):
+                                                    socket_close_write(cli_w);
+                                                    socket_close_read(cli_r);
+                                                    socket_close(lst);
+                                                    arena_release(a3);
+                                                    wsa_shutdown(wsa);
+                                                    return 1;
+                                                case Errored(a3, lst_err, err):
+                                                    printf("accept failed: %d\n", err);
+                                                    socket_close_write(cli_w);
+                                                    socket_close_read(cli_r);
+                                                    socket_close(lst_err);
+                                                    arena_release(a3);
+                                                    wsa_shutdown(wsa);
+                                                    return 1;
+                                                case Ok(a3, lst, srv_r, srv_w): {
+                                                    /* 4. Client sends message & closes write half (EOF) */
+                                                    write_all_and_close.Result cw = write_all_and_close(cli_w, "Hello over real Winsock2!");
+                                                    switch (cw) {
+                                                        case Ok: break;
+                                                        case WriteFailed(err): printf("client write err=%d\n", err); break;
+                                                    }
+
+                                                    /* 5. Server reads until EOF, sends ACK, closes write half */
+                                                    char srv_buf[128];
+                                                    read_all_and_close.Result sr = read_all_and_close(srv_r, srv_buf, (int)sizeof(srv_buf));
+                                                    switch (sr) {
+                                                        case Ok(n):
+                                                            printf("[Server] received (%d bytes): '%s'\n", n, srv_buf);
+                                                            break;
+                                                        case ReadFailed(err):
+                                                            printf("[Server] read err=%d\n", err);
+                                                            srv_buf[0] = '\0';
+                                                            break;
+                                                    }
+
+                                                    char reply[160];
+                                                    snprintf(reply, sizeof(reply), "ACK: %s", srv_buf);
+                                                    write_all_and_close.Result sw = write_all_and_close(srv_w, reply);
+                                                    switch (sw) {
+                                                        case Ok: break;
+                                                        case WriteFailed(err): printf("server write err=%d\n", err); break;
+                                                    }
+
+                                                    /* 6. Client reads ACK until EOF */
+                                                    char cli_buf[160];
+                                                    read_all_and_close.Result cr2 = read_all_and_close(cli_r, cli_buf, (int)sizeof(cli_buf));
+                                                    switch (cr2) {
+                                                        case Ok(n):
+                                                            printf("[Client] received (%d bytes): '%s'\n", n, cli_buf);
+                                                            if (strcmp(cli_buf, "ACK: Hello over real Winsock2!") == 0) {
+                                                                exit_code = 0;
+                                                            }
+                                                            break;
+                                                        case ReadFailed(err):
+                                                            printf("[Client] read err=%d\n", err);
+                                                            break;
+                                                    }
+
+                                                    socket_close(lst);
+                                                    arena_release(a3);
+                                                    wsa_shutdown(wsa);
+                                                    return exit_code;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,474 @@
+#ifndef CE_H
+#define CE_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* =========================================================================
+ * Dynamic Array Helper
+ * ========================================================================= */
+#define DA_PUSH(arr, count, cap, item)                                         \
+    do {                                                                       \
+        if ((count) >= (cap)) {                                                \
+            (cap) = (cap) ? (cap) * 2 : 8;                                     \
+            (arr) = realloc((arr), (cap) * sizeof(*(arr)));                    \
+            if (!(arr)) {                                                      \
+                fprintf(stderr, "ce: out of memory\n");                        \
+                exit(1);                                                       \
+            }                                                                  \
+        }                                                                      \
+        (arr)[(count)++] = (item);                                             \
+    } while (0)
+
+char *ce_strndup(const char *s, size_t n);
+char *ce_strdup(const char *s);
+
+/* =========================================================================
+ * Lexer / Tokens
+ * ========================================================================= */
+typedef enum {
+    TOK_EOF = 0,
+    TOK_PREPROC, /* Raw preprocessor line e.g. #include <stdio.h> */
+    TOK_IDENT,
+    TOK_INT_LIT,
+    TOK_FLOAT_LIT,
+    TOK_STR_LIT,
+    TOK_CHAR_LIT,
+
+    /* Keywords - C core */
+    TOK_KW_STRUCT,
+    TOK_KW_TYPEDEF,
+    TOK_KW_ENUM,
+    TOK_KW_EXTERN,
+    TOK_KW_STATIC,
+    TOK_KW_CONST,
+    TOK_KW_VOID,
+    TOK_KW_IF,
+    TOK_KW_ELSE,
+    TOK_KW_WHILE,
+    TOK_KW_FOR,
+    TOK_KW_SWITCH,
+    TOK_KW_CASE,
+    TOK_KW_DEFAULT,
+    TOK_KW_BREAK,
+    TOK_KW_CONTINUE,
+    TOK_KW_RETURN,
+    TOK_KW_GOTO,
+    TOK_KW_SIZEOF,
+
+    /* Keywords - C Extended (Higher RAII + Typestate) */
+    TOK_KW_LINEAR,
+    TOK_KW_CHOICE,
+    TOK_KW_BOUNDARY,
+    TOK_KW_FORGET,
+    TOK_KW_TRANSITION,
+    TOK_KW_TYPE,
+
+    /* Punctuation & Operators */
+    TOK_LPAREN,    /* ( */
+    TOK_RPAREN,    /* ) */
+    TOK_LBRACE,    /* { */
+    TOK_RBRACE,    /* } */
+    TOK_LBRACKET,  /* [ */
+    TOK_RBRACKET,  /* ] */
+    TOK_SEMI,      /* ; */
+    TOK_COMMA,     /* , */
+    TOK_DOT,       /* . */
+    TOK_ELLIPSIS,  /* ... */
+    TOK_COLON,     /* : */
+    TOK_COLONCOLON,/* :: */
+    TOK_ARROW,     /* -> */
+    TOK_QUESTION,  /* ? */
+
+    TOK_ASSIGN,    /* = */
+    TOK_PLUS_EQ,   /* += */
+    TOK_MINUS_EQ,  /* -= */
+    TOK_STAR_EQ,   /* *= */
+    TOK_SLASH_EQ,  /* /= */
+
+    TOK_PLUS,      /* + */
+    TOK_MINUS,     /* - */
+    TOK_STAR,      /* * */
+    TOK_SLASH,     /* / */
+    TOK_PERCENT,   /* % */
+    TOK_PLUSPLUS,  /* ++ */
+    TOK_MINUSMINUS,/* -- */
+
+    TOK_EQ,        /* == */
+    TOK_NEQ,       /* != */
+    TOK_LT,        /* < */
+    TOK_GT,        /* > */
+    TOK_LE,        /* <= */
+    TOK_GE,        /* >= */
+
+    TOK_AND,       /* && */
+    TOK_OR,        /* || */
+    TOK_NOT,       /* ! */
+
+    TOK_AMP,       /* & */
+    TOK_PIPE,      /* | */
+    TOK_CARET,     /* ^ */
+    TOK_TILDE,     /* ~ */
+    TOK_SHL,       /* << */
+    TOK_SHR        /* >> */
+} TokenKind;
+
+typedef struct {
+    TokenKind kind;
+    const char *text; /* owned nul-terminated copy */
+    int line;
+    int col;
+} Token;
+
+typedef struct {
+    Token *items;
+    size_t count;
+    size_t cap;
+} TokenList;
+
+TokenList ce_lex(const char *src, const char *filename, int *err_count);
+
+/* =========================================================================
+ * Type References (AST)
+ * ========================================================================= */
+#define CE_MAX_STATES 64
+
+typedef struct {
+    char *base_name;       /* e.g. "int", "size_t", "Socket", "FILE" */
+    bool is_const;
+    bool is_struct_kw;     /* written with 'struct Foo' */
+    int pointer_depth;     /* number of '*' */
+    bool is_array;
+    char *array_size_expr; /* optional raw text for fixed array size */
+
+    /* Typestate arguments: e.g. Socket<Connected | WriteClosed> or Socket<_> */
+    bool has_state_args;
+    bool state_wildcard;   /* <_> */
+    char **state_names;
+    size_t state_count;
+    size_t state_cap;
+} TypeRef;
+
+TypeRef *typeref_clone(const TypeRef *t);
+
+/* =========================================================================
+ * Expressions (AST)
+ * ========================================================================= */
+typedef enum {
+    EXPR_INT,
+    EXPR_FLOAT,
+    EXPR_STR,
+    EXPR_CHAR,
+    EXPR_IDENT,
+    EXPR_UNARY,
+    EXPR_BINARY,
+    EXPR_ASSIGN,
+    EXPR_CALL,
+    EXPR_MEMBER,      /* a.b or a->b */
+    EXPR_INDEX,       /* a[i] */
+    EXPR_CAST,        /* (Type)expr */
+    EXPR_SIZEOF,      /* sizeof(Type) or sizeof(expr) */
+    EXPR_STRUCT_LIT,  /* (Type){ .f = v, ... } or { .f = v, ... } */
+    EXPR_CHOICE_LIT,  /* Choice::Variant { .f = v, ... } */
+    EXPR_TRANSITION,  /* transition(expr, Type<State>) */
+    EXPR_TERNARY      /* cond ? a : b */
+} ExprKind;
+
+typedef struct Expr Expr;
+
+typedef struct {
+    char *field_name; /* NULL for positional */
+    Expr *value;
+} FieldInit;
+
+struct Expr {
+    ExprKind kind;
+    int line;
+    int col;
+    union {
+        char *lit; /* INT, FLOAT, STR, CHAR, IDENT */
+        struct {
+            TokenKind op;
+            bool is_postfix;
+            Expr *operand;
+        } unary;
+        struct {
+            TokenKind op;
+            Expr *lhs;
+            Expr *rhs;
+        } binary;
+        struct {
+            TokenKind op; /* =, +=, -=, etc. */
+            Expr *lhs;
+            Expr *rhs;
+        } assign;
+        struct {
+            Expr *callee;
+            Expr **args;
+            size_t arg_count;
+            size_t arg_cap;
+        } call;
+        struct {
+            Expr *obj;
+            char *member;
+            bool is_arrow;
+        } member;
+        struct {
+            Expr *obj;
+            Expr *index;
+        } index;
+        struct {
+            TypeRef *type;
+            Expr *operand;
+        } cast;
+        struct {
+            bool is_type;
+            TypeRef *type;
+            Expr *operand;
+        } sizeof_e;
+        struct {
+            TypeRef *type; /* NULL for bare initializer list { ... } */
+            FieldInit *inits;
+            size_t init_count;
+            size_t init_cap;
+        } struct_lit;
+        struct {
+            char *choice_name;
+            char *variant_name;
+            FieldInit *inits;
+            size_t init_count;
+            size_t init_cap;
+        } choice_lit;
+        struct {
+            Expr *target;
+            TypeRef *new_type;
+        } transition;
+        struct {
+            Expr *cond;
+            Expr *then_e;
+            Expr *else_e;
+        } ternary;
+    } u;
+};
+
+/* =========================================================================
+ * Statements (AST)
+ * ========================================================================= */
+typedef enum {
+    STMT_BLOCK,
+    STMT_VAR_DECL,
+    STMT_EXPR,
+    STMT_IF,
+    STMT_WHILE,
+    STMT_FOR,
+    STMT_SWITCH,
+    STMT_RETURN,
+    STMT_BREAK,
+    STMT_CONTINUE,
+    STMT_GOTO,
+    STMT_LABEL,
+    STMT_FORGET,
+    STMT_EMPTY
+} StmtKind;
+
+typedef struct Stmt Stmt;
+
+typedef struct {
+    bool is_default;
+    bool is_choice_case;
+    /* For choice case: case [Choice::]Variant(bind1, bind2): */
+    char *choice_name;   /* optional qualifier */
+    char *variant_name;
+    char **bindings;
+    size_t binding_count;
+    size_t binding_cap;
+    /* Resolved during typecheck for codegen: */
+    char *resolved_choice_name;
+    char **binding_field_names;
+    TypeRef **binding_types;
+
+    /* For plain integer case: case EXPR: */
+    Expr *case_expr;
+
+    Stmt **stmts;
+    size_t stmt_count;
+    size_t stmt_cap;
+    int line;
+    int col;
+} SwitchCase;
+
+struct Stmt {
+    StmtKind kind;
+    int line;
+    int col;
+    union {
+        struct {
+            Stmt **stmts;
+            size_t count;
+            size_t cap;
+        } block;
+        struct {
+            TypeRef *type;
+            char *name;
+            Expr *init; /* may be NULL */
+        } var_decl;
+        struct {
+            Expr *expr;
+        } expr_s;
+        struct {
+            Expr *cond;
+            Stmt *then_s;
+            Stmt *else_s; /* may be NULL */
+        } if_s;
+        struct {
+            Expr *cond;
+            Stmt *body;
+        } while_s;
+        struct {
+            Stmt *init; /* STMT_VAR_DECL or STMT_EXPR or NULL */
+            Expr *cond; /* may be NULL */
+            Expr *post; /* may be NULL */
+            Stmt *body;
+        } for_s;
+        struct {
+            Expr *scrutinee;
+            bool is_choice_switch; /* resolved by checker */
+            char *resolved_choice; /* resolved by checker */
+            SwitchCase *cases;
+            size_t case_count;
+            size_t case_cap;
+        } switch_s;
+        struct {
+            Expr *expr; /* may be NULL */
+        } ret_s;
+        struct {
+            char *label;
+        } goto_s;
+        struct {
+            char *label;
+            Stmt *stmt; /* may be NULL */
+        } label_s;
+        struct {
+            Expr *target;
+        } forget_s;
+    } u;
+};
+
+/* =========================================================================
+ * Top-level Declarations (AST)
+ * ========================================================================= */
+typedef struct {
+    TypeRef *type;
+    char *name;
+    int line;
+} FieldDecl;
+
+typedef struct {
+    char *name;
+    FieldDecl *fields;
+    size_t field_count;
+    size_t field_cap;
+    int line;
+} VariantDecl;
+
+typedef struct {
+    TypeRef *type;
+    char *name; /* may be NULL in extern prototypes */
+    int line;
+} ParamDecl;
+
+typedef enum {
+    DECL_PREPROC,
+    DECL_EXTERN_TYPE,
+    DECL_STRUCT,
+    DECL_CHOICE,
+    DECL_TYPEDEF,
+    DECL_ENUM,
+    DECL_FUNC,
+    DECL_GLOBAL_VAR
+} DeclKind;
+
+typedef struct {
+    DeclKind kind;
+    int line;
+    int col;
+    union {
+        char *preproc; /* DECL_PREPROC */
+        struct {
+            char *name;
+            bool is_linear;
+            char **states;
+            size_t state_count;
+            size_t state_cap;
+        } extern_type;
+        struct {
+            char *name;
+            bool is_linear;
+            bool is_typedef;
+            char **states;
+            size_t state_count;
+            size_t state_cap;
+            FieldDecl *fields;
+            size_t field_count;
+            size_t field_cap;
+        } struct_d;
+        struct {
+            char *name;
+            bool is_linear;
+            VariantDecl *variants;
+            size_t variant_count;
+            size_t variant_cap;
+        } choice_d;
+        struct {
+            TypeRef *target;
+            char *alias;
+        } typedef_d;
+        struct {
+            char *name;
+            char **items;
+            Expr **values;
+            size_t count;
+            size_t cap;
+        } enum_d;
+        struct {
+            bool is_extern;
+            bool is_static;
+            bool is_boundary;
+            bool returns_linear; /* e.g. extern linear FILE* fopen(...) */
+            TypeRef *ret_type;
+            char *name;
+            ParamDecl *params;
+            size_t param_count;
+            size_t param_cap;
+            bool is_variadic;
+            Stmt *body; /* NULL if prototype / extern */
+        } func_d;
+        struct {
+            bool is_extern;
+            bool is_static;
+            TypeRef *type;
+            char *name;
+            Expr *init;
+        } var_d;
+    } u;
+} Decl;
+
+typedef struct {
+    const char *filename;
+    Decl **decls;
+    size_t count;
+    size_t cap;
+} Program;
+
+/* =========================================================================
+ * Compiler Passes
+ * ========================================================================= */
+Program *ce_parse(const TokenList *tokens, const char *filename, int *err_count);
+int ce_check(Program *prog);
+int ce_codegen(const Program *prog, FILE *out);
+
+#endif /* CE_H */

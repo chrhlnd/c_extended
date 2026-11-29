@@ -1,0 +1,228 @@
+#include <stdio.h>
+#include <stddef.h>
+#include <string.h>
+
+extern int printf(const char *fmt, ...);
+extern size_t strlen(const char *s);
+
+/* Linear typestate socket:
+ * Readable and Writeable are independent linear handles pointing to the same fd,
+ * so read and write streams can be driven in separate contexts without Closed sub-types. */
+linear struct Socket<Unbound, Listening, Readable, Writeable, Errored> {
+    int fd;
+    int ops_left;
+    int fail_on_op;
+};
+
+linear choice {
+    Ok         { Socket<Unbound> sock; };
+    FatalError { int err; };
+}
+socket_allocate(int fd, int fail_on_op) {
+    if (fd < 0) {
+        return FatalError { .err = 1 };
+    }
+    return Ok { .sock = Socket<Unbound>{ .fd = fd, .ops_left = 3, .fail_on_op = fail_on_op } };
+}
+
+linear choice {
+    Ok      { Socket<Listening> sock; };
+    Errored { Socket<Errored>   sock; int err; };
+}
+socket_listen(Socket<Unbound> s, int backlog) {
+    if (backlog <= 0) {
+        return Errored { .sock = transition(s, Socket<Errored>), .err = 22 };
+    }
+    printf("[fd %d] listening (backlog=%d)\n", s.fd, backlog);
+    return Ok { .sock = transition(s, Socket<Listening>) };
+}
+
+linear choice {
+    Ok {
+        Socket<Listening> listener;
+        Socket<Readable>  reader;
+        Socket<Writeable> writer;
+    };
+    WouldBlock {
+        Socket<Listening> listener;
+    };
+    Errored {
+        Socket<Errored> listener;
+        int err;
+    };
+}
+socket_accept(Socket<Listening> listener, int client_fd) {
+    if (client_fd < 0) {
+        return Errored { .listener = transition(listener, Socket<Errored>), .err = 9 };
+    }
+    printf("[fd %d] accepted client fd=%d (split into Readable + Writeable)\n", listener.fd, client_fd);
+    Socket<Readable>  r = Socket<Readable> { .fd = client_fd, .ops_left = 2, .fail_on_op = 0 };
+    Socket<Writeable> w = Socket<Writeable>{ .fd = client_fd, .ops_left = 3, .fail_on_op = listener.fail_on_op };
+    return Ok { .listener = listener, .reader = r, .writer = w };
+}
+
+linear choice {
+    Ok         { Socket<Writeable> sock; size_t written; };
+    WouldBlock { Socket<Writeable> sock; };
+    Errored    { Socket<Errored>   sock; int err; };
+}
+socket_write(Socket<Writeable> s, const char *buf, size_t len) {
+    if (s.fail_on_op && s.ops_left == 1) {
+        printf("[fd %d/W] fatal write error (EPIPE)\n", s.fd);
+        return Errored { .sock = transition(s, Socket<Errored>), .err = 32 };
+    }
+    if (s.ops_left == 2) {
+        s.ops_left = 1;
+        printf("[fd %d/W] EAGAIN (would block), retrying...\n", s.fd);
+        return WouldBlock { .sock = s };
+    }
+    s.ops_left = s.ops_left - 1;
+    size_t chunk = len > 5 ? 5 : len;
+    printf("[fd %d/W] wrote %zu bytes: '%.*s'\n", s.fd, chunk, (int)chunk, buf);
+    return Ok { .sock = s, .written = chunk };
+}
+
+linear choice {
+    Data       { Socket<Readable> sock; size_t n; };
+    WouldBlock { Socket<Readable> sock; };
+    Eof        {};
+    Errored    { Socket<Errored>  sock; int err; };
+}
+socket_read(Socket<Readable> s) {
+    if (s.ops_left <= 0) {
+        printf("[fd %d/R] EOF (read stream closed)\n", s.fd);
+        forget(s);
+        return Eof {};
+    }
+    s.ops_left = s.ops_left - 1;
+    printf("[fd %d/R] read 16 bytes\n", s.fd);
+    return Data { .sock = s, .n = 16 };
+}
+
+int socket_close(Socket<_> s) {
+    printf("[fd %d] handle closed\n", s.fd);
+    forget(s);
+    return 0;
+}
+
+choice {
+    Ok {};
+    WriteFailed { int err; };
+}
+write_all(Socket<Writeable> w, const char *msg) {
+    size_t len = strlen(msg);
+    size_t offset = 0;
+
+    while (offset < len) {
+        socket_write.Result r = socket_write(w, msg + offset, len - offset);
+        switch (r) {
+            case Ok(sock, n):
+                offset += n;
+                w = sock;
+                break;
+            case WouldBlock(sock):
+                w = sock;
+                break;
+            case Errored(sock, err):
+                printf("write_all aborted with errno=%d\n", err);
+                socket_close(sock);
+                return WriteFailed { .err = err };
+        }
+    }
+
+    socket_close(w);
+    return Ok {};
+}
+
+choice {
+    Ok         { size_t bytes; };
+    ReadFailed { int err; };
+}
+drain_reader(Socket<Readable> r) {
+    size_t total = 0;
+    while (1) {
+        socket_read.Result res = socket_read(r);
+        switch (res) {
+            case Data(sock, n):
+                total += n;
+                r = sock;
+                break;
+            case WouldBlock(sock):
+                r = sock;
+                break;
+            case Eof:
+                printf("drain_reader finished: %zu bytes\n", total);
+                return Ok { .bytes = total };
+            case Errored(sock, err):
+                printf("drain_reader error=%d\n", err);
+                socket_close(sock);
+                return ReadFailed { .err = err };
+        }
+    }
+}
+
+/* Explicit error boundary: absorbs choice outcomes into a C int return code */
+boundary int run_session(int listen_fd, int client_fd, int fail_write, const char *msg) {
+    socket_allocate.Result alloc = socket_allocate(listen_fd, fail_write);
+    switch (alloc) {
+        case FatalError(err):
+            printf("allocate failed: %d\n", err);
+            return -1;
+        case Ok(unbound): {
+            socket_listen.Result lr = socket_listen(unbound, 128);
+            switch (lr) {
+                case Errored(es, err):
+                    printf("listen failed: %d\n", err);
+                    socket_close(es);
+                    return -1;
+                case Ok(lst): {
+                    socket_accept.Result ar = socket_accept(lst, client_fd);
+                    switch (ar) {
+                        case Ok(listener, reader, writer): {
+                            int ok = 1;
+                            write_all.Result wr = write_all(writer, msg);
+                            switch (wr) {
+                                case Ok:
+                                    break;
+                                case WriteFailed(err):
+                                    printf("session noticed write failure errno=%d\n", err);
+                                    ok = 0;
+                                    break;
+                            }
+                            drain_reader.Result rr = drain_reader(reader);
+                            switch (rr) {
+                                case Ok(bytes):
+                                    (void)bytes;
+                                    break;
+                                case ReadFailed(err):
+                                    printf("session noticed read failure errno=%d\n", err);
+                                    ok = 0;
+                                    break;
+                            }
+                            socket_close(listener);
+                            return ok ? 0 : -1;
+                        }
+                        case WouldBlock(listener):
+                            socket_close(listener);
+                            return 0;
+                        case Errored(es, err):
+                            printf("accept failed: %d\n", err);
+                            socket_close(es);
+                            return -1;
+                    }
+                }
+            }
+        }
+    }
+}
+
+boundary int main(void) {
+    printf("--- Case 1: Split Readable + Writeable streams ---\n");
+    int rc1 = run_session(10, 11, 0, "Hello, Higher RAII!");
+
+    printf("\n--- Case 2: Write stream errors while Read stream drains cleanly ---\n");
+    int rc2 = run_session(20, 21, 1, "Will fail mid-write");
+
+    printf("\nDone: rc1=%d, rc2=%d\n", rc1, rc2);
+    return (rc1 == 0 && rc2 == -1) ? 0 : 1;
+}

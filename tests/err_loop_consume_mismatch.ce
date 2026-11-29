@@ -1,0 +1,12 @@
+linear struct Handle { int fd; };
+extern Handle open_h(void);
+extern void close_h(Handle h);
+
+void bad(int n) {
+    Handle h = open_h();
+    while (n > 0) {
+        close_h(h); /* ERROR: h consumed inside loop without being restored */
+        n = n - 1;
+    }
+    close_h(h);
+}

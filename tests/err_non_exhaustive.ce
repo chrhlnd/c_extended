@@ -1,0 +1,18 @@
+linear struct Socket<Writeable, Errored> { int fd; };
+extern linear choice {
+    Ok      { Socket<Writeable> sock; };
+    Errored { Socket<Errored>   sock; };
+}
+do_write(Socket<Writeable> s);
+
+extern void sock_close(Socket<_> s);
+
+void bad(Socket<Writeable> s) {
+    do_write.Result r = do_write(s);
+    switch (r) {
+        case Ok(sock):
+            sock_close(sock);
+            break;
+        /* ERROR: missing do_write_Result::Errored */
+    }
+}

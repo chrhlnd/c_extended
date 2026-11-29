@@ -1,0 +1,17 @@
+extern choice {
+    Ok {};
+    Err { int code; };
+}
+fallible_op(void);
+
+/* ERROR: calls fallible_op (choice) but returns plain int without 'boundary' */
+int bad_flatten(void) {
+    fallible_op.Result r = fallible_op();
+    switch (r) {
+        case Ok:
+            return 0;
+        case Err(code):
+            (void)code;
+            return -1;
+    }
+}

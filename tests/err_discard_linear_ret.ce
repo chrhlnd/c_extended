@@ -1,0 +1,6 @@
+linear struct Handle { int fd; };
+extern Handle open_h(void);
+
+void bad(void) {
+    open_h(); /* ERROR: linear return value discarded */
+}
