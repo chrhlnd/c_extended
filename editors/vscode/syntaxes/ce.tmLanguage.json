@@ -1,0 +1,199 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "C Extended",
+  "scopeName": "source.ce",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#preprocessor" },
+    { "include": "#strings" },
+    { "include": "#chars" },
+    { "include": "#extern-type" },
+    { "include": "#fn-result-type" },
+    { "include": "#typestate-type" },
+    { "include": "#choice-qualified" },
+    { "include": "#ce-keywords" },
+    { "include": "#c-keywords" },
+    { "include": "#c-types" },
+    { "include": "#constants" },
+    { "include": "#numbers" },
+    { "include": "#functions" },
+    { "include": "#operators" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.line.double-slash.ce",
+          "match": "//.*$"
+        },
+        {
+          "name": "comment.block.ce",
+          "begin": "/\\*",
+          "end": "\\*/"
+        }
+      ]
+    },
+    "preprocessor": {
+      "name": "meta.preprocessor.ce",
+      "begin": "^\\s*(#\\s*(?:include|define|undef|ifdef|ifndef|if|elif|else|endif|pragma|error|line))\\b",
+      "beginCaptures": {
+        "1": { "name": "keyword.control.directive.ce" }
+      },
+      "end": "(?<!\\\\)$",
+      "patterns": [
+        {
+          "name": "string.quoted.other.lt-gt.include.ce",
+          "match": "<[^>]+>"
+        },
+        { "include": "#strings" },
+        { "include": "#comments" }
+      ]
+    },
+    "strings": {
+      "name": "string.quoted.double.ce",
+      "begin": "\"",
+      "end": "\"",
+      "patterns": [
+        {
+          "name": "constant.character.escape.ce",
+          "match": "\\\\."
+        }
+      ]
+    },
+    "chars": {
+      "name": "string.quoted.single.ce",
+      "begin": "'",
+      "end": "'",
+      "patterns": [
+        {
+          "name": "constant.character.escape.ce",
+          "match": "\\\\."
+        }
+      ]
+    },
+    "extern-type": {
+      "match": "\\b(extern)\\s+(?:(linear)\\s+)?(type)\\s+([A-Za-z_][A-Za-z0-9_]*)\\b",
+      "captures": {
+        "1": { "name": "storage.modifier.ce" },
+        "2": { "name": "storage.modifier.linear.ce" },
+        "3": { "name": "storage.type.ce" },
+        "4": { "name": "entity.name.type.ce" }
+      }
+    },
+    "fn-result-type": {
+      "match": "\\b([A-Za-z_][A-Za-z0-9_]*)(\\.)(Result)\\b",
+      "captures": {
+        "1": { "name": "entity.name.function.ce" },
+        "2": { "name": "punctuation.accessor.ce" },
+        "3": { "name": "entity.name.type.result.ce" }
+      }
+    },
+    "typestate-type": {
+      "begin": "\\b([A-Z][A-Za-z0-9_]*)\\s*(<)",
+      "beginCaptures": {
+        "1": { "name": "entity.name.type.ce" },
+        "2": { "name": "punctuation.definition.typeparameters.begin.ce" }
+      },
+      "end": "(>)",
+      "endCaptures": {
+        "1": { "name": "punctuation.definition.typeparameters.end.ce" }
+      },
+      "patterns": [
+        {
+          "name": "variable.parameter.state.ce",
+          "match": "\\?[A-Za-z_][A-Za-z0-9_]*"
+        },
+        {
+          "name": "constant.language.wildcard.ce",
+          "match": "\\b_\\b"
+        },
+        {
+          "name": "entity.name.type.state.ce",
+          "match": "\\b[A-Za-z_][A-Za-z0-9_]*\\b"
+        },
+        {
+          "name": "keyword.operator.type.ce",
+          "match": "[|,]"
+        }
+      ]
+    },
+    "choice-qualified": {
+      "match": "\\b([A-Za-z_][A-Za-z0-9_]*)(::)([A-Za-z_][A-Za-z0-9_]*)\\b",
+      "captures": {
+        "1": { "name": "entity.name.type.ce" },
+        "2": { "name": "punctuation.accessor.ce" },
+        "3": { "name": "entity.name.type.enum.ce" }
+      }
+    },
+    "ce-keywords": {
+      "patterns": [
+        {
+          "name": "storage.modifier.ce",
+          "match": "\\b(linear|boundary)\\b"
+        },
+        {
+          "name": "storage.type.choice.ce",
+          "match": "\\b(choice)\\b"
+        },
+        {
+          "name": "support.function.builtin.ce",
+          "match": "\\b(forget|transition)\\b"
+        }
+      ]
+    },
+    "c-keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.ce",
+          "match": "\\b(if|else|while|for|do|switch|case|default|break|continue|return|goto)\\b"
+        },
+        {
+          "name": "storage.type.ce",
+          "match": "\\b(struct|union|enum|typedef)\\b"
+        },
+        {
+          "name": "storage.modifier.ce",
+          "match": "\\b(extern|static|const|volatile|inline|restrict)\\b"
+        },
+        {
+          "name": "keyword.operator.sizeof.ce",
+          "match": "\\b(sizeof)\\b"
+        }
+      ]
+    },
+    "c-types": {
+      "name": "storage.type.primitive.ce",
+      "match": "\\b(void|char|short|int|long|float|double|signed|unsigned|bool|_Bool|size_t|ssize_t|ptrdiff_t|intptr_t|uintptr_t|int8_t|int16_t|int32_t|int64_t|uint8_t|uint16_t|uint32_t|uint64_t)\\b"
+    },
+    "constants": {
+      "name": "constant.language.ce",
+      "match": "\\b(NULL|true|false|INVALID_SOCKET|AF_INET|AF_UNIX|SOCK_STREAM|SOCK_NONBLOCK|IPPROTO_TCP|INADDR_LOOPBACK|SD_RECEIVE|SD_SEND|WSAEWOULDBLOCK)\\b"
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.hex.ce",
+          "match": "\\b0[xX][0-9a-fA-F]+[uUlL]*\\b"
+        },
+        {
+          "name": "constant.numeric.float.ce",
+          "match": "\\b[0-9]+\\.[0-9]+([eE][+-]?[0-9]+)?[fFlL]?\\b"
+        },
+        {
+          "name": "constant.numeric.integer.ce",
+          "match": "\\b[0-9]+[uUlL]*\\b"
+        }
+      ]
+    },
+    "functions": {
+      "match": "\\b([A-Za-z_][A-Za-z0-9_]*)\\s*(?=\\()",
+      "captures": {
+        "1": { "name": "entity.name.function.ce" }
+      }
+    },
+    "operators": {
+      "name": "keyword.operator.ce",
+      "match": "(->|::|\\.\\.\\.|==|!=|<=|>=|&&|\\|\\||\\+\\+|--|\\+=|-=|\\*=|/=|<<|>>|[=+\\-*/%<>!&|^~?:])"
+    }
+  }
+}

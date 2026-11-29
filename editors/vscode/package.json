@@ -1,0 +1,36 @@
+{
+  "name": "ce-lang",
+  "displayName": "C Extended (ce)",
+  "description": "Syntax highlighting for C Extended (.ce / .ceh) with Higher RAII, typestates, and function-scoped choice results.",
+  "version": "0.1.0",
+  "publisher": "local",
+  "engines": {
+    "vscode": "^1.75.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "ce",
+        "aliases": [
+          "C Extended",
+          "ce"
+        ],
+        "extensions": [
+          ".ce",
+          ".ceh"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "ce",
+        "scopeName": "source.ce",
+        "path": "./syntaxes/ce.tmLanguage.json"
+      }
+    ]
+  }
+}
