@@ -24,6 +24,11 @@
         (arr)[(count)++] = (item);                                             \
     } while (0)
 
+/* =========================================================================
+ * Bump Arena Allocator (Frontend AST, Tokens & Strings)
+ * ========================================================================= */
+void *ce_alloc(size_t size);
+void ce_arena_free_all(void);
 char *ce_strndup(const char *s, size_t n);
 char *ce_strdup(const char *s);
 

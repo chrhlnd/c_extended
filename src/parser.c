@@ -128,7 +128,7 @@ static bool starts_type(Parser *p) {
 }
 
 static TypeRef *new_typeref(void) {
-    return (TypeRef *)calloc(1, sizeof(TypeRef));
+    return (TypeRef *)ce_alloc(sizeof(TypeRef));
 }
 
 TypeRef *typeref_clone(const TypeRef *t) {
@@ -150,7 +150,7 @@ TypeRef *typeref_clone(const TypeRef *t) {
 }
 
 static Expr *new_expr(ExprKind kind, const Token *t) {
-    Expr *e = (Expr *)calloc(1, sizeof(Expr));
+    Expr *e = (Expr *)ce_alloc(sizeof(Expr));
     e->kind = kind;
     e->line = t->line;
     e->col = t->col;
@@ -158,7 +158,7 @@ static Expr *new_expr(ExprKind kind, const Token *t) {
 }
 
 static Stmt *new_stmt(StmtKind kind, const Token *t) {
-    Stmt *s = (Stmt *)calloc(1, sizeof(Stmt));
+    Stmt *s = (Stmt *)ce_alloc(sizeof(Stmt));
     s->kind = kind;
     s->line = t->line;
     s->col = t->col;
@@ -166,7 +166,7 @@ static Stmt *new_stmt(StmtKind kind, const Token *t) {
 }
 
 static Decl *new_decl(Parser *p, DeclKind kind, const Token *t) {
-    Decl *d = (Decl *)calloc(1, sizeof(Decl));
+    Decl *d = (Decl *)ce_alloc(sizeof(Decl));
     d->kind = kind;
     d->line = t->line;
     d->col = t->col;
@@ -1351,7 +1351,7 @@ Program *ce_parse(const TokenList *tokens, const char *filename, int *err_count)
     p.filename = filename;
     p.err_count = err_count;
 
-    Program *prog = (Program *)calloc(1, sizeof(Program));
+    Program *prog = (Program *)ce_alloc(sizeof(Program));
     prog->filename = filename;
 
     while (!check(&p, TOK_EOF)) {

@@ -1,12 +1,53 @@
 #include "ce.h"
 #include <ctype.h>
 
-char *ce_strndup(const char *s, size_t n) {
-    char *p = (char *)malloc(n + 1);
-    if (!p) {
-        fprintf(stderr, "ce: out of memory\n");
-        exit(1);
+/* =========================================================================
+ * Chained Bump Arena (64 KB blocks, 8-byte aligned)
+ * ========================================================================= */
+#define CE_ARENA_BLOCK_SIZE (64 * 1024)
+
+typedef struct CeArenaBlock {
+    struct CeArenaBlock *next;
+    size_t cap;
+    size_t used;
+    unsigned char data[];
+} CeArenaBlock;
+
+static CeArenaBlock *g_arena_head = NULL;
+
+void *ce_alloc(size_t size) {
+    if (size == 0) size = 1;
+    size_t aligned = (size + 7) & ~((size_t)7);
+    if (!g_arena_head || g_arena_head->used + aligned > g_arena_head->cap) {
+        size_t bcap = aligned > CE_ARENA_BLOCK_SIZE ? aligned : CE_ARENA_BLOCK_SIZE;
+        CeArenaBlock *b = (CeArenaBlock *)malloc(sizeof(CeArenaBlock) + bcap);
+        if (!b) {
+            fprintf(stderr, "ce: out of memory\n");
+            exit(1);
+        }
+        b->next = g_arena_head;
+        b->cap = bcap;
+        b->used = 0;
+        g_arena_head = b;
     }
+    void *ptr = g_arena_head->data + g_arena_head->used;
+    g_arena_head->used += aligned;
+    memset(ptr, 0, size);
+    return ptr;
+}
+
+void ce_arena_free_all(void) {
+    CeArenaBlock *b = g_arena_head;
+    while (b) {
+        CeArenaBlock *next = b->next;
+        free(b);
+        b = next;
+    }
+    g_arena_head = NULL;
+}
+
+char *ce_strndup(const char *s, size_t n) {
+    char *p = (char *)ce_alloc(n + 1);
     memcpy(p, s, n);
     p[n] = '\0';
     return p;

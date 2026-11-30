@@ -34,6 +34,6 @@
 - [x] **Slices & string views (`[]T` / `const []T`)**: 16-byte `{ ptr, len }` fat pointers with `span_str("...")`, `span_array(arr)`, `span_from(ptr, len)`, bounds-checked `s[i]` and sub-slicing `s[a..b]`/`s[a..]` (zero-cost under `-DCE_NO_BOUNDS_CHECK`). `[]LinearType` is forbidden. (See [slice_demo.ce](file:///e:/projects/c_extended/examples/slice_demo.ce) and [err_linear_slice.ce](file:///e:/projects/c_extended/tests/err_linear_slice.ce).)
 
 ## 4. Compiler Internals & C99 Coverage
-- [ ] **Arena memory management**: Replace per-node `malloc`/`calloc` in the frontend with a bump arena.
+- [x] **Arena memory management**: Frontend AST nodes, `TypeRef`s, and interned strings allocate from a chained 64 KB bump arena (`ce_alloc` / `ce_arena_free_all`).
 - [ ] **Broader C99 parser coverage**: Add `do { ... } while (...)`, multi-variable declarations (`int a = 1, b = 2;`), bitwise assignment operators (`|=`, `&=`, `^=`, `<<=`, `>>=`), and function pointer types.
 - [ ] **Expanded test suite**: Add tests for nested `switch`-inside-`while`, `continue` inside `for` with linear vars, and `goto` jumping backward/forward across scopes.

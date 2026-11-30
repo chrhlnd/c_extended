@@ -235,6 +235,7 @@ static int run_build_mode(int argc, char **argv) {
 }
 
 int main(int argc, char **argv) {
+    atexit(ce_arena_free_all);
     if (argc >= 2 && strcmp(argv[1], "build") == 0) {
         return run_build_mode(argc, argv);
     }
