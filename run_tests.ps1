@@ -67,6 +67,22 @@ if ($LASTEXITCODE -eq 0) {
     $failed++
 }
 
+# Relative subdirectory import test via 'ce build' (Issue #2: app/subdir_main.ce -> ../arena.ce)
+& $CeExe build examples/mod_demo/app/subdir_main.ce -o build/subdir_demo_app.exe
+if ($LASTEXITCODE -eq 0) {
+    & ".\build\subdir_demo_app.exe"
+    if ($LASTEXITCODE -eq 0) {
+        Write-Host "[PASS] examples/mod_demo/app/subdir_main.ce (relative ../ import)" -ForegroundColor Green
+        $passed++
+    } else {
+        Write-Host "[FAIL] examples/mod_demo/app/subdir_main.ce (runtime exit $LASTEXITCODE)" -ForegroundColor Red
+        $failed++
+    }
+} else {
+    Write-Host "[FAIL] examples/mod_demo/app/subdir_main.ce (ce build failed)" -ForegroundColor Red
+    $failed++
+}
+
 Write-Host "`n=== Negative Static Checker Tests (must reject with expected diagnostic) ===" -ForegroundColor Cyan
 $negTests = @(
     @{ File = "tests/err_leak_return.ce";          Expect = "leaked at return" },

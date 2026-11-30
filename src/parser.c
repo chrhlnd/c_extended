@@ -1167,10 +1167,66 @@ static Decl *parse_enum_decl(Parser *p, bool is_typedef, const Token *start) {
     return d;
 }
 
+static void normalize_path(char *path) {
+    for (char *p = path; *p; p++) {
+        if (*p == '\\') *p = '/';
+    }
+    const char *segs[64];
+    size_t seg_lens[64];
+    int nseg = 0;
+    bool is_abs = (path[0] == '/');
+    char drive[3] = {0, 0, 0};
+    const char *cur = path;
+    if (cur[0] && cur[1] == ':') {
+        drive[0] = cur[0];
+        drive[1] = ':';
+        cur += 2;
+        if (*cur == '/') { is_abs = true; cur++; }
+    } else if (is_abs) {
+        cur++;
+    }
+    while (*cur) {
+        while (*cur == '/') cur++;
+        if (!*cur) break;
+        const char *start = cur;
+        while (*cur && *cur != '/') cur++;
+        size_t len = (size_t)(cur - start);
+        if (len == 1 && start[0] == '.') {
+            continue;
+        }
+        if (len == 2 && start[0] == '.' && start[1] == '.') {
+            if (nseg > 0 && !(seg_lens[nseg - 1] == 2 && segs[nseg - 1][0] == '.' && segs[nseg - 1][1] == '.')) {
+                nseg--;
+                continue;
+            }
+            if (is_abs) continue;
+        }
+        if (nseg < 64) {
+            segs[nseg] = start;
+            seg_lens[nseg] = len;
+            nseg++;
+        }
+    }
+    char tmp[512];
+    size_t pos = 0;
+    if (drive[0]) { tmp[pos++] = drive[0]; tmp[pos++] = drive[1]; }
+    if (is_abs) tmp[pos++] = '/';
+    for (int i = 0; i < nseg; i++) {
+        if (i > 0 && pos + 1 < sizeof(tmp)) tmp[pos++] = '/';
+        size_t copy = seg_lens[i];
+        if (pos + copy >= sizeof(tmp)) copy = sizeof(tmp) - pos - 1;
+        memcpy(tmp + pos, segs[i], copy);
+        pos += copy;
+    }
+    tmp[pos] = '\0';
+    memcpy(path, tmp, pos + 1);
+}
+
 static void resolve_relative_path(const char *base_file, const char *rel, char *out, size_t outsz) {
     /* If rel is absolute (starts with / or X:), use as-is */
     if (rel[0] == '/' || rel[0] == '\\' || (rel[0] && rel[1] == ':')) {
         snprintf(out, outsz, "%s", rel);
+        normalize_path(out);
         return;
     }
     const char *slash1 = strrchr(base_file, '/');
@@ -1178,6 +1234,7 @@ static void resolve_relative_path(const char *base_file, const char *rel, char *
     const char *slash = slash1 > slash2 ? slash1 : slash2;
     if (!slash) {
         snprintf(out, outsz, "%s", rel);
+        normalize_path(out);
         return;
     }
     size_t dirlen = (size_t)(slash - base_file + 1);
@@ -1185,6 +1242,7 @@ static void resolve_relative_path(const char *base_file, const char *rel, char *
     memcpy(out, base_file, dirlen);
     out[dirlen] = '\0';
     strncat(out, rel, outsz - strlen(out) - 1);
+    normalize_path(out);
 }
 
 static bool already_imported(Parser *p, const char *path) {

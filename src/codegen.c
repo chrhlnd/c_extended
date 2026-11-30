@@ -720,12 +720,16 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
 }
 
 static void emit_import_include(Codegen *cg, const char *import_path) {
-    /* Replace trailing .ce with .h (keep basename or relative path) */
-    size_t len = strlen(import_path);
-    if (len > 3 && strcmp(import_path + len - 3, ".ce") == 0) {
-        fprintf(cg->out, "#include \"%.*s.h\"\n", (int)(len - 3), import_path);
+    /* Emit flattened basename header so relative imports match flat .ce_tmp/ / build/ dirs */
+    const char *s1 = strrchr(import_path, '/');
+    const char *s2 = strrchr(import_path, '\\');
+    const char *base = (s1 > s2 ? s1 : s2);
+    base = base ? base + 1 : import_path;
+    size_t len = strlen(base);
+    if (len > 3 && strcmp(base + len - 3, ".ce") == 0) {
+        fprintf(cg->out, "#include \"%.*s.h\"\n", (int)(len - 3), base);
     } else {
-        fprintf(cg->out, "#include \"%s.h\"\n", import_path);
+        fprintf(cg->out, "#include \"%s.h\"\n", base);
     }
 }
 
