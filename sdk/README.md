@@ -76,7 +76,25 @@ socket_write(Socket<Writeable> s, const []char data) {
 }
 ```
 
-Handle results exhaustively with `switch`:
+Handle results exhaustively with `switch`, or destructure the happy path flatly in the current scope with `Variant(x) = expr else { case ... };` (every `else` arm must cover the remaining variants exhaustively and diverge via `return`, `break`, `continue`, or `goto`):
+
+```c
+Ok(ctx) = init_video() else {
+    case Error(msg):
+        printf("init failed: %s\n", msg);
+        return 1;
+};
+defer quit_video(ctx);
+
+Ok(win) = create_window("App", 1280, 720) else {
+    case Error(msg):
+        printf("window failed: %s\n", msg);
+        return 1;
+};
+defer destroy_window(win);
+```
+
+Or with a full `switch`:
 
 ```c
 socket_write.Result r = socket_write(w, rem);

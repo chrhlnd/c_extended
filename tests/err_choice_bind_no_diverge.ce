@@ -1,0 +1,19 @@
+linear struct Res { int id; };
+
+linear choice {
+    Ok    { Res r; };
+    Error { int code; };
+}
+acquire(void) {
+    return Ok { .r = Res { .id = 1 } };
+}
+void drop_res(Res r) { forget(r); }
+
+boundary int main(void) {
+    Ok(r) = acquire() else {
+        case Error(code):
+            (void)code;
+    };
+    drop_res(r);
+    return 0;
+}

@@ -1331,6 +1331,179 @@ static void check_choice_switch(Checker *c, Stmt *s, ExprVal *sv, FlowState *fs)
     free(exit_states);
 }
 
+static void check_choice_bind(Checker *c, Stmt *s, FlowState *fs) {
+    Expr *rhs = s->u.choice_bind.rhs;
+    ExprVal sv = {0};
+    sv.var_idx = -1;
+    sv.field_idx = -1;
+    if (rhs->kind == EXPR_IDENT) {
+        int idx = find_var_slot(c, rhs->u.lit);
+        if (idx >= 0) {
+            VarSlot *v = &c->vars[idx];
+            sv.type = v->type;
+            sv.tsym = v->tsym;
+            sv.is_linear = v->is_linear;
+            sv.var_idx = idx;
+            sv.subst = v->subst;
+            if (fs->slots[idx].status == VSTATE_LIVE) sv.state_mask = fs->slots[idx].state_mask;
+        }
+    } else {
+        sv = check_expr(c, rhs, fs);
+    }
+
+    if (!sv.tsym || sv.tsym->kind != TSYM_CHOICE) {
+        check_error(c, s->line, "choice destructuring requires a choice expression");
+        return;
+    }
+
+    TypeSym *cs = sv.tsym;
+    Decl *cd = cs->decl;
+    s->u.choice_bind.resolved_choice = ce_strdup(cs->name);
+
+    if (sv.is_linear) {
+        consume_val(c, &sv, fs, 0, cs, s->line, "choice destructuring");
+    }
+
+    size_t vcount = cd->u.choice_d.variant_count;
+    bool *covered = (bool *)calloc(vcount ? vcount : 1, sizeof(bool));
+    bool has_default = false;
+
+    SwitchCase *bc = &s->u.choice_bind.bind_case;
+    if (bc->choice_name && strcmp(bc->choice_name, cs->name) != 0) {
+        check_error(c, bc->line, "destructuring qualifier '%s' does not match choice '%s'",
+                    bc->choice_name, cs->name);
+    }
+    VariantDecl *happy_vd = match_choice_variant(cd, bc);
+    if (!happy_vd) {
+        check_error(c, bc->line, "unknown variant '%s' in choice '%s'",
+                    bc->variant_name ? bc->variant_name : "<none>", cs->name);
+    } else {
+        size_t hidx = (size_t)(happy_vd - cd->u.choice_d.variants);
+        covered[hidx] = true;
+        bc->resolved_choice_name = ce_strdup(cs->name);
+        if (!bc->variant_name || strcmp(bc->variant_name, happy_vd->name) != 0) {
+            bc->variant_name = ce_strdup(happy_vd->name);
+        }
+        if (bc->binding_count != happy_vd->field_count) {
+            check_error(c, bc->line, "variant '%s::%s' expects %zu binding(s), got %zu",
+                        cs->name, happy_vd->name, happy_vd->field_count, bc->binding_count);
+        } else if (happy_vd->field_count > 0) {
+            bc->binding_field_names = (char **)calloc(happy_vd->field_count, sizeof(char *));
+            bc->binding_types = (TypeRef **)calloc(happy_vd->field_count, sizeof(TypeRef *));
+            for (size_t b = 0; b < happy_vd->field_count; b++) {
+                FieldDecl *fd = &happy_vd->fields[b];
+                bc->binding_field_names[b] = ce_strdup(fd->name);
+                bc->binding_types[b] = typeref_clone(fd->type);
+            }
+        }
+    }
+
+    FlowState base_state = flow_clone(fs);
+
+    for (size_t i = 0; i < s->u.choice_bind.case_count; i++) {
+        SwitchCase *sc = &s->u.choice_bind.cases[i];
+        FlowState cstate = flow_clone(&base_state);
+        c->scope_depth++;
+
+        const char *arm_label = "default";
+        if (sc->is_default) {
+            has_default = true;
+        } else {
+            if (sc->choice_name && strcmp(sc->choice_name, cs->name) != 0) {
+                check_error(c, sc->line, "case qualifier '%s' does not match choice '%s'",
+                            sc->choice_name, cs->name);
+            }
+            VariantDecl *vd = match_choice_variant(cd, sc);
+            if (!vd) {
+                check_error(c, sc->line, "unknown variant in else block on '%s'", cs->name);
+            } else {
+                arm_label = vd->name;
+                size_t vidx = (size_t)(vd - cd->u.choice_d.variants);
+                if (covered[vidx]) {
+                    check_error(c, sc->line, "duplicate case '%s::%s' in choice destructuring", cs->name, vd->name);
+                }
+                covered[vidx] = true;
+
+                sc->is_choice_case = true;
+                sc->resolved_choice_name = ce_strdup(cs->name);
+                if (!sc->variant_name || strcmp(sc->variant_name, vd->name) != 0) {
+                    sc->variant_name = ce_strdup(vd->name);
+                }
+
+                if (sc->binding_count != vd->field_count) {
+                    check_error(c, sc->line, "case '%s::%s' expects %zu binding(s), got %zu",
+                                cs->name, vd->name, vd->field_count, sc->binding_count);
+                } else if (vd->field_count > 0) {
+                    sc->binding_field_names = (char **)calloc(vd->field_count, sizeof(char *));
+                    sc->binding_types = (TypeRef **)calloc(vd->field_count, sizeof(TypeRef *));
+                    for (size_t b = 0; b < vd->field_count; b++) {
+                        FieldDecl *fd = &vd->fields[b];
+                        sc->binding_field_names[b] = ce_strdup(fd->name);
+                        sc->binding_types[b] = typeref_clone(fd->type);
+
+                        TypeSym *fts = find_type(c, fd->type->base_name);
+                        uint64_t fmask = subst_state_mask(
+                            resolve_state_mask(c, fd->type, fts, fd->line),
+                            &sv.subst);
+                        bool flin = is_type_linear(c, fd->type, false);
+                        add_var_slot(c, &cstate, sc->bindings[b], fd->type, flin, false,
+                                     fmask, VSTATE_LIVE, fmask, sc->line);
+                    }
+                }
+            }
+        }
+
+        for (size_t j = 0; j < sc->stmt_count; j++) {
+            check_stmt(c, sc->stmts[j], &cstate);
+        }
+
+        pop_scope(c, &cstate, sc->line, "end of choice destructuring else arm");
+
+        if (!cstate.terminated) {
+            check_error(c, sc->line,
+                        "else arm '%s::%s' in choice destructuring must diverge (return, break, continue, or goto)",
+                        cs->name, arm_label);
+        }
+        flow_free(&cstate);
+    }
+
+    for (size_t i = 0; i < vcount; i++) {
+        if (!covered[i]) {
+            VariantDecl *vd = &cd->u.choice_d.variants[i];
+            if (!has_default) {
+                check_error(c, s->line, "non-exhaustive choice destructuring on '%s': missing case '%s::%s'",
+                            cs->name, cs->name, vd->name);
+            } else {
+                for (size_t f = 0; f < vd->field_count; f++) {
+                    if (is_type_linear(c, vd->fields[f].type, false)) {
+                        check_error(c, s->line,
+                                    "default case in choice destructuring on '%s' would leak linear field '%s' of variant '%s'",
+                                    cs->name, vd->fields[f].name, vd->name);
+                    }
+                }
+            }
+        }
+    }
+
+    free(covered);
+    flow_free(&base_state);
+
+    /* Bind happy-path variables into the enclosing scope */
+    if (happy_vd && bc->binding_count == happy_vd->field_count) {
+        for (size_t b = 0; b < happy_vd->field_count; b++) {
+            FieldDecl *fd = &happy_vd->fields[b];
+            TypeSym *fts = find_type(c, fd->type->base_name);
+            uint64_t fmask = subst_state_mask(
+                resolve_state_mask(c, fd->type, fts, fd->line),
+                &sv.subst);
+            bool flin = is_type_linear(c, fd->type, false);
+            add_var_slot(c, fs, bc->bindings[b], fd->type, flin, false,
+                         fmask, VSTATE_LIVE, fmask, bc->line);
+        }
+    }
+    flow_grow(fs, c->var_count);
+}
+
 static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
     if (!s) return;
     if (fs->terminated && s->kind != STMT_LABEL) {
@@ -1648,6 +1821,10 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
             pop_scope(c, fs, s->line, "end of for loop");
             return;
         }
+
+        case STMT_CHOICE_BIND:
+            check_choice_bind(c, s, fs);
+            return;
 
         case STMT_SWITCH: {
             Expr *scr = s->u.switch_s.scrutinee;

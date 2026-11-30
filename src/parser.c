@@ -698,14 +698,7 @@ static Stmt *parse_var_decl(Parser *p, bool consume_semi) {
     return first;
 }
 
-static Stmt *parse_switch(Parser *p) {
-    const Token *start = advance(p); /* 'switch' */
-    Stmt *s = new_stmt(STMT_SWITCH, start);
-    expect(p, TOK_LPAREN, "'(' after switch");
-    s->u.switch_s.scrutinee = parse_expr(p);
-    expect(p, TOK_RPAREN, "')' after switch expression");
-    expect(p, TOK_LBRACE, "'{' after switch");
-
+static void parse_switch_cases(Parser *p, SwitchCase **out_cases, size_t *out_count, size_t *out_cap) {
     while (!check(p, TOK_RBRACE) && !check(p, TOK_EOF)) {
         const Token *ct = peek(p);
         SwitchCase sc = {0};
@@ -797,10 +790,88 @@ static Stmt *parse_switch(Parser *p) {
             DA_PUSH(sc.stmts, sc.stmt_count, sc.stmt_cap, st);
         }
 
-        DA_PUSH(s->u.switch_s.cases, s->u.switch_s.case_count, s->u.switch_s.case_cap, sc);
+        DA_PUSH(*out_cases, *out_count, *out_cap, sc);
+    }
+}
+
+static Stmt *parse_switch(Parser *p) {
+    const Token *start = advance(p); /* 'switch' */
+    Stmt *s = new_stmt(STMT_SWITCH, start);
+    expect(p, TOK_LPAREN, "'(' after switch");
+    s->u.switch_s.scrutinee = parse_expr(p);
+    expect(p, TOK_RPAREN, "')' after switch expression");
+    expect(p, TOK_LBRACE, "'{' after switch");
+    parse_switch_cases(p, &s->u.switch_s.cases, &s->u.switch_s.case_count, &s->u.switch_s.case_cap);
+    expect(p, TOK_RBRACE, "'}' after switch");
+    return s;
+}
+
+/* Lookahead for flat choice destructuring: [Choice::]Variant(a, b) = expr else { ... } */
+static bool is_choice_bind_start(Parser *p) {
+    size_t k = 0;
+    if (peek_n(p, k)->kind != TOK_IDENT) return false;
+    k++;
+    if (peek_n(p, k)->kind == TOK_COLONCOLON) {
+        k++;
+        if (peek_n(p, k)->kind != TOK_IDENT) return false;
+        k++;
+    }
+    if (peek_n(p, k)->kind != TOK_LPAREN) return false;
+    k++;
+    if (peek_n(p, k)->kind != TOK_RPAREN) {
+        for (;;) {
+            if (peek_n(p, k)->kind != TOK_IDENT) return false;
+            k++;
+            if (peek_n(p, k)->kind == TOK_COMMA) {
+                k++;
+            } else {
+                break;
+            }
+        }
+    }
+    if (peek_n(p, k)->kind != TOK_RPAREN) return false;
+    k++;
+    return peek_n(p, k)->kind == TOK_ASSIGN;
+}
+
+static Stmt *parse_choice_bind(Parser *p) {
+    const Token *t = peek(p);
+    Stmt *s = new_stmt(STMT_CHOICE_BIND, t);
+    s->u.choice_bind.bind_case.line = t->line;
+    s->u.choice_bind.bind_case.col = t->col;
+    s->u.choice_bind.bind_case.is_choice_case = true;
+
+    const Token *first = advance(p);
+    if (match(p, TOK_COLONCOLON)) {
+        s->u.choice_bind.bind_case.choice_name = ce_strdup(first->text);
+        const Token *v = peek(p);
+        if (expect(p, TOK_IDENT, "variant name")) {
+            s->u.choice_bind.bind_case.variant_name = ce_strdup(v->text);
+        }
+    } else {
+        s->u.choice_bind.bind_case.variant_name = ce_strdup(first->text);
     }
 
-    expect(p, TOK_RBRACE, "'}' after switch");
+    expect(p, TOK_LPAREN, "'(' after variant name");
+    if (!check(p, TOK_RPAREN)) {
+        do {
+            const Token *b = peek(p);
+            if (expect(p, TOK_IDENT, "binding name")) {
+                DA_PUSH(s->u.choice_bind.bind_case.bindings,
+                        s->u.choice_bind.bind_case.binding_count,
+                        s->u.choice_bind.bind_case.binding_cap,
+                        ce_strdup(b->text));
+            }
+        } while (match(p, TOK_COMMA));
+    }
+    expect(p, TOK_RPAREN, "')' after variant bindings");
+    expect(p, TOK_ASSIGN, "'=' after variant destructuring");
+    s->u.choice_bind.rhs = parse_expr(p);
+    expect(p, TOK_KW_ELSE, "'else' after choice destructuring expression");
+    expect(p, TOK_LBRACE, "'{' after 'else'");
+    parse_switch_cases(p, &s->u.choice_bind.cases, &s->u.choice_bind.case_count, &s->u.choice_bind.case_cap);
+    expect(p, TOK_RBRACE, "'}' after else cases");
+    match(p, TOK_SEMI);
     return s;
 }
 
@@ -936,6 +1007,11 @@ static Stmt *parse_stmt(Parser *p) {
             s->u.label_s.stmt = parse_stmt(p);
         }
         return s;
+    }
+
+    /* Flat choice destructuring: Variant(x, y) = expr else { case ... }; */
+    if (is_choice_bind_start(p)) {
+        return parse_choice_bind(p);
     }
 
     /* Local variable declaration */

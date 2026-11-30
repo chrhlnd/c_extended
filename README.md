@@ -40,7 +40,21 @@ socket_write(Socket<Writeable> s, const []char data) {
 }
 ```
 
-At the call site:
+At the call site, handle results with `switch`, or flatten sequential resource acquisition using `Variant(x) = expr else { case ... };` (zero new keywords; every `else` arm must cover all remaining variants and diverge via `return`, `break`, `continue`, or `goto` — see `examples/choice_bind_demo.ce`):
+
+```c
+Ok(ctx) = init_video() else {
+    case Error(msg): return 1;
+};
+defer quit_video(ctx);
+
+Ok(win) = create_window("App") else {
+    case Error(msg): return 1;
+};
+defer destroy_window(win);
+```
+
+Or with a full `switch`:
 
 ```c
 socket_write.Result r = socket_write(w, rem);

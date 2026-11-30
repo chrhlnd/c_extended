@@ -298,6 +298,7 @@ typedef enum {
     STMT_DO_WHILE,
     STMT_FOR,
     STMT_SWITCH,
+    STMT_CHOICE_BIND,
     STMT_RETURN,
     STMT_BREAK,
     STMT_CONTINUE,
@@ -381,6 +382,14 @@ struct Stmt {
             size_t case_count;
             size_t case_cap;
         } switch_s;
+        struct {
+            Expr *rhs;
+            char *resolved_choice; /* resolved by checker */
+            SwitchCase bind_case;  /* happy-path variant + bindings */
+            SwitchCase *cases;     /* else { case ... } diverging arms */
+            size_t case_count;
+            size_t case_cap;
+        } choice_bind;
         struct {
             Expr *expr; /* may be NULL */
         } ret_s;

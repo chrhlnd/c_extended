@@ -1,0 +1,129 @@
+#include <stdio.h>
+#include <stdbool.h>
+
+extern int printf(const char *fmt, ...);
+
+static int g_destroyed = 0;
+
+linear struct VideoCtx { int id; };
+linear struct Window   { int id; };
+linear struct DeviceOwner { int id; };
+struct Device { int id; };
+
+linear choice {
+    Ok    { VideoCtx ctx; };
+    Error { const char *msg; };
+}
+init_video(bool fail) {
+    if (fail) return Error { .msg = "video init failed" };
+    printf("  init video\n");
+    return Ok { .ctx = VideoCtx { .id = 1 } };
+}
+void quit_video(VideoCtx ctx) {
+    printf("  quit video #%d\n", ctx.id);
+    g_destroyed = g_destroyed + 1;
+    forget(ctx);
+}
+
+linear choice {
+    Ok    { Window win; };
+    Error { const char *msg; };
+}
+create_window(const char *title, bool fail) {
+    if (fail) return Error { .msg = "window creation failed" };
+    printf("  create window '%s'\n", title);
+    return Ok { .win = Window { .id = 2 } };
+}
+void destroy_window(Window win) {
+    printf("  destroy window #%d\n", win.id);
+    g_destroyed = g_destroyed + 1;
+    forget(win);
+}
+
+linear choice {
+    Ok    { DeviceOwner owner; Device dev; };
+    Error { const char *msg; };
+}
+create_device(bool fail) {
+    if (fail) return Error { .msg = "device creation failed" };
+    printf("  create device\n");
+    return Ok { .owner = DeviceOwner { .id = 3 }, .dev = Device { .id = 3 } };
+}
+void destroy_device(DeviceOwner owner) {
+    printf("  destroy device #%d\n", owner.id);
+    g_destroyed = g_destroyed + 1;
+    forget(owner);
+}
+
+/* 3-variant choice (like SDL3 GPU swapchain acquisition) */
+linear struct FrameToken { int frame; };
+
+linear choice {
+    Acquired  { FrameToken tok; int tex_id; };
+    Minimized {};
+    Error     { const char *msg; };
+}
+acquire_frame(int frame) {
+    if (frame == 1) return Minimized {};
+    if (frame == 3) return Error { .msg = "device lost" };
+    return Acquired { .tok = FrameToken { .frame = frame }, .tex_id = 100 + frame };
+}
+void submit_frame(FrameToken tok) {
+    printf("  submit frame #%d\n", tok.frame);
+    forget(tok);
+}
+
+boundary int run_app(bool fail_device) {
+    Ok(ctx) = init_video(false) else {
+        case Error(msg):
+            printf("error: %s\n", msg);
+            return 1;
+    };
+    defer quit_video(ctx);
+
+    Ok(win) = create_window("Flat CE App", false) else {
+        case Error(msg):
+            printf("error: %s\n", msg);
+            return 1;
+    };
+    defer destroy_window(win);
+
+    Ok(dev_owner, dev) = create_device(fail_device) else {
+        case Error(msg):
+            printf("  caught expected error: %s\n", msg);
+            return 2;
+    };
+    defer destroy_device(dev_owner);
+
+    printf("  running loop on device #%d\n", dev.id);
+    int rendered = 0;
+    int f = 0;
+    while (f < 5) {
+        int cur = f;
+        f = f + 1;
+        Acquired(tok, tex) = acquire_frame(cur) else {
+            case Minimized:
+                printf("  frame #%d minimized -> continue\n", cur);
+                continue;
+            case Error(msg):
+                printf("  frame #%d error (%s) -> break\n", cur, msg);
+                break;
+        };
+        printf("  render frame #%d to tex=%d\n", cur, tex);
+        submit_frame(tok);
+        rendered = rendered + 1;
+    }
+
+    return (rendered == 2) ? 0 : 9;
+}
+
+boundary int main(void) {
+    printf("--- 1. Happy path + 3-variant loop (continue + break) ---\n");
+    int r1 = run_app(false);
+
+    printf("\n--- 2. Mid-init failure (LIFO defer cleanup of ctx + win) ---\n");
+    int r2 = run_app(true);
+
+    printf("\nDestroyed resources: %d (expected 5), r1=%d, r2=%d\n", g_destroyed, r1, r2);
+    return (r1 == 0 && r2 == 2 && g_destroyed == 5) ? 0 : 1;
+}

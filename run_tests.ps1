@@ -16,8 +16,9 @@ $examples = @(
     @{ File = "examples/session_demo.ce";    Libs = @() },
     @{ File = "examples/vec_demo.ce";        Libs = @() },
     @{ File = "examples/defer_demo.ce";      Libs = @() },
-    @{ File = "examples/slice_demo.ce";      Libs = @() },
-    @{ File = "examples/cfg_stress_demo.ce"; Libs = @() }
+    @{ File = "examples/slice_demo.ce";       Libs = @() },
+    @{ File = "examples/cfg_stress_demo.ce";  Libs = @() },
+    @{ File = "examples/choice_bind_demo.ce"; Libs = @() }
 )
 foreach ($ex in $examples) {
     $path = $ex.File
@@ -112,8 +113,10 @@ $negTests = @(
     @{ File = "tests/err_cancel_leak.ce";               Expect = "linear variable 'tx' leaked at return" },
     @{ File = "tests/err_linear_slice.ce";              Expect = "slice of linear type 'Handle' is not allowed" },
     @{ File = "tests/err_for_continue_leak.ce";         Expect = "linear variable 'h' leaked at continue" },
-    @{ File = "tests/err_dowhile_consume_mismatch.ce";  Expect = "inconsistent linear state for 'h' at do-while back-edge" },
-    @{ File = "tests/err_nested_switch_while_leak.ce";  Expect = "linear variable 'tok' leaked at return" }
+    @{ File = "tests/err_dowhile_consume_mismatch.ce";     Expect = "inconsistent linear state for 'h' at do-while back-edge" },
+    @{ File = "tests/err_nested_switch_while_leak.ce";     Expect = "linear variable 'tok' leaked at return" },
+    @{ File = "tests/err_choice_bind_non_exhaustive.ce";   Expect = "non-exhaustive choice destructuring on 'acquire_Result': missing case 'acquire_Result::Minimized'" },
+    @{ File = "tests/err_choice_bind_no_diverge.ce";       Expect = "else arm 'acquire_Result::Error' in choice destructuring must diverge" }
 )
 
 $ErrorActionPreference = "Continue"

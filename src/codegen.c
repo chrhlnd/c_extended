@@ -544,6 +544,95 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
             break;
         }
 
+        case STMT_CHOICE_BIND: {
+            int tid = ++cg->temp_id;
+            const SwitchCase *bc = &s->u.choice_bind.bind_case;
+            emit_indent(cg);
+            fprintf(cg->out, "%s __ce_bind_%d = ", s->u.choice_bind.resolved_choice, tid);
+            emit_expr(cg, s->u.choice_bind.rhs);
+            fputs(";\n", cg->out);
+
+            emit_indent(cg);
+            fprintf(cg->out, "if (__ce_bind_%d.tag != %s_%s) {\n",
+                    tid, s->u.choice_bind.resolved_choice, bc->variant_name);
+            cg->indent++;
+
+            const SwitchCase *def_case = NULL;
+            bool first_branch = true;
+            for (size_t i = 0; i < s->u.choice_bind.case_count; i++) {
+                const SwitchCase *sc = &s->u.choice_bind.cases[i];
+                if (sc->is_default) {
+                    def_case = sc;
+                    continue;
+                }
+                emit_indent(cg);
+                fprintf(cg->out, "%sif (__ce_bind_%d.tag == %s_%s) {\n",
+                        first_branch ? "" : "else ", tid, sc->resolved_choice_name, sc->variant_name);
+                first_branch = false;
+                cg->indent++;
+                cg->scope_depth++;
+                uint64_t saved_mask = cg->defer_active_mask;
+                for (size_t b = 0; b < sc->binding_count; b++) {
+                    emit_indent(cg);
+                    emit_type_and_name(cg, sc->binding_types[b], sc->bindings[b]);
+                    fprintf(cg->out, " = __ce_bind_%d.as.%s.%s;\n",
+                            tid, sc->variant_name, sc->binding_field_names[b]);
+                    emit_indent(cg);
+                    fprintf(cg->out, "(void)%s;\n", sc->bindings[b]);
+                }
+                for (size_t j = 0; j < sc->stmt_count; j++) {
+                    emit_stmt(cg, sc->stmts[j]);
+                }
+                while (cg->defer_count > 0 && cg->defers[cg->defer_count - 1].scope_depth == cg->scope_depth) {
+                    cg->defer_count--;
+                }
+                cg->defer_active_mask = saved_mask;
+                cg->scope_depth--;
+                cg->indent--;
+                emit_indent(cg);
+                fputs("}\n", cg->out);
+            }
+            if (def_case) {
+                emit_indent(cg);
+                fputs(first_branch ? "{\n" : "else {\n", cg->out);
+                cg->indent++;
+                cg->scope_depth++;
+                uint64_t saved_mask = cg->defer_active_mask;
+                for (size_t j = 0; j < def_case->stmt_count; j++) {
+                    emit_stmt(cg, def_case->stmts[j]);
+                }
+                while (cg->defer_count > 0 && cg->defers[cg->defer_count - 1].scope_depth == cg->scope_depth) {
+                    cg->defer_count--;
+                }
+                cg->defer_active_mask = saved_mask;
+                cg->scope_depth--;
+                cg->indent--;
+                emit_indent(cg);
+                fputs("}\n", cg->out);
+            } else {
+                emit_indent(cg);
+                if (first_branch) {
+                    fputs("CE_UNREACHABLE();\n", cg->out);
+                } else {
+                    fputs("else { CE_UNREACHABLE(); }\n", cg->out);
+                }
+            }
+
+            cg->indent--;
+            emit_indent(cg);
+            fputs("}\n", cg->out);
+
+            for (size_t b = 0; b < bc->binding_count; b++) {
+                emit_indent(cg);
+                emit_type_and_name(cg, bc->binding_types[b], bc->bindings[b]);
+                fprintf(cg->out, " = __ce_bind_%d.as.%s.%s;\n",
+                        tid, bc->variant_name, bc->binding_field_names[b]);
+                emit_indent(cg);
+                fprintf(cg->out, "(void)%s;\n", bc->bindings[b]);
+            }
+            break;
+        }
+
         case STMT_SWITCH: {
             if (s->u.switch_s.is_choice_switch) {
                 int tid = ++cg->temp_id;
@@ -965,6 +1054,19 @@ static void collect_slices_stmt(SliceSet *ss, const Stmt *s) {
         case STMT_FOR:
             collect_slices_stmt(ss, s->u.for_s.init);
             collect_slices_stmt(ss, s->u.for_s.body);
+            break;
+        case STMT_CHOICE_BIND:
+            for (size_t b = 0; b < s->u.choice_bind.bind_case.binding_count; b++) {
+                if (s->u.choice_bind.bind_case.binding_types)
+                    collect_slice_type(ss, s->u.choice_bind.bind_case.binding_types[b]);
+            }
+            for (size_t i = 0; i < s->u.choice_bind.case_count; i++) {
+                const SwitchCase *sc = &s->u.choice_bind.cases[i];
+                for (size_t b = 0; b < sc->binding_count; b++) {
+                    if (sc->binding_types) collect_slice_type(ss, sc->binding_types[b]);
+                }
+                for (size_t j = 0; j < sc->stmt_count; j++) collect_slices_stmt(ss, sc->stmts[j]);
+            }
             break;
         case STMT_SWITCH:
             for (size_t i = 0; i < s->u.switch_s.case_count; i++) {
