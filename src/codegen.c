@@ -1,6 +1,7 @@
 #include "ce.h"
 
 typedef struct {
+    const char *name;
     const Stmt *stmt;
     int scope_depth;
 } CgDefer;
@@ -22,6 +23,7 @@ typedef struct {
     CgDefer *defers;
     size_t defer_count;
     size_t defer_cap;
+    uint64_t defer_active_mask;
 
     CgCtrl *ctrls;
     size_t ctrl_count;
@@ -236,6 +238,7 @@ static void cg_emit_defers(Codegen *cg, int min_depth) {
     size_t saved = cg->defer_count;
     for (int i = (int)saved - 1; i >= 0; i--) {
         if (cg->defers[i].scope_depth < min_depth) break;
+        if (i < 64 && (cg->defer_active_mask & (1ULL << i)) == 0) continue;
         emit_stmt(cg, cg->defers[i].stmt);
     }
 }
@@ -243,6 +246,7 @@ static void cg_emit_defers(Codegen *cg, int min_depth) {
 static bool cg_has_defers(const Codegen *cg, int min_depth) {
     for (int i = (int)cg->defer_count - 1; i >= 0; i--) {
         if (cg->defers[i].scope_depth < min_depth) break;
+        if (i < 64 && (cg->defer_active_mask & (1ULL << i)) == 0) continue;
         return true;
     }
     return false;
@@ -296,8 +300,20 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
             break;
 
         case STMT_DEFER: {
-            CgDefer d = { s->u.defer_s.body, cg->scope_depth };
+            CgDefer d = { s->u.defer_s.name, s->u.defer_s.body, cg->scope_depth };
+            size_t idx = cg->defer_count;
             DA_PUSH(cg->defers, cg->defer_count, cg->defer_cap, d);
+            if (idx < 64) cg->defer_active_mask |= (1ULL << idx);
+            break;
+        }
+
+        case STMT_CANCEL: {
+            for (int i = (int)cg->defer_count - 1; i >= 0; i--) {
+                if (cg->defers[i].name && strcmp(cg->defers[i].name, s->u.cancel_s.name) == 0) {
+                    if (i < 64) cg->defer_active_mask &= ~(1ULL << i);
+                    break;
+                }
+            }
             break;
         }
 
@@ -308,18 +324,27 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
             fputs(");\n", cg->out);
             break;
 
-        case STMT_IF:
+        case STMT_IF: {
             emit_indent(cg);
             fputs("if (", cg->out);
             emit_expr(cg, s->u.if_s.cond);
             fputs(")\n", cg->out);
+            uint64_t saved_mask = cg->defer_active_mask;
             emit_stmt(cg, s->u.if_s.then_s);
+            uint64_t then_mask = cg->defer_active_mask;
             if (s->u.if_s.else_s) {
+                cg->defer_active_mask = saved_mask;
                 emit_indent(cg);
                 fputs("else\n", cg->out);
                 emit_stmt(cg, s->u.if_s.else_s);
+                if (!stmt_terminates(s->u.if_s.then_s)) {
+                    cg->defer_active_mask = then_mask;
+                }
+            } else {
+                cg->defer_active_mask = saved_mask;
             }
             break;
+        }
 
         case STMT_WHILE: {
             emit_indent(cg);
@@ -387,6 +412,7 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
                     }
                     cg->indent++;
                     cg->scope_depth++;
+                    uint64_t case_saved_mask = cg->defer_active_mask;
                     CgCtrl ctrl = { cg->scope_depth, true };
                     DA_PUSH(cg->ctrls, cg->ctrl_count, cg->ctrl_cap, ctrl);
 
@@ -409,6 +435,7 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
                     while (cg->defer_count > 0 && cg->defers[cg->defer_count - 1].scope_depth == cg->scope_depth) {
                         cg->defer_count--;
                     }
+                    cg->defer_active_mask = case_saved_mask;
                     cg->ctrl_count--;
                     cg->scope_depth--;
 
@@ -667,6 +694,7 @@ static void emit_decl(Codegen *cg, const Decl *d) {
                 cg->cur_ret_type = d->u.func_d.ret_type;
                 cg->scope_depth = 0;
                 cg->defer_count = 0;
+                cg->defer_active_mask = 0;
                 cg->ctrl_count = 0;
                 emit_stmt(cg, d->u.func_d.body);
                 cg->cur_ret_type = NULL;

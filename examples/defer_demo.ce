@@ -55,6 +55,44 @@ int test_loop_defer(void) {
     return 0;
 }
 
+/* Transaction semantics via static defer(rb) + cancel(rb): ZERO runtime bool flag! */
+linear struct Tx {
+    int id;
+};
+
+static int g_commits = 0;
+static int g_rollbacks = 0;
+
+Tx tx_begin(int id) {
+    printf("  tx #%d begin\n", id);
+    return Tx { .id = id };
+}
+
+void tx_commit(Tx tx) {
+    printf("  tx #%d COMMIT\n", tx.id);
+    g_commits = g_commits + 1;
+    forget(tx);
+}
+
+void tx_rollback(Tx tx) {
+    printf("  tx #%d ROLLBACK\n", tx.id);
+    g_rollbacks = g_rollbacks + 1;
+    forget(tx);
+}
+
+int run_transaction(int id, int should_fail) {
+    Tx tx = tx_begin(id);
+    defer(rb) tx_rollback(tx);
+
+    if (should_fail) {
+        return -1; /* automatically rolls back tx */
+    }
+
+    cancel(rb);    /* statically cancels rollback (0 runtime overhead) */
+    tx_commit(tx); /* tx is still live -> MUST commit! */
+    return 0;
+}
+
 boundary int main(void) {
     printf("--- Early return (fail_at=2) ---\n");
     int r1 = test_early_return(2);
@@ -62,6 +100,12 @@ boundary int main(void) {
     printf("\n--- Loop break with block-scoped defer ---\n");
     int r2 = test_loop_defer();
 
-    printf("\nClosed handles: %d (expected 5)\n", g_closed_count);
-    return (r1 == -2 && r2 == 0 && g_closed_count == 5) ? 0 : 1;
+    printf("\n--- Transaction defer(rb) + cancel(rb) ---\n");
+    int t1 = run_transaction(100, 1); /* rollback */
+    int t2 = run_transaction(101, 0); /* cancel + commit */
+
+    printf("\nClosed handles: %d (expected 5), commits=%d, rollbacks=%d\n",
+           g_closed_count, g_commits, g_rollbacks);
+    return (r1 == -2 && r2 == 0 && t1 == -1 && t2 == 0 &&
+            g_closed_count == 5 && g_commits == 1 && g_rollbacks == 1) ? 0 : 1;
 }

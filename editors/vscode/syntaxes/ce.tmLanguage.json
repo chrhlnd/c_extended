@@ -141,7 +141,7 @@
         },
         {
           "name": "support.function.builtin.ce",
-          "match": "\\b(forget|transition)\\b"
+          "match": "\\b(forget|transition|cancel)\\b"
         }
       ]
     },

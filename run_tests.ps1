@@ -87,7 +87,8 @@ $negTests = @(
     @{ File = "tests/err_mod_forget.ce";           Expect = "cannot call forget() on linear struct 'Arena' outside its defining module" },
     @{ File = "tests/err_mod_transition.ce";       Expect = "cannot call transition() on linear struct 'Arena' outside its defining module" },
     @{ File = "tests/err_short_circuit.ce";        Expect = "short-circuit '&&'" },
-    @{ File = "tests/err_defer_double_consume.ce"; Expect = "double consume of linear variable 'h'" }
+    @{ File = "tests/err_defer_double_consume.ce"; Expect = "double consume of linear variable 'h'" },
+    @{ File = "tests/err_cancel_leak.ce";          Expect = "linear variable 'tx' leaked at return" }
 )
 
 $ErrorActionPreference = "Continue"

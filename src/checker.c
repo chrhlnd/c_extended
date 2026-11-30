@@ -66,6 +66,7 @@ typedef struct {
 typedef struct {
     SlotState *slots;
     size_t count;
+    uint64_t defer_active_mask; /* bit i = 1 if defer i is currently active */
     bool terminated;
 } FlowState;
 
@@ -95,6 +96,7 @@ typedef struct {
 } LabelRecord;
 
 typedef struct {
+    char *name; /* NULL for anonymous defer */
     Stmt *stmt;
     int scope_depth;
 } DeferEntry;
@@ -366,6 +368,7 @@ static int struct_find_field(const TypeSym *ts, const char *fname) {
 static FlowState flow_clone(const FlowState *fs) {
     FlowState out = {0};
     out.count = fs->count;
+    out.defer_active_mask = fs->defer_active_mask;
     out.terminated = fs->terminated;
     if (fs->count > 0) {
         out.slots = (SlotState *)malloc(fs->count * sizeof(SlotState));
@@ -456,6 +459,10 @@ static void run_defers_down_to(Checker *c, FlowState *fs, int min_depth) {
     size_t saved_count = c->defer_count;
     for (int i = (int)saved_count - 1; i >= 0; i--) {
         if (c->defers[i].scope_depth < min_depth) break;
+        if (i < 64) {
+            if ((fs->defer_active_mask & (1ULL << i)) == 0) continue;
+            fs->defer_active_mask &= ~(1ULL << i);
+        }
         check_stmt(c, c->defers[i].stmt, fs);
     }
 }
@@ -467,6 +474,9 @@ static void pop_scope(Checker *c, FlowState *fs, int line, const char *reason) {
     }
     while (c->defer_count > 0 && c->defers[c->defer_count - 1].scope_depth == c->scope_depth) {
         c->defer_count--;
+        if (c->defer_count < 64) {
+            fs->defer_active_mask &= ~(1ULL << c->defer_count);
+        }
     }
     for (size_t i = 0; i < c->var_count; i++) {
         if (c->vars[i].scope_depth == c->scope_depth) {
@@ -502,6 +512,10 @@ static void verify_states_match(Checker *c, const FlowState *a, const FlowState 
                         "inconsistent typestate for '%s' at %s (%s<%s> vs %s<%s>)",
                         v->name, context, v->tsym->name, ba, v->tsym->name, bb);
         }
+    }
+    if (a->defer_active_mask != b->defer_active_mask) {
+        check_error(c, line, "inconsistent defer cancel state at %s (cancelled on one path, active on another)",
+                    context);
     }
 }
 
@@ -1282,8 +1296,33 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
         }
 
         case STMT_DEFER: {
-            DeferEntry de = { s->u.defer_s.body, c->scope_depth };
+            DeferEntry de = { s->u.defer_s.name, s->u.defer_s.body, c->scope_depth };
+            size_t idx = c->defer_count;
             DA_PUSH(c->defers, c->defer_count, c->defer_cap, de);
+            if (idx < 64) fs->defer_active_mask |= (1ULL << idx);
+            return;
+        }
+
+        case STMT_CANCEL: {
+            const char *dname = s->u.cancel_s.name;
+            int found = -1;
+            for (int i = (int)c->defer_count - 1; i >= 0; i--) {
+                if (c->defers[i].name && strcmp(c->defers[i].name, dname) == 0) {
+                    found = i;
+                    break;
+                }
+            }
+            if (found < 0) {
+                check_error(c, s->line, "cancel() target '%s' does not match any active defer", dname);
+                return;
+            }
+            if (found < 64) {
+                if ((fs->defer_active_mask & (1ULL << found)) == 0) {
+                    check_error(c, s->line, "defer '%s' was already cancelled", dname);
+                    return;
+                }
+                fs->defer_active_mask &= ~(1ULL << found);
+            }
             return;
         }
 

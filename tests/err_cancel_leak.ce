@@ -1,0 +1,10 @@
+linear struct Tx { int id; };
+extern Tx tx_begin(int id);
+extern void tx_rollback(Tx tx);
+
+int bad(void) {
+    Tx tx = tx_begin(1);
+    defer(rb) tx_rollback(tx);
+    cancel(rb);
+    return 0; /* ERROR: rb was cancelled, so tx is leaked! */
+}

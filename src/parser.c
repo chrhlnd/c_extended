@@ -783,7 +783,25 @@ static Stmt *parse_stmt(Parser *p) {
     }
     if (match(p, TOK_KW_DEFER)) {
         Stmt *s = new_stmt(STMT_DEFER, t);
+        if (match(p, TOK_LPAREN)) {
+            const Token *nm = peek(p);
+            if (expect(p, TOK_IDENT, "defer name")) {
+                s->u.defer_s.name = ce_strdup(nm->text);
+            }
+            expect(p, TOK_RPAREN, "')' after defer name");
+        }
         s->u.defer_s.body = parse_stmt(p);
+        return s;
+    }
+    if (match(p, TOK_KW_CANCEL)) {
+        Stmt *s = new_stmt(STMT_CANCEL, t);
+        expect(p, TOK_LPAREN, "'(' after cancel");
+        const Token *nm = peek(p);
+        if (expect(p, TOK_IDENT, "defer name")) {
+            s->u.cancel_s.name = ce_strdup(nm->text);
+        }
+        expect(p, TOK_RPAREN, "')' after cancel");
+        expect(p, TOK_SEMI, "';' after cancel");
         return s;
     }
     if (match(p, TOK_KW_FORGET)) {
