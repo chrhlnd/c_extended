@@ -1,0 +1,29 @@
+#include <stdio.h>
+#include <stddef.h>
+
+import "arena.ce";
+
+extern int printf(const char *fmt, ...);
+
+static char g_buf[512];
+
+boundary int main(void) {
+    Arena<External> a = arena_from_buffer(g_buf, sizeof(g_buf));
+
+    arena_alloc.Result r = arena_alloc(a, 128);
+    switch (r) {
+        case Oom(a1):
+            arena_release(a1);
+            return 1;
+        case Ok(a1, blk): {
+            block_len.Result lr = block_len(blk);
+            switch (lr) {
+                case Ok(blk2, n):
+                    printf("[main.ce] allocated block of %zu bytes\n", n);
+                    a1 = arena_free(a1, blk2);
+                    arena_release(a1);
+                    return (n == 128) ? 0 : 1;
+            }
+        }
+    }
+}

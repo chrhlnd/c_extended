@@ -64,6 +64,7 @@ typedef enum {
     TOK_KW_LINEAR,
     TOK_KW_CHOICE,
     TOK_KW_BOUNDARY,
+    TOK_KW_IMPORT,
     TOK_KW_FORGET,
     TOK_KW_TRANSITION,
     TOK_KW_TYPE,
@@ -383,6 +384,7 @@ typedef struct {
 
 typedef enum {
     DECL_PREPROC,
+    DECL_IMPORT,
     DECL_EXTERN_TYPE,
     DECL_STRUCT,
     DECL_CHOICE,
@@ -396,8 +398,11 @@ typedef struct {
     DeclKind kind;
     int line;
     int col;
+    const char *origin_file;
+    bool is_imported;
     union {
-        char *preproc; /* DECL_PREPROC */
+        char *preproc;     /* DECL_PREPROC */
+        char *import_path; /* DECL_IMPORT */
         struct {
             char *name;
             bool is_linear;
@@ -467,8 +472,10 @@ typedef struct {
 /* =========================================================================
  * Compiler Passes
  * ========================================================================= */
+char *ce_read_file(const char *path);
 Program *ce_parse(const TokenList *tokens, const char *filename, int *err_count);
 int ce_check(Program *prog);
 int ce_codegen(const Program *prog, FILE *out);
+int ce_codegen_header(const Program *prog, FILE *out);
 
 #endif /* CE_H */

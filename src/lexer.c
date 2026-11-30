@@ -40,6 +40,7 @@ static TokenKind lookup_keyword(const char *s, size_t len) {
         {"linear",     TOK_KW_LINEAR},
         {"choice",     TOK_KW_CHOICE},
         {"boundary",   TOK_KW_BOUNDARY},
+        {"import",     TOK_KW_IMPORT},
         {"forget",     TOK_KW_FORGET},
         {"transition", TOK_KW_TRANSITION},
     };

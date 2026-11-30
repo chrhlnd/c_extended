@@ -16,6 +16,7 @@ typedef struct {
     char *name;
     TypeSymKind kind;
     bool is_linear;
+    bool is_explicit_linear; /* true for 'linear struct', false for contagiously-linear struct */
     char **states;
     size_t state_count;
     Decl *decl; /* AST node */
@@ -306,6 +307,11 @@ static uint64_t struct_linear_fields_mask(Checker *c, const TypeSym *ts) {
         }
     }
     return mask;
+}
+
+static bool is_encapsulated_external(const TypeSym *ts) {
+    return ts && ts->kind == TSYM_STRUCT && ts->is_explicit_linear &&
+           ts->decl && ts->decl->is_imported;
 }
 
 static int struct_find_field(const TypeSym *ts, const char *fname) {
@@ -601,13 +607,20 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
         }
 
         case EXPR_ASSIGN: {
-            /* Case 1: Assigning to a linear struct field: sess.reader = r; */
+            /* Case 1: Assigning to a struct field */
             if (e->u.assign.lhs->kind == EXPR_MEMBER &&
                 !e->u.assign.lhs->u.member.is_arrow &&
                 e->u.assign.lhs->u.member.obj->kind == EXPR_IDENT) {
                 int lhs_idx = find_var_slot(c, e->u.assign.lhs->u.member.obj->u.lit);
                 if (lhs_idx >= 0 && c->vars[lhs_idx].tsym && c->vars[lhs_idx].tsym->kind == TSYM_STRUCT) {
                     VarSlot *v = &c->vars[lhs_idx];
+                    if (is_encapsulated_external(v->tsym)) {
+                        check_error(c, e->line,
+                                    "cannot access private field '%s' of linear struct '%s' outside its defining module '%s'",
+                                    e->u.assign.lhs->u.member.member, v->tsym->name, v->tsym->decl->origin_file);
+                        check_expr(c, e->u.assign.rhs, fs);
+                        return res;
+                    }
                     int fidx = struct_find_field(v->tsym, e->u.assign.lhs->u.member.member);
                     if (fidx >= 0) {
                         FieldDecl *fd = &v->tsym->decl->u.struct_d.fields[fidx];
@@ -764,6 +777,12 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                 int idx = find_var_slot(c, e->u.member.obj->u.lit);
                 if (idx >= 0 && c->vars[idx].tsym && c->vars[idx].tsym->kind == TSYM_STRUCT) {
                     VarSlot *v = &c->vars[idx];
+                    if (is_encapsulated_external(v->tsym)) {
+                        check_error(c, e->line,
+                                    "cannot access private field '%s' of linear struct '%s' outside its defining module '%s'",
+                                    e->u.member.member, v->tsym->name, v->tsym->decl->origin_file);
+                        return res;
+                    }
                     int fidx = struct_find_field(v->tsym, e->u.member.member);
                     if (fidx >= 0) {
                         FieldDecl *fd = &v->tsym->decl->u.struct_d.fields[fidx];
@@ -806,6 +825,11 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
 
         case EXPR_STRUCT_LIT: {
             TypeSym *ts = e->u.struct_lit.type ? find_type(c, e->u.struct_lit.type->base_name) : NULL;
+            if (is_encapsulated_external(ts)) {
+                check_error(c, e->line,
+                            "cannot construct linear struct '%s' outside its defining module '%s'",
+                            ts->name, ts->decl->origin_file);
+            }
             for (size_t i = 0; i < e->u.struct_lit.init_count; i++) {
                 ExprVal fv = check_expr(c, e->u.struct_lit.inits[i].value, fs);
                 if (fv.is_linear) {
@@ -903,6 +927,11 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                 check_error(c, e->line, "unknown target type '%s' in transition()",
                             e->u.transition.new_type->base_name);
                 return res;
+            }
+            if (is_encapsulated_external(new_ts)) {
+                check_error(c, e->line,
+                            "cannot call transition() on linear struct '%s' outside its defining module '%s'",
+                            new_ts->name, new_ts->decl->origin_file);
             }
             uint64_t new_mask = resolve_state_mask(c, e->u.transition.new_type, new_ts, e->line);
 
@@ -1146,6 +1175,11 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
 
             if (s->u.var_decl.init) {
                 Expr *init = s->u.var_decl.init;
+                if (init->kind == EXPR_STRUCT_LIT && !init->u.struct_lit.type && is_encapsulated_external(ts)) {
+                    check_error(c, s->line,
+                                "cannot construct linear struct '%s' outside its defining module '%s'",
+                                ts->name, ts->decl->origin_file);
+                }
                 ExprVal iv = {0};
                 iv.var_idx = -1;
                 iv.field_idx = -1;
@@ -1199,6 +1233,11 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
             if (idx < 0 || !c->vars[idx].is_linear) {
                 check_error(c, s->line, "forget() target '%s' is not a linear variable", tgt->u.lit);
                 return;
+            }
+            if (is_encapsulated_external(c->vars[idx].tsym)) {
+                check_error(c, s->line,
+                            "cannot call forget() on linear struct '%s' outside its defining module '%s'",
+                            c->vars[idx].tsym->name, c->vars[idx].tsym->decl->origin_file);
             }
             ExprVal ev = {0};
             ev.var_idx = idx;
@@ -1600,6 +1639,7 @@ int ce_check(Program *prog) {
                 ts.name = d->u.struct_d.name;
                 ts.kind = TSYM_STRUCT;
                 ts.is_linear = d->u.struct_d.is_linear;
+                ts.is_explicit_linear = d->u.struct_d.is_linear;
                 ts.states = d->u.struct_d.states;
                 ts.state_count = d->u.struct_d.state_count;
                 ts.decl = d;
@@ -1652,6 +1692,7 @@ int ce_check(Program *prog) {
                 break;
             }
             case DECL_PREPROC:
+            case DECL_IMPORT:
                 break;
         }
     }

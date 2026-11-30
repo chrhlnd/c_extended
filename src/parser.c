@@ -12,6 +12,11 @@ typedef struct {
     char **type_names;
     size_t type_count;
     size_t type_cap;
+
+    /* Imported module paths to prevent duplicate/circular imports */
+    char **imported_files;
+    size_t imported_count;
+    size_t imported_cap;
 } Parser;
 
 /* =========================================================================
@@ -155,11 +160,12 @@ static Stmt *new_stmt(StmtKind kind, const Token *t) {
     return s;
 }
 
-static Decl *new_decl(DeclKind kind, const Token *t) {
+static Decl *new_decl(Parser *p, DeclKind kind, const Token *t) {
     Decl *d = (Decl *)calloc(1, sizeof(Decl));
     d->kind = kind;
     d->line = t->line;
     d->col = t->col;
+    d->origin_file = p ? p->filename : NULL;
     return d;
 }
 
@@ -837,7 +843,7 @@ static void parse_state_list(Parser *p, char ***states, size_t *count, size_t *c
 
 static Decl *parse_struct_decl(Parser *p, bool is_linear, bool is_typedef, const Token *start) {
     expect(p, TOK_KW_STRUCT, "'struct'");
-    Decl *d = new_decl(DECL_STRUCT, start);
+    Decl *d = new_decl(p, DECL_STRUCT, start);
     d->u.struct_d.is_linear = is_linear;
     d->u.struct_d.is_typedef = is_typedef;
 
@@ -906,7 +912,7 @@ static void parse_choice_variants(Parser *p, Decl *d) {
 
 static Decl *parse_func_tail(Parser *p, const Token *start, bool is_extern, bool is_static,
                              bool returns_linear, TypeRef *ret_ty, const char *name) {
-    Decl *d = new_decl(DECL_FUNC, start);
+    Decl *d = new_decl(p, DECL_FUNC, start);
     d->u.func_d.is_extern = is_extern;
     d->u.func_d.is_static = is_static;
     d->u.func_d.returns_linear = returns_linear;
@@ -952,7 +958,7 @@ static void parse_choice_or_fn_result(Parser *p, Program *prog, bool is_linear, 
      *   [extern|static] [linear] choice { ... } fn_name(params...) { ... }
      */
     if (check(p, TOK_LBRACE)) {
-        Decl *cd = new_decl(DECL_CHOICE, start);
+        Decl *cd = new_decl(p, DECL_CHOICE, start);
         cd->u.choice_d.is_linear = is_linear;
         parse_choice_variants(p, cd);
 
@@ -976,7 +982,7 @@ static void parse_choice_or_fn_result(Parser *p, Program *prog, bool is_linear, 
     }
 
     /* Standalone named choice: [linear] choice Name { ... }; */
-    Decl *d = new_decl(DECL_CHOICE, start);
+    Decl *d = new_decl(p, DECL_CHOICE, start);
     d->u.choice_d.is_linear = is_linear;
     const Token *nm = peek(p);
     if (expect(p, TOK_IDENT, "choice name")) {
@@ -990,7 +996,7 @@ static void parse_choice_or_fn_result(Parser *p, Program *prog, bool is_linear, 
 
 static Decl *parse_enum_decl(Parser *p, bool is_typedef, const Token *start) {
     expect(p, TOK_KW_ENUM, "'enum'");
-    Decl *d = new_decl(DECL_ENUM, start);
+    Decl *d = new_decl(p, DECL_ENUM, start);
     if (check(p, TOK_IDENT)) {
         d->u.enum_d.name = ce_strdup(advance(p)->text);
         register_type(p, d->u.enum_d.name);
@@ -1023,13 +1029,97 @@ static Decl *parse_enum_decl(Parser *p, bool is_typedef, const Token *start) {
     return d;
 }
 
+static void resolve_relative_path(const char *base_file, const char *rel, char *out, size_t outsz) {
+    /* If rel is absolute (starts with / or X:), use as-is */
+    if (rel[0] == '/' || rel[0] == '\\' || (rel[0] && rel[1] == ':')) {
+        snprintf(out, outsz, "%s", rel);
+        return;
+    }
+    const char *slash1 = strrchr(base_file, '/');
+    const char *slash2 = strrchr(base_file, '\\');
+    const char *slash = slash1 > slash2 ? slash1 : slash2;
+    if (!slash) {
+        snprintf(out, outsz, "%s", rel);
+        return;
+    }
+    size_t dirlen = (size_t)(slash - base_file + 1);
+    if (dirlen >= outsz) dirlen = outsz - 1;
+    memcpy(out, base_file, dirlen);
+    out[dirlen] = '\0';
+    strncat(out, rel, outsz - strlen(out) - 1);
+}
+
+static bool already_imported(Parser *p, const char *path) {
+    for (size_t i = 0; i < p->imported_count; i++) {
+        if (strcmp(p->imported_files[i], path) == 0) return true;
+    }
+    return false;
+}
+
+static void handle_import(Parser *p, Program *prog, const Token *start) {
+    const Token *ptok = peek(p);
+    if (!expect(p, TOK_STR_LIT, "string path after 'import'")) return;
+    expect(p, TOK_SEMI, "';' after import");
+
+    /* Strip surrounding quotes from string literal */
+    size_t slen = strlen(ptok->text);
+    char *rel = (slen >= 2) ? ce_strndup(ptok->text + 1, slen - 2) : ce_strdup("");
+
+    /* Emit DECL_IMPORT so codegen writes #include "<stem>.h" */
+    Decl *imp = new_decl(p, DECL_IMPORT, start);
+    imp->u.import_path = rel;
+    DA_PUSH(prog->decls, prog->count, prog->cap, imp);
+
+    char full_path[512];
+    resolve_relative_path(p->filename, rel, full_path, sizeof(full_path));
+    if (already_imported(p, full_path)) return;
+    DA_PUSH(p->imported_files, p->imported_count, p->imported_cap, ce_strdup(full_path));
+
+    char *src = ce_read_file(full_path);
+    if (!src) {
+        fprintf(stderr, "%s:%d:%d: error: cannot open imported module '%s' (resolved '%s')\n",
+                p->filename, ptok->line, ptok->col, rel, full_path);
+        (*p->err_count)++;
+        return;
+    }
+
+    TokenList itoks = ce_lex(src, full_path, p->err_count);
+    Program *iprog = ce_parse(&itoks, ce_strdup(full_path), p->err_count);
+    free(src);
+
+    /* Pull public declarations from imported module into current program & type table */
+    for (size_t i = 0; i < iprog->count; i++) {
+        Decl *d = iprog->decls[i];
+        if (d->kind == DECL_PREPROC || d->kind == DECL_IMPORT) continue;
+        if (d->kind == DECL_FUNC && d->u.func_d.is_static) continue;
+        if (d->kind == DECL_GLOBAL_VAR && d->u.var_d.is_static) continue;
+
+        d->is_imported = true;
+        if (d->kind == DECL_FUNC) {
+            d->u.func_d.body = NULL; /* only import signature */
+        }
+        if (d->kind == DECL_STRUCT && d->u.struct_d.name) register_type(p, d->u.struct_d.name);
+        else if (d->kind == DECL_CHOICE && d->u.choice_d.name) register_type(p, d->u.choice_d.name);
+        else if (d->kind == DECL_EXTERN_TYPE && d->u.extern_type.name) register_type(p, d->u.extern_type.name);
+        else if (d->kind == DECL_TYPEDEF && d->u.typedef_d.alias) register_type(p, d->u.typedef_d.alias);
+        else if (d->kind == DECL_ENUM && d->u.enum_d.name) register_type(p, d->u.enum_d.name);
+
+        DA_PUSH(prog->decls, prog->count, prog->cap, d);
+    }
+}
+
 static void parse_decl(Parser *p, Program *prog) {
     const Token *t = peek(p);
 
     if (match(p, TOK_PREPROC)) {
-        Decl *d = new_decl(DECL_PREPROC, t);
+        Decl *d = new_decl(p, DECL_PREPROC, t);
         d->u.preproc = ce_strdup(t->text);
         DA_PUSH(prog->decls, prog->count, prog->cap, d);
+        return;
+    }
+
+    if (match(p, TOK_KW_IMPORT)) {
+        handle_import(p, prog, t);
         return;
     }
 
@@ -1045,7 +1135,7 @@ static void parse_decl(Parser *p, Program *prog) {
             DA_PUSH(prog->decls, prog->count, prog->cap, d);
             return;
         }
-        Decl *d = new_decl(DECL_TYPEDEF, t);
+        Decl *d = new_decl(p, DECL_TYPEDEF, t);
         d->u.typedef_d.target = parse_type(p);
         const Token *al = peek(p);
         if (expect(p, TOK_IDENT, "typedef alias")) {
@@ -1107,7 +1197,7 @@ static void parse_decl(Parser *p, Program *prog) {
         /* extern [linear] type Foo[<States>]; (contextual 'type' keyword) */
         if (check(p, TOK_IDENT) && strcmp(peek(p)->text, "type") == 0) {
             advance(p);
-            Decl *d = new_decl(DECL_EXTERN_TYPE, t);
+            Decl *d = new_decl(p, DECL_EXTERN_TYPE, t);
             d->u.extern_type.is_linear = ext_linear;
             const Token *nm = peek(p);
             if (expect(p, TOK_IDENT, "extern type name")) {
@@ -1153,7 +1243,7 @@ static void parse_decl(Parser *p, Program *prog) {
 
     /* Global variable */
     parse_optional_array_suffix(p, ty);
-    Decl *d = new_decl(DECL_GLOBAL_VAR, t);
+    Decl *d = new_decl(p, DECL_GLOBAL_VAR, t);
     d->u.var_d.is_extern = is_extern;
     d->u.var_d.is_static = is_static;
     d->u.var_d.type = ty;

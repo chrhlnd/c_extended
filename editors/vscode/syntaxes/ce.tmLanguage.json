@@ -132,6 +132,10 @@
           "match": "\\b(linear|boundary)\\b"
         },
         {
+          "name": "keyword.control.import.ce",
+          "match": "\\b(import)\\b"
+        },
+        {
           "name": "storage.type.choice.ce",
           "match": "\\b(choice)\\b"
         },

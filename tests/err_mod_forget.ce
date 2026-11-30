@@ -1,0 +1,5 @@
+import "../examples/mod_demo/arena.ce";
+
+void bad(Arena<External> a) {
+    forget(a); /* ERROR: cannot forget() outside arena.ce */
+}

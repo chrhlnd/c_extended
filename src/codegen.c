@@ -413,10 +413,25 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
     }
 }
 
+static void emit_import_include(Codegen *cg, const char *import_path) {
+    /* Replace trailing .ce with .h (keep basename or relative path) */
+    size_t len = strlen(import_path);
+    if (len > 3 && strcmp(import_path + len - 3, ".ce") == 0) {
+        fprintf(cg->out, "#include \"%.*s.h\"\n", (int)(len - 3), import_path);
+    } else {
+        fprintf(cg->out, "#include \"%s.h\"\n", import_path);
+    }
+}
+
 static void emit_decl(Codegen *cg, const Decl *d) {
+    if (d->is_imported) return;
     switch (d->kind) {
         case DECL_PREPROC:
             fprintf(cg->out, "%s\n", d->u.preproc);
+            break;
+
+        case DECL_IMPORT:
+            emit_import_include(cg, d->u.import_path);
             break;
 
         case DECL_EXTERN_TYPE:
@@ -568,6 +583,59 @@ int ce_codegen(const Program *prog, FILE *out) {
                  "#endif\n\n");
     for (size_t i = 0; i < prog->count; i++) {
         emit_decl(&cg, prog->decls[i]);
+    }
+    return 0;
+}
+
+int ce_codegen_header(const Program *prog, FILE *out) {
+    Codegen cg = {0};
+    cg.out = out;
+    cg.filename = prog->filename;
+
+    fprintf(out, "/* Generated header by ce from %s */\n", prog->filename);
+    fprintf(out, "#pragma once\n\n");
+
+    for (size_t i = 0; i < prog->count; i++) {
+        const Decl *d = prog->decls[i];
+        if (d->is_imported) continue;
+        switch (d->kind) {
+            case DECL_PREPROC:
+                if (strstr(d->u.preproc, "#include") != NULL) {
+                    fprintf(out, "%s\n", d->u.preproc);
+                }
+                break;
+            case DECL_IMPORT:
+                emit_import_include(&cg, d->u.import_path);
+                break;
+            case DECL_STRUCT:
+            case DECL_CHOICE:
+            case DECL_TYPEDEF:
+            case DECL_ENUM:
+                emit_decl(&cg, d);
+                break;
+            case DECL_FUNC:
+                if (d->u.func_d.is_static || d->u.func_d.is_extern) break;
+                if (strcmp(d->u.func_d.name, "main") == 0) break;
+                emit_type(&cg, d->u.func_d.ret_type);
+                if (d->u.func_d.ret_type->pointer_depth == 0) fputc(' ', out);
+                fprintf(out, "%s(", d->u.func_d.name);
+                if (d->u.func_d.param_count == 0 && !d->u.func_d.is_variadic) {
+                    fputs("void", out);
+                } else {
+                    for (size_t p = 0; p < d->u.func_d.param_count; p++) {
+                        if (p > 0) fputs(", ", out);
+                        emit_type_and_name(&cg, d->u.func_d.params[p].type, d->u.func_d.params[p].name);
+                    }
+                    if (d->u.func_d.is_variadic) {
+                        if (d->u.func_d.param_count > 0) fputs(", ", out);
+                        fputs("...", out);
+                    }
+                }
+                fputs(");\n", out);
+                break;
+            default:
+                break;
+        }
     }
     return 0;
 }

@@ -15,16 +15,15 @@
   > **Pattern Callout (Arena-Backed Shared Control Block):** Uncommon in general, but when two linear handles share one OS handle and close independently, have the caller pass an explicit `Arena<?own>` (e.g., a pre-allocated static buffer `Arena<External>`, or a freelist `Pool` for long-lived servers) to allocate a tiny shared control block (`{ fd, open_halves }`). Higher RAII statically proves each linear half decrements `open_halves` (`2 → 1 → 0`) **exactly once**, so the final close runs once with zero leaks, zero double-close, zero hidden globals, and zero `malloc`. (See [winsock_demo.ce](file:///e:/projects/c_extended/examples/winsock_demo.ce).)
 - [x] **Per-field linear struct tracking (`field_live_mask`)**: Structs holding linear fields are automatically contagiously linear and track liveness per field—supporting direct move-out/put-back (`socket_read(sess.reader); sess.reader = r;`) and full teardown (`close(sess.reader); close(sess.writer);`) with zero new keywords. (See [session_demo.ce](file:///e:/projects/c_extended/examples/session_demo.ce).)
 - [x] **Raw arrays of linear types forbidden + concrete linear container pattern**: `T arr[N]` of a linear type is rejected at compile time (closing the unchecked indexing hole). Collections wrap `T *items` inside a `linear struct` (e.g., `ClientVec<Owned, External>` with `push`, O(1) swap-remove `take(idx)`, and draining `release`/`destroy` in [vec_demo.ce](file:///e:/projects/c_extended/examples/vec_demo.ce)).
+- [x] **C-like file modules (`import "arena.ce";`) + `linear struct` encapsulation**:
+  - Compiling a `.ce` module auto-emits its sibling `.h` header; `import "arena.ce";` parses its public types/signatures with zero prototype duplication and emits `#include "arena.h"`.
+  - Primitive `linear struct` fields, construction, `transition()`, and `forget()` are strictly private to the defining `.ce` file; composite `struct` types stay public. (See [examples/mod_demo/](file:///e:/projects/c_extended/examples/mod_demo/main.ce) and `tests/err_mod_*.ce`.)
 
 ## 1. Language & Syntax Decisions to Review
-- [ ] **Container codegen / small macro system vs. doc callouts**: Decide after reviewing [vec_demo.ce](file:///e:/projects/c_extended/examples/vec_demo.ce) whether concrete LLM-generated containers + doc patterns are enough or if a minimal instantiation/macro feature is worth adding.
-- [ ] **Module encapsulation for `linear struct` (pairs with `.ceh` multi-file support)**:
-  - Primitive `linear struct` types (`Socket`, `Arena`, `ClientVec`, `WsaCtx`) have **private fields by default**: field access (`v.items`, `v.len`), construction (`Socket<Listening>{ ... }`), `transition()`, and `forget()` are restricted to the defining module (`.ce`), while callers still pass them by value with full C struct layout.
-  - Composite `struct` types (contagiously linear, like `struct ClientSession`) keep public fields so callers can compose and move-out/put-back fields normally.
+- [ ] **Container codegen / small macro system (parked for later)**: Sticking with concrete containers + documented patterns for now (as in [vec_demo.ce](file:///e:/projects/c_extended/examples/vec_demo.ce)); revisit a minimal instantiation/macro feature later only if container boilerplate becomes a pain point.
 
 ## 2. Checker Hardening & Edge Cases
 - [ ] **Short-circuiting boolean expressions (`&&`, `||`)**: Flag conditional linear consumption inside the RHS of `a && consume_it(x)`.
-- [ ] **Multi-file / shared interface story**: Add a `.ceh` (or `#import "socket.ceh"`) mechanism so `linear struct`, inline `<fn>.Result` prototypes, and `extern` signatures can be shared across `.ce` files.
 - [ ] **Richer diagnostics**: Show the offending source line + caret (`^`) and, for branch-merge mismatches, print both the consumed line and the merge line.
 - [x] **Contagious linearity tests**: Covered by [session_demo.ce](file:///e:/projects/c_extended/examples/session_demo.ce) and `tests/err_field_*.ce`.
 
