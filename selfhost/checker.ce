@@ -1,0 +1,1924 @@
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <stdbool.h>
+
+import "arena.ce";
+import "ast.ce";
+
+extern int strcmp(const char *a, const char *b);
+extern int strncmp(const char *a, const char *b, size_t n);
+extern char *strncat(char *dst, const char *src, size_t n);
+extern int fputc(int c, FILE *f);
+extern void *calloc(size_t n, size_t sz);
+
+/* =========================================================================
+ * Symbol Tables & Dataflow Types
+ * ========================================================================= */
+typedef enum TypeSymKind {
+    TSYM_EXTERN = 0,
+    TSYM_STRUCT,
+    TSYM_CHOICE,
+    TSYM_TYPEDEF,
+    TSYM_ENUM
+} TypeSymKind;
+
+struct TypeSym {
+    char *name;
+    TypeSymKind kind;
+    bool is_linear;
+    bool is_explicit_linear;
+    char **states;
+    size_t state_count;
+    Decl *decl;
+};
+
+struct FuncSym {
+    char *name;
+    Decl *decl;
+};
+
+struct GlobalSym {
+    char *name;
+    TypeRef *type;
+};
+
+typedef enum VarStatus {
+    VSTATE_UNINIT = 0,
+    VSTATE_LIVE,
+    VSTATE_CONSUMED
+} VarStatus;
+
+struct StateSubst {
+    uint64_t bound[26];
+    bool has_any;
+};
+
+struct VarSlot {
+    char *name;
+    TypeRef *type;
+    TypeSym *tsym;
+    bool is_linear;
+    uint64_t declared_mask;
+    StateSubst subst;
+    int scope_depth;
+    int decl_line;
+};
+
+struct SlotState {
+    VarStatus status;
+    uint64_t state_mask;
+    uint64_t field_live_mask;
+    int consumed_line;
+};
+
+struct FlowState {
+    SlotState *slots;
+    size_t count;
+    uint64_t defer_active_mask;
+    bool terminated;
+};
+
+struct ControlCtx {
+    FlowState *break_states;
+    size_t break_count;
+    size_t break_cap;
+    FlowState *cont_states;
+    size_t cont_count;
+    size_t cont_cap;
+    int loop_scope_depth;
+    bool is_switch;
+};
+
+struct GotoRecord {
+    char *label;
+    int line;
+    FlowState state;
+};
+
+struct LabelRecord {
+    char *label;
+    int line;
+    FlowState entry_state;
+};
+
+struct DeferEntry {
+    char *name;
+    Stmt *stmt;
+    int scope_depth;
+};
+
+struct Checker {
+    const char *filename;
+    const char *source;
+    int err_count;
+
+    TypeSym *types;
+    size_t type_count;
+    size_t type_cap;
+
+    FuncSym *funcs;
+    size_t func_count;
+    size_t func_cap;
+
+    GlobalSym *globals;
+    size_t global_count;
+    size_t global_cap;
+
+    Decl *cur_func;
+    VarSlot *vars;
+    size_t var_count;
+    size_t var_cap;
+    int scope_depth;
+
+    ControlCtx *ctx_stack;
+    size_t ctx_count;
+    size_t ctx_cap;
+
+    GotoRecord *gotos;
+    size_t goto_count;
+    size_t goto_cap;
+
+    LabelRecord *labels;
+    size_t label_count;
+    size_t label_cap;
+
+    DeferEntry *defers;
+    size_t defer_count;
+    size_t defer_cap;
+
+    char *state_var_names[26];
+    int state_var_count;
+
+    bool called_choice_fn;
+};
+
+struct ExprVal {
+    TypeRef *type;
+    TypeSym *tsym;
+    bool is_linear;
+    uint64_t state_mask;
+    StateSubst subst;
+    int var_idx;
+    int field_idx;
+};
+
+/* =========================================================================
+ * Diagnostics & Helpers
+ * ========================================================================= */
+static void print_source_snippet(const char *src, int target_line) {
+    if (!src || target_line <= 0) return;
+    int line = 1;
+    const char *p = src;
+    while (*p && line < target_line) {
+        if (*p == '\n') line += 1;
+        p = p + 1;
+    }
+    if (line != target_line || !*p) return;
+    const char *end = p;
+    while (*end && *end != '\n' && *end != '\r') end = end + 1;
+    size_t len = (size_t)(end - p);
+    if (len == 0) return;
+
+    fprintf(stderr, "  %4d | %.*s\n", target_line, (int)len, p);
+    size_t lead = 0;
+    while (lead < len && (p[lead] == ' ' || p[lead] == '\t')) lead += 1;
+    fprintf(stderr, "       | ");
+    for (size_t i = 0; i < lead; i = i + 1) fputc(p[i] == '\t' ? '\t' : ' ', stderr);
+    fputc('^', stderr);
+    for (size_t i = lead + 1; i < len; i = i + 1) fputc('~', stderr);
+    fputc('\n', stderr);
+}
+
+static void err_done(Checker *c, int line) {
+    print_source_snippet(c->source, line);
+    c->err_count = c->err_count + 1;
+}
+
+static TypeSym *find_type(Checker *c, const char *name) {
+    if (!name) return NULL;
+    for (size_t i = 0; i < c->type_count; i = i + 1) {
+        if (strcmp(c->types[i].name, name) == 0) {
+            if (c->types[i].kind == TSYM_TYPEDEF && c->types[i].decl &&
+                strcmp(c->types[i].decl->type->base_name, name) != 0) {
+                TypeSym *inner = find_type(c, c->types[i].decl->type->base_name);
+                if (inner) return inner;
+            }
+            return &c->types[i];
+        }
+    }
+    return NULL;
+}
+
+static FuncSym *find_func(Checker *c, const char *name) {
+    if (!name) return NULL;
+    for (size_t i = 0; i < c->func_count; i = i + 1) {
+        if (strcmp(c->funcs[i].name, name) == 0) return &c->funcs[i];
+    }
+    return NULL;
+}
+
+static GlobalSym *find_global(Checker *c, const char *name) {
+    if (!name) return NULL;
+    for (size_t i = 0; i < c->global_count; i = i + 1) {
+        if (strcmp(c->globals[i].name, name) == 0) return &c->globals[i];
+    }
+    return NULL;
+}
+
+static int find_state_bit(const TypeSym *ts, const char *state_name) {
+    if (!ts) return -1;
+    for (size_t i = 0; i < ts->state_count; i = i + 1) {
+        if (strcmp(ts->states[i], state_name) == 0) return (int)i;
+    }
+    return -1;
+}
+
+static uint64_t all_states_mask(const TypeSym *ts) {
+    if (!ts || ts->state_count == 0) return 0;
+    if (ts->state_count >= 38) return (((uint64_t)1) << 38) - 1;
+    return (((uint64_t)1) << ts->state_count) - 1;
+}
+
+static uint64_t state_var_mask_bits(void) {
+    return ~((((uint64_t)1) << 38) - 1);
+}
+
+static bool is_state_var_name(const char *s) {
+    return s && s[0] == '?' && s[1] != '\0';
+}
+
+static int intern_state_var(Checker *c, const char *s, int line) {
+    for (int i = 0; i < c->state_var_count; i = i + 1) {
+        if (strcmp(c->state_var_names[i], s) == 0) return i;
+    }
+    if (c->state_var_count >= 26) {
+        fprintf(stderr, "%s:%d: error: too many distinct state variables (max 26)\n", c->filename, line);
+        err_done(c, line);
+        return 0;
+    }
+    int id = c->state_var_count;
+    c->state_var_count = c->state_var_count + 1;
+    c->state_var_names[id] = ce_strdup(s);
+    return id;
+}
+
+static uint64_t subst_state_mask(uint64_t mask, const StateSubst *subst) {
+    uint64_t svm = state_var_mask_bits();
+    if (!subst || !subst->has_any || (mask & svm) == 0) return mask;
+    uint64_t out = mask & ~svm;
+    for (int v = 0; v < 26; v = v + 1) {
+        uint64_t bit = ((uint64_t)1) << (38 + v);
+        if (mask & bit) {
+            out |= subst->bound[v] ? subst->bound[v] : bit;
+        }
+    }
+    return out;
+}
+
+static uint64_t resolve_state_mask(Checker *c, const TypeRef *tr, const TypeSym *ts, int line) {
+    if (!ts || ts->state_count == 0) {
+        if (tr && tr->has_state_args) {
+            fprintf(stderr, "%s:%d: error: type '%s' does not declare typestates\n",
+                    c->filename, line, tr->base_name);
+            err_done(c, line);
+        }
+        return 0;
+    }
+    if (!tr || !tr->has_state_args || tr->state_wildcard) {
+        return all_states_mask(ts);
+    }
+    uint64_t mask = 0;
+    for (size_t i = 0; i < tr->state_count; i = i + 1) {
+        if (is_state_var_name(tr->state_names[i])) {
+            int vid = intern_state_var(c, tr->state_names[i], line);
+            mask |= ((uint64_t)1) << (38 + vid);
+        } else {
+            int bit = find_state_bit(ts, tr->state_names[i]);
+            if (bit >= 0) {
+                mask |= ((uint64_t)1) << bit;
+            } else {
+                fprintf(stderr, "%s:%d: error: unknown state '%s' for type '%s'\n",
+                        c->filename, line, tr->state_names[i], ts->name);
+                err_done(c, line);
+            }
+        }
+    }
+    return mask;
+}
+
+static void format_state_mask(const Checker *c, const TypeSym *ts, uint64_t mask, char *buf, size_t bufsz) {
+    buf[0] = '\0';
+    if (!ts || ts->state_count == 0) {
+        snprintf(buf, bufsz, "<none>");
+        return;
+    }
+    bool first = true;
+    for (size_t i = 0; i < ts->state_count; i = i + 1) {
+        if (mask & (((uint64_t)1) << i)) {
+            if (!first) strncat(buf, " | ", bufsz - strlen(buf) - 1);
+            strncat(buf, ts->states[i], bufsz - strlen(buf) - 1);
+            first = false;
+        }
+    }
+    for (int v = 0; v < c->state_var_count; v = v + 1) {
+        if (mask & (((uint64_t)1) << (38 + v))) {
+            if (!first) strncat(buf, " | ", bufsz - strlen(buf) - 1);
+            strncat(buf, c->state_var_names[v], bufsz - strlen(buf) - 1);
+            first = false;
+        }
+    }
+    if (first) snprintf(buf, bufsz, "<empty>");
+}
+
+static bool is_type_linear(Checker *c, const TypeRef *tr, bool explicit_linear_return) {
+    if (explicit_linear_return) return true;
+    if (!tr || tr->is_slice) return false;
+    TypeSym *ts = find_type(c, tr->base_name);
+    if (!ts || !ts->is_linear) return false;
+    if (ts->kind == TSYM_EXTERN) return true;
+    return tr->pointer_depth == 0;
+}
+
+static bool is_slice_of_linear(Checker *c, const TypeRef *tr) {
+    if (!tr || !tr->is_slice) return false;
+    TypeSym *ts = find_type(c, tr->base_name);
+    return ts && ts->is_linear && tr->pointer_depth == 0;
+}
+
+static uint64_t struct_linear_fields_mask(Checker *c, const TypeSym *ts) {
+    if (!ts || ts->kind != TSYM_STRUCT || !ts->decl) return 0;
+    uint64_t mask = 0;
+    size_t n = ts->decl->field_count;
+    if (n > 64) n = 64;
+    for (size_t i = 0; i < n; i = i + 1) {
+        if (is_type_linear(c, ts->decl->fields[i].type, false)) {
+            mask |= ((uint64_t)1) << i;
+        }
+    }
+    return mask;
+}
+
+static bool is_encapsulated_external(const TypeSym *ts) {
+    return ts && ts->kind == TSYM_STRUCT && ts->is_explicit_linear &&
+           ts->decl && ts->decl->is_imported;
+}
+
+static int struct_find_field(const TypeSym *ts, const char *fname) {
+    if (!ts || ts->kind != TSYM_STRUCT || !ts->decl || !fname) return -1;
+    for (size_t i = 0; i < ts->decl->field_count; i = i + 1) {
+        if (strcmp(ts->decl->fields[i].name, fname) == 0) return (int)i;
+    }
+    return -1;
+}
+
+/* =========================================================================
+ * FlowState Helpers
+ * ========================================================================= */
+static FlowState flow_clone(const FlowState *fs) {
+    FlowState out = { .slots = NULL, .count = fs->count, .defer_active_mask = fs->defer_active_mask, .terminated = fs->terminated };
+    if (fs->count > 0) {
+        out.slots = (SlotState *)malloc(fs->count * sizeof(SlotState));
+        memcpy(out.slots, fs->slots, fs->count * sizeof(SlotState));
+    }
+    return out;
+}
+
+static void flow_free(FlowState *fs) {
+    free(fs->slots);
+    fs->slots = NULL;
+    fs->count = 0;
+}
+
+static void flow_grow(FlowState *fs, size_t new_count) {
+    if (new_count <= fs->count) return;
+    fs->slots = (SlotState *)realloc(fs->slots, new_count * sizeof(SlotState));
+    for (size_t i = fs->count; i < new_count; i = i + 1) {
+        fs->slots[i].status = VSTATE_UNINIT;
+        fs->slots[i].state_mask = 0;
+        fs->slots[i].field_live_mask = 0;
+        fs->slots[i].consumed_line = 0;
+    }
+    fs->count = new_count;
+}
+
+static int add_var_slot(Checker *c, FlowState *fs, const char *name, TypeRef *type,
+                        bool is_linear, uint64_t decl_mask,
+                        VarStatus init_status, uint64_t init_mask, int line) {
+    VarSlot vs = { .name = ce_strdup(name), .type = type, .tsym = type ? find_type(c, type->base_name) : NULL,
+                   .is_linear = is_linear, .declared_mask = decl_mask, .scope_depth = c->scope_depth, .decl_line = line };
+    int idx = (int)c->var_count;
+    c->vars = (VarSlot *)da_grow(c->vars, c->var_count, &c->var_cap, sizeof(VarSlot));
+    c->vars[c->var_count] = vs;
+    c->var_count = c->var_count + 1;
+    flow_grow(fs, c->var_count);
+    fs->slots[idx].status = init_status;
+    fs->slots[idx].state_mask = init_mask;
+    fs->slots[idx].field_live_mask = (init_status == VSTATE_LIVE) ? struct_linear_fields_mask(c, vs.tsym) : 0;
+    fs->slots[idx].consumed_line = 0;
+    return idx;
+}
+
+static int find_var_slot(Checker *c, const char *name) {
+    for (int i = (int)c->var_count - 1; i >= 0; i = i - 1) {
+        if (c->vars[i].scope_depth >= 0 && strcmp(c->vars[i].name, name) == 0) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static void check_stmt(Checker *c, Stmt *s, FlowState *fs);
+
+static void check_scope_leaks(Checker *c, const FlowState *fs, int min_depth, int line, const char *reason) {
+    for (size_t i = 0; i < c->var_count && i < fs->count; i = i + 1) {
+        VarSlot *v = &c->vars[i];
+        if (v->scope_depth < min_depth || !v->is_linear) continue;
+        if (fs->slots[i].status == VSTATE_LIVE) {
+            uint64_t full = struct_linear_fields_mask(c, v->tsym);
+            if (full != 0 && fs->slots[i].field_live_mask != full) {
+                for (size_t f = 0; f < v->tsym->decl->field_count && f < 64; f = f + 1) {
+                    if (fs->slots[i].field_live_mask & (((uint64_t)1) << f)) {
+                        fprintf(stderr, "%s:%d: error: linear field '%s.%s' leaked at %s\n",
+                                c->filename, line, v->name, v->tsym->decl->fields[f].name, reason);
+                        err_done(c, line);
+                    }
+                }
+            } else if (v->tsym && v->tsym->state_count > 0) {
+                char sbuf[128];
+                format_state_mask(c, v->tsym, fs->slots[i].state_mask, sbuf, 128);
+                fprintf(stderr, "%s:%d: error: linear variable '%s' (state %s<%s>) leaked at %s\n",
+                        c->filename, line, v->name, v->tsym->name, sbuf, reason);
+                err_done(c, line);
+            } else {
+                fprintf(stderr, "%s:%d: error: linear variable '%s' leaked at %s\n",
+                        c->filename, line, v->name, reason);
+                err_done(c, line);
+            }
+        }
+    }
+}
+
+static void run_defers_down_to(Checker *c, FlowState *fs, int min_depth) {
+    size_t saved_count = c->defer_count;
+    for (int i = (int)saved_count - 1; i >= 0; i = i - 1) {
+        if (c->defers[i].scope_depth < min_depth) break;
+        if (i < 64) {
+            if ((fs->defer_active_mask & (((uint64_t)1) << i)) == 0) continue;
+            fs->defer_active_mask &= ~(((uint64_t)1) << i);
+        }
+        check_stmt(c, c->defers[i].stmt, fs);
+    }
+}
+
+static void pop_scope(Checker *c, FlowState *fs, int line, const char *reason) {
+    if (!fs->terminated) {
+        run_defers_down_to(c, fs, c->scope_depth);
+        check_scope_leaks(c, fs, c->scope_depth, line, reason);
+    }
+    while (c->defer_count > 0 && c->defers[c->defer_count - 1].scope_depth == c->scope_depth) {
+        c->defer_count = c->defer_count - 1;
+        if (c->defer_count < 64) {
+            fs->defer_active_mask &= ~(((uint64_t)1) << c->defer_count);
+        }
+    }
+    for (size_t i = 0; i < c->var_count; i = i + 1) {
+        if (c->vars[i].scope_depth == c->scope_depth) {
+            c->vars[i].scope_depth = -1;
+        }
+    }
+    c->scope_depth = c->scope_depth - 1;
+}
+
+static void verify_states_match(Checker *c, const FlowState *a, const FlowState *b,
+                                size_t limit_vars, int line, const char *context) {
+    size_t n = limit_vars;
+    if (a->count < n) n = a->count;
+    if (b->count < n) n = b->count;
+    for (size_t i = 0; i < n; i = i + 1) {
+        VarSlot *v = &c->vars[i];
+        if (v->scope_depth < 0 || !v->is_linear) continue;
+        SlotState sa = a->slots[i];
+        SlotState sb = b->slots[i];
+        if (sa.status != sb.status) {
+            fprintf(stderr, "%s:%d: error: inconsistent linear state for '%s' at %s (live on one path, consumed/uninit on another)\n",
+                    c->filename, line, v->name, context);
+            err_done(c, line);
+        } else if (sa.status == VSTATE_LIVE && sa.field_live_mask != sb.field_live_mask) {
+            fprintf(stderr, "%s:%d: error: inconsistent linear field state for '%s' at %s (field consumed on one path but not another)\n",
+                    c->filename, line, v->name, context);
+            err_done(c, line);
+        } else if (sa.status == VSTATE_LIVE && sa.state_mask != sb.state_mask) {
+            char ba[128], bb[128];
+            format_state_mask(c, v->tsym, sa.state_mask, ba, 128);
+            format_state_mask(c, v->tsym, sb.state_mask, bb, 128);
+            fprintf(stderr, "%s:%d: error: inconsistent typestate for '%s' at %s (%s<%s> vs %s<%s>)\n",
+                    c->filename, line, v->name, context, v->tsym->name, ba, v->tsym->name, bb);
+            err_done(c, line);
+        }
+    }
+    if (a->defer_active_mask != b->defer_active_mask) {
+        fprintf(stderr, "%s:%d: error: inconsistent defer cancel state at %s (cancelled on one path, active on another)\n",
+                c->filename, line, context);
+        err_done(c, line);
+    }
+}
+
+/* =========================================================================
+ * Expression Checking
+ * ========================================================================= */
+static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs);
+
+static void consume_val(Checker *c, const ExprVal *val, FlowState *fs,
+                        uint64_t expected_mask, const TypeSym *expected_tsym,
+                        int line, const char *what) {
+    if (!val->is_linear) return;
+    if (expected_tsym && val->tsym && expected_tsym != val->tsym) {
+        fprintf(stderr, "%s:%d: error: type mismatch in %s: expected '%s', got '%s'\n",
+                c->filename, line, what, expected_tsym->name, val->tsym->name);
+        err_done(c, line);
+        return;
+    }
+    if (val->var_idx >= 0 && val->field_idx >= 0) {
+        VarSlot *v = &c->vars[val->var_idx];
+        SlotState *st = &fs->slots[val->var_idx];
+        const char *fname = v->tsym->decl->fields[val->field_idx].name;
+        uint64_t fbit = ((uint64_t)1) << val->field_idx;
+        if (st->status == VSTATE_CONSUMED || (st->field_live_mask & fbit) == 0) {
+            fprintf(stderr, "%s:%d: error: double consume of linear field '%s.%s'\n",
+                    c->filename, line, v->name, fname);
+            err_done(c, line);
+            return;
+        }
+        if (st->status == VSTATE_UNINIT) {
+            fprintf(stderr, "%s:%d: error: cannot consume field '%s.%s' of uninitialized variable\n",
+                    c->filename, line, v->name, fname);
+            err_done(c, line);
+            return;
+        }
+        if (expected_mask != 0 && (val->state_mask & ~expected_mask) != 0) {
+            char got[128], exp[128];
+            format_state_mask(c, val->tsym, val->state_mask, got, 128);
+            format_state_mask(c, val->tsym, expected_mask, exp, 128);
+            fprintf(stderr, "%s:%d: error: wrong typestate for '%s.%s' in %s: expected %s<%s>, got %s<%s>\n",
+                    c->filename, line, v->name, fname, what, val->tsym->name, exp, val->tsym->name, got);
+            err_done(c, line);
+        }
+        st->field_live_mask &= ~fbit;
+        if (st->field_live_mask == 0) {
+            st->status = VSTATE_CONSUMED;
+            st->consumed_line = line;
+        }
+        return;
+    }
+    if (val->var_idx >= 0) {
+        VarSlot *v = &c->vars[val->var_idx];
+        SlotState *st = &fs->slots[val->var_idx];
+        if (st->status == VSTATE_CONSUMED) {
+            fprintf(stderr, "%s:%d: error: double consume of linear variable '%s' (already consumed at line %d)\n",
+                    c->filename, line, v->name, st->consumed_line);
+            err_done(c, line);
+            return;
+        }
+        if (st->status == VSTATE_UNINIT) {
+            fprintf(stderr, "%s:%d: error: cannot consume uninitialized linear variable '%s'\n",
+                    c->filename, line, v->name);
+            err_done(c, line);
+            return;
+        }
+        uint64_t full = struct_linear_fields_mask(c, v->tsym);
+        if (full != 0 && st->field_live_mask != full) {
+            uint64_t missing = full & ~st->field_live_mask;
+            for (size_t f = 0; f < v->tsym->decl->field_count && f < 64; f = f + 1) {
+                if (missing & (((uint64_t)1) << f)) {
+                    fprintf(stderr, "%s:%d: error: cannot consume partially-moved struct '%s' (missing field '%s.%s')\n",
+                            c->filename, line, v->name, v->name, v->tsym->decl->fields[f].name);
+                    err_done(c, line);
+                    break;
+                }
+            }
+            return;
+        }
+        if (expected_mask != 0 && (st->state_mask & ~expected_mask) != 0) {
+            char got[128], exp[128];
+            format_state_mask(c, v->tsym, st->state_mask, got, 128);
+            format_state_mask(c, v->tsym, expected_mask, exp, 128);
+            fprintf(stderr, "%s:%d: error: wrong typestate for '%s' in %s: expected %s<%s>, got %s<%s>\n",
+                    c->filename, line, v->name, what, v->tsym->name, exp, v->tsym->name, got);
+            err_done(c, line);
+        }
+        st->status = VSTATE_CONSUMED;
+        st->field_live_mask = 0;
+        st->consumed_line = line;
+    } else if (expected_mask != 0 && (val->state_mask & ~expected_mask) != 0) {
+        char got[128], exp[128];
+        format_state_mask(c, val->tsym, val->state_mask, got, 128);
+        format_state_mask(c, val->tsym, expected_mask, exp, 128);
+        fprintf(stderr, "%s:%d: error: wrong typestate in %s: expected %s<%s>, got %s<%s>\n",
+                c->filename, line, what, val->tsym->name, exp, val->tsym->name, got);
+        err_done(c, line);
+    }
+}
+
+static ExprVal ident_val_no_err(Checker *c, const char *name, const FlowState *fs) {
+    ExprVal av = { .var_idx = -1, .field_idx = -1 };
+    int idx = find_var_slot(c, name);
+    if (idx >= 0) {
+        VarSlot *v = &c->vars[idx];
+        av.type = v->type;
+        av.tsym = v->tsym;
+        av.is_linear = v->is_linear;
+        av.var_idx = idx;
+        av.subst = v->subst;
+        if (fs->slots[idx].status == VSTATE_LIVE) av.state_mask = fs->slots[idx].state_mask;
+    }
+    return av;
+}
+
+static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
+    ExprVal res = { .var_idx = -1, .field_idx = -1 };
+    if (!e) return res;
+
+    switch (e->kind) {
+        case EXPR_INT:
+        case EXPR_FLOAT:
+        case EXPR_STR:
+        case EXPR_CHAR:
+            return res;
+
+        case EXPR_IDENT: {
+            int idx = find_var_slot(c, e->lit);
+            if (idx >= 0) {
+                VarSlot *v = &c->vars[idx];
+                res.type = v->type;
+                res.tsym = v->tsym;
+                res.is_linear = v->is_linear;
+                res.var_idx = idx;
+                if (v->is_linear) {
+                    SlotState st = fs->slots[idx];
+                    if (st.status == VSTATE_CONSUMED) {
+                        fprintf(stderr, "%s:%d: error: use of consumed linear variable '%s' (consumed at line %d)\n",
+                                c->filename, e->line, v->name, st.consumed_line);
+                        err_done(c, e->line);
+                    } else if (st.status == VSTATE_UNINIT) {
+                        fprintf(stderr, "%s:%d: error: use of uninitialized linear variable '%s'\n",
+                                c->filename, e->line, v->name);
+                        err_done(c, e->line);
+                    } else {
+                        res.state_mask = st.state_mask;
+                    }
+                }
+            } else {
+                GlobalSym *gs = find_global(c, e->lit);
+                if (gs && gs->type) {
+                    res.type = gs->type;
+                    res.tsym = find_type(c, gs->type->base_name);
+                }
+            }
+            return res;
+        }
+
+        case EXPR_UNARY: {
+            if (e->op == TOK_AMP && e->lhs->kind == EXPR_IDENT) {
+                return check_expr(c, e->lhs, fs);
+            }
+            check_expr(c, e->lhs, fs);
+            return res;
+        }
+
+        case EXPR_BINARY: {
+            check_expr(c, e->lhs, fs);
+            if (e->op == TOK_AND || e->op == TOK_OR) {
+                FlowState rhs_state = flow_clone(fs);
+                check_expr(c, e->rhs, &rhs_state);
+                verify_states_match(c, fs, &rhs_state, c->var_count, e->line,
+                                    e->op == TOK_AND ? "short-circuit '&&'" : "short-circuit '||'");
+                flow_free(&rhs_state);
+            } else {
+                check_expr(c, e->rhs, fs);
+            }
+            return res;
+        }
+
+        case EXPR_TERNARY: {
+            check_expr(c, e->lhs, fs);
+            FlowState s1 = flow_clone(fs);
+            FlowState s2 = flow_clone(fs);
+            ExprVal v1 = check_expr(c, e->rhs, &s1);
+            check_expr(c, e->third, &s2);
+            verify_states_match(c, &s1, &s2, c->var_count, e->line, "ternary expression");
+            flow_free(fs);
+            *fs = s1;
+            flow_free(&s2);
+            return v1;
+        }
+
+        case EXPR_ASSIGN: {
+            if (e->lhs->kind == EXPR_MEMBER && !e->lhs->is_arrow && e->lhs->lhs->kind == EXPR_IDENT) {
+                int lhs_idx = find_var_slot(c, e->lhs->lhs->lit);
+                if (lhs_idx >= 0 && c->vars[lhs_idx].tsym && c->vars[lhs_idx].tsym->kind == TSYM_STRUCT) {
+                    VarSlot *v = &c->vars[lhs_idx];
+                    if (is_encapsulated_external(v->tsym)) {
+                        fprintf(stderr, "%s:%d: error: cannot access private field '%s' of linear struct '%s' outside its defining module '%s'\n",
+                                c->filename, e->line, e->lhs->name1, v->tsym->name, v->tsym->decl->origin_file);
+                        err_done(c, e->line);
+                        check_expr(c, e->rhs, fs);
+                        return res;
+                    }
+                    int fidx = struct_find_field(v->tsym, e->lhs->name1);
+                    if (fidx >= 0) {
+                        FieldDecl *fd = &v->tsym->decl->fields[fidx];
+                        if (is_type_linear(c, fd->type, false)) {
+                            ExprVal rv = check_expr(c, e->rhs, fs);
+                            uint64_t fbit = ((uint64_t)1) << fidx;
+                            if (fs->slots[lhs_idx].status == VSTATE_LIVE &&
+                                (fs->slots[lhs_idx].field_live_mask & fbit) != 0) {
+                                fprintf(stderr, "%s:%d: error: cannot overwrite live linear field '%s.%s' without consuming it first\n",
+                                        c->filename, e->line, v->name, fd->name);
+                                err_done(c, e->line);
+                            }
+                            TypeSym *fts = find_type(c, fd->type->base_name);
+                            uint64_t fmask = resolve_state_mask(c, fd->type, fts, fd->line);
+                            consume_val(c, &rv, fs, fmask, fts, e->line, "field assignment");
+                            fs->slots[lhs_idx].field_live_mask |= fbit;
+                            fs->slots[lhs_idx].status = VSTATE_LIVE;
+                            return res;
+                        }
+                    }
+                }
+            }
+
+            int lhs_idx = -1;
+            if (e->lhs->kind == EXPR_IDENT) {
+                lhs_idx = find_var_slot(c, e->lhs->lit);
+            } else {
+                check_expr(c, e->lhs, fs);
+            }
+
+            ExprVal rv = check_expr(c, e->rhs, fs);
+
+            if (lhs_idx >= 0 && c->vars[lhs_idx].is_linear) {
+                VarSlot *v = &c->vars[lhs_idx];
+                if (fs->slots[lhs_idx].status == VSTATE_LIVE) {
+                    fprintf(stderr, "%s:%d: error: cannot overwrite live linear variable '%s' without consuming it first\n",
+                            c->filename, e->line, v->name);
+                    err_done(c, e->line);
+                }
+                consume_val(c, &rv, fs, v->declared_mask, v->tsym, e->line, "assignment");
+                fs->slots[lhs_idx].status = VSTATE_LIVE;
+                fs->slots[lhs_idx].state_mask = rv.state_mask ? rv.state_mask : v->declared_mask;
+                fs->slots[lhs_idx].field_live_mask = struct_linear_fields_mask(c, v->tsym);
+            }
+            return res;
+        }
+
+        case EXPR_CALL: {
+            if (e->lhs->kind != EXPR_IDENT) {
+                check_expr(c, e->lhs, fs);
+                for (size_t i = 0; i < e->arg_count; i = i + 1) check_expr(c, e->args[i], fs);
+                return res;
+            }
+
+            const char *fname = e->lhs->lit;
+
+            if (strcmp(fname, "span_str") == 0) {
+                if (e->arg_count != 1 || e->args[0]->kind != EXPR_STR) {
+                    fprintf(stderr, "%s:%d: error: span_str() expects a single string literal argument\n", c->filename, e->line);
+                    err_done(c, e->line);
+                }
+                TypeRef *st = (TypeRef *)ce_alloc(sizeof(TypeRef));
+                st->base_name = ce_strdup("char");
+                st->is_const = true;
+                st->is_slice = true;
+                char mbuf[128];
+                ce_slice_mangle(st, mbuf, 128);
+                e->name1 = ce_strdup(mbuf);
+                res.type = st;
+                return res;
+            }
+            if (strcmp(fname, "span_array") == 0) {
+                if (e->arg_count != 1) {
+                    fprintf(stderr, "%s:%d: error: span_array() expects 1 array argument\n", c->filename, e->line);
+                    err_done(c, e->line);
+                    return res;
+                }
+                ExprVal av = check_expr(c, e->args[0], fs);
+                if (!av.type || !av.type->is_array) {
+                    fprintf(stderr, "%s:%d: error: span_array() argument must be a fixed-size C array\n", c->filename, e->line);
+                    err_done(c, e->line);
+                    return res;
+                }
+                TypeRef *st = typeref_clone(av.type);
+                st->is_array = false;
+                st->is_slice = true;
+                char mbuf[128];
+                ce_slice_mangle(st, mbuf, 128);
+                e->name1 = ce_strdup(mbuf);
+                res.type = st;
+                return res;
+            }
+            if (strcmp(fname, "span_from") == 0) {
+                if (e->arg_count != 2) {
+                    fprintf(stderr, "%s:%d: error: span_from() expects 2 arguments (ptr, len)\n", c->filename, e->line);
+                    err_done(c, e->line);
+                    return res;
+                }
+                ExprVal pv = check_expr(c, e->args[0], fs);
+                check_expr(c, e->args[1], fs);
+                TypeRef *st = NULL;
+                if (pv.type && pv.type->pointer_depth > 0) {
+                    st = typeref_clone(pv.type);
+                    st->pointer_depth = st->pointer_depth - 1;
+                    st->is_slice = true;
+                } else {
+                    st = (TypeRef *)ce_alloc(sizeof(TypeRef));
+                    st->base_name = ce_strdup("char");
+                    st->is_const = (e->args[0]->kind == EXPR_STR);
+                    st->is_slice = true;
+                }
+                char mbuf[128];
+                ce_slice_mangle(st, mbuf, 128);
+                e->name1 = ce_strdup(mbuf);
+                res.type = st;
+                return res;
+            }
+
+            FuncSym *fsym = find_func(c, fname);
+            if (!fsym) {
+                int vidx = find_var_slot(c, fname);
+                bool is_fp = (vidx >= 0 && c->vars[vidx].type &&
+                              (c->vars[vidx].type->is_fn_ptr ||
+                               (c->vars[vidx].tsym && c->vars[vidx].tsym->kind == TSYM_TYPEDEF &&
+                                c->vars[vidx].tsym->decl && c->vars[vidx].tsym->decl->type->is_fn_ptr)));
+                if (is_fp) {
+                    for (size_t i = 0; i < e->arg_count; i = i + 1) check_expr(c, e->args[i], fs);
+                    return res;
+                }
+                fprintf(stderr, "%s:%d: error: call to undeclared function '%s' (declare it or add an 'extern' prototype)\n",
+                        c->filename, e->line, fname);
+                err_done(c, e->line);
+                for (size_t i = 0; i < e->arg_count; i = i + 1) check_expr(c, e->args[i], fs);
+                return res;
+            }
+
+            Decl *fd = fsym->decl;
+            size_t pcount = fd->param_count;
+            if (!fd->is_variadic && e->arg_count != pcount) {
+                fprintf(stderr, "%s:%d: error: function '%s' expects %zu argument(s), got %zu\n",
+                        c->filename, e->line, fname, pcount, e->arg_count);
+                err_done(c, e->line);
+            } else if (fd->is_variadic && e->arg_count < pcount) {
+                fprintf(stderr, "%s:%d: error: function '%s' expects at least %zu argument(s), got %zu\n",
+                        c->filename, e->line, fname, pcount, e->arg_count);
+                err_done(c, e->line);
+            }
+
+            StateSubst call_subst = { .has_any = false };
+            uint64_t svm = state_var_mask_bits();
+
+            for (size_t i = 0; i < e->arg_count; i = i + 1) {
+                Expr *arg = e->args[i];
+                ExprVal av = (arg->kind == EXPR_IDENT) ? ident_val_no_err(c, arg->lit, fs) : check_expr(c, arg, fs);
+
+                if (i < pcount) {
+                    ParamDecl *pd = &fd->params[i];
+                    TypeSym *pts = find_type(c, pd->type->base_name);
+                    uint64_t pmask = resolve_state_mask(c, pd->type, pts, pd->line);
+                    bool p_linear = is_type_linear(c, pd->type, false);
+
+                    if ((pmask & svm) != 0 && av.state_mask != 0) {
+                        for (int v = 0; v < 26; v = v + 1) {
+                            uint64_t vbit = ((uint64_t)1) << (38 + v);
+                            if (pmask & vbit) {
+                                if (call_subst.bound[v] == 0) {
+                                    call_subst.bound[v] = av.state_mask;
+                                    call_subst.has_any = true;
+                                }
+                            }
+                        }
+                        pmask = subst_state_mask(pmask, &call_subst);
+                    }
+
+                    if (p_linear || av.is_linear) {
+                        char what[128];
+                        snprintf(what, 128, "call to '%s'", fname);
+                        consume_val(c, &av, fs, pmask, pts, e->line, what);
+                    }
+                } else if (av.is_linear) {
+                    consume_val(c, &av, fs, 0, NULL, e->line, fname);
+                }
+            }
+
+            res.type = fd->type;
+            res.tsym = find_type(c, fd->type->base_name);
+            if (res.tsym && res.tsym->kind == TSYM_CHOICE) c->called_choice_fn = true;
+            res.is_linear = is_type_linear(c, fd->type, fd->returns_linear);
+            res.state_mask = subst_state_mask(resolve_state_mask(c, fd->type, res.tsym, fd->line), &call_subst);
+            res.subst = call_subst;
+            return res;
+        }
+
+        case EXPR_MEMBER: {
+            if (!e->is_arrow && e->lhs->kind == EXPR_IDENT) {
+                int idx = find_var_slot(c, e->lhs->lit);
+                if (idx >= 0 && c->vars[idx].tsym && c->vars[idx].tsym->kind == TSYM_STRUCT) {
+                    VarSlot *v = &c->vars[idx];
+                    if (is_encapsulated_external(v->tsym)) {
+                        fprintf(stderr, "%s:%d: error: cannot access private field '%s' of linear struct '%s' outside its defining module '%s'\n",
+                                c->filename, e->line, e->name1, v->tsym->name, v->tsym->decl->origin_file);
+                        err_done(c, e->line);
+                        return res;
+                    }
+                    int fidx = struct_find_field(v->tsym, e->name1);
+                    if (fidx >= 0) {
+                        FieldDecl *fd = &v->tsym->decl->fields[fidx];
+                        if (is_type_linear(c, fd->type, false)) {
+                            TypeSym *fts = find_type(c, fd->type->base_name);
+                            res.type = fd->type;
+                            res.tsym = fts;
+                            res.is_linear = true;
+                            res.state_mask = resolve_state_mask(c, fd->type, fts, fd->line);
+                            res.var_idx = idx;
+                            res.field_idx = fidx;
+                            return res;
+                        }
+                    }
+                }
+            }
+            check_expr(c, e->lhs, fs);
+            return res;
+        }
+
+        case EXPR_INDEX: {
+            ExprVal ov = check_expr(c, e->lhs, fs);
+            check_expr(c, e->rhs, fs);
+            if (ov.type && ov.type->is_slice) e->is_slice_index = true;
+            return res;
+        }
+
+        case EXPR_SLICE_OP: {
+            ExprVal ov = check_expr(c, e->lhs, fs);
+            if (e->rhs) check_expr(c, e->rhs, fs);
+            if (e->third) check_expr(c, e->third, fs);
+            if (!ov.type || !ov.type->is_slice) {
+                fprintf(stderr, "%s:%d: error: sub-slice '[a..b]' requires a slice operand\n", c->filename, e->line);
+                err_done(c, e->line);
+                return res;
+            }
+            char mbuf[128];
+            ce_slice_mangle(ov.type, mbuf, 128);
+            e->name1 = ce_strdup(mbuf);
+            res.type = ov.type;
+            return res;
+        }
+
+        case EXPR_CAST: {
+            check_expr(c, e->lhs, fs);
+            res.type = e->type;
+            res.tsym = find_type(c, e->type->base_name);
+            return res;
+        }
+
+        case EXPR_SIZEOF: {
+            if (!e->is_type) check_expr(c, e->lhs, fs);
+            return res;
+        }
+
+        case EXPR_STRUCT_LIT: {
+            TypeSym *ts = e->type ? find_type(c, e->type->base_name) : NULL;
+            if (is_encapsulated_external(ts)) {
+                fprintf(stderr, "%s:%d: error: cannot construct linear struct '%s' outside its defining module '%s'\n",
+                        c->filename, e->line, ts->name, ts->decl->origin_file);
+                err_done(c, e->line);
+            }
+            for (size_t i = 0; i < e->init_count; i = i + 1) {
+                ExprVal fv = check_expr(c, e->inits[i].value, fs);
+                if (fv.is_linear) consume_val(c, &fv, fs, 0, NULL, e->line, "struct initializer");
+            }
+            if (e->type) {
+                res.type = e->type;
+                res.tsym = ts;
+                res.is_linear = is_type_linear(c, e->type, false);
+                res.state_mask = resolve_state_mask(c, e->type, ts, e->line);
+            }
+            return res;
+        }
+
+        case EXPR_CHOICE_LIT: {
+            const char *cname = e->name1;
+            if (!cname && c->cur_func && c->cur_func->type) cname = c->cur_func->type->base_name;
+            TypeSym *cs = find_type(c, cname);
+            if (!cs || cs->kind != TSYM_CHOICE) {
+                fprintf(stderr, "%s:%d: error: unknown choice type '%s'\n",
+                        c->filename, e->line, cname ? cname : "<none>");
+                err_done(c, e->line);
+                return res;
+            }
+            if (!e->name1) e->name1 = ce_strdup(cs->name);
+            Decl *cd = cs->decl;
+            VariantDecl *vd = NULL;
+            for (size_t i = 0; i < cd->variant_count; i = i + 1) {
+                if (strcmp(cd->variants[i].name, e->name2) == 0) {
+                    vd = &cd->variants[i];
+                    break;
+                }
+            }
+            if (!vd) {
+                fprintf(stderr, "%s:%d: error: unknown variant '%s' in choice '%s'\n",
+                        c->filename, e->line, e->name2, cs->name);
+                err_done(c, e->line);
+                return res;
+            }
+            for (size_t i = 0; i < e->init_count; i = i + 1) {
+                FieldInit *fi = &e->inits[i];
+                FieldDecl *target_fd = NULL;
+                if (fi->field_name) {
+                    for (size_t j = 0; j < vd->field_count; j = j + 1) {
+                        if (strcmp(vd->fields[j].name, fi->field_name) == 0) {
+                            target_fd = &vd->fields[j];
+                            break;
+                        }
+                    }
+                    if (!target_fd) {
+                        fprintf(stderr, "%s:%d: error: unknown field '%s' in %s::%s\n",
+                                c->filename, e->line, fi->field_name, cs->name, vd->name);
+                        err_done(c, e->line);
+                    }
+                } else if (i < vd->field_count) {
+                    target_fd = &vd->fields[i];
+                }
+
+                ExprVal fv = (fi->value->kind == EXPR_IDENT) ? ident_val_no_err(c, fi->value->lit, fs) : check_expr(c, fi->value, fs);
+                if (target_fd) {
+                    TypeSym *fts = find_type(c, target_fd->type->base_name);
+                    uint64_t fmask = resolve_state_mask(c, target_fd->type, fts, target_fd->line);
+                    if (is_type_linear(c, target_fd->type, false) || fv.is_linear) {
+                        char what[128];
+                        snprintf(what, 128, "%s::%s.%s", cs->name, vd->name, target_fd->name);
+                        consume_val(c, &fv, fs, fmask, fts, e->line, what);
+                    }
+                }
+            }
+            res.tsym = cs;
+            res.is_linear = cs->is_linear;
+            return res;
+        }
+
+        case EXPR_TRANSITION: {
+            TypeSym *new_ts = find_type(c, e->type->base_name);
+            if (!new_ts) {
+                fprintf(stderr, "%s:%d: error: unknown target type '%s' in transition()\n",
+                        c->filename, e->line, e->type->base_name);
+                err_done(c, e->line);
+                return res;
+            }
+            if (is_encapsulated_external(new_ts)) {
+                fprintf(stderr, "%s:%d: error: cannot call transition() on linear struct '%s' outside its defining module '%s'\n",
+                        c->filename, e->line, new_ts->name, new_ts->decl->origin_file);
+                err_done(c, e->line);
+            }
+            uint64_t new_mask = resolve_state_mask(c, e->type, new_ts, e->line);
+            ExprVal tv = (e->lhs->kind == EXPR_IDENT) ? ident_val_no_err(c, e->lhs->lit, fs) : check_expr(c, e->lhs, fs);
+            if (tv.tsym != new_ts) {
+                fprintf(stderr, "%s:%d: error: transition() target type mismatch (expected '%s')\n",
+                        c->filename, e->line, new_ts->name);
+                err_done(c, e->line);
+            }
+            consume_val(c, &tv, fs, 0, new_ts, e->line, "transition()");
+            res.type = e->type;
+            res.tsym = new_ts;
+            res.is_linear = new_ts->is_linear;
+            res.state_mask = new_mask;
+            return res;
+        }
+    }
+    return res;
+}
+
+/* =========================================================================
+ * Statement Checking
+ * ========================================================================= */
+static VariantDecl *match_choice_variant(Decl *cd, SwitchCase *sc) {
+    const char *vname = sc->variant_name;
+    if (!vname && sc->case_expr && sc->case_expr->kind == EXPR_IDENT) {
+        vname = sc->case_expr->lit;
+    }
+    if (!vname) return NULL;
+
+    for (size_t i = 0; i < cd->variant_count; i = i + 1) {
+        if (strcmp(cd->variants[i].name, vname) == 0) return &cd->variants[i];
+    }
+    size_t clen = strlen(cd->name);
+    if (strncmp(vname, cd->name, clen) == 0 && vname[clen] == '_') {
+        const char *short_v = vname + clen + 1;
+        for (size_t i = 0; i < cd->variant_count; i = i + 1) {
+            if (strcmp(cd->variants[i].name, short_v) == 0) return &cd->variants[i];
+        }
+    }
+    return NULL;
+}
+
+static void check_choice_switch(Checker *c, Stmt *s, ExprVal *sv, FlowState *fs) {
+    TypeSym *cs = sv->tsym;
+    Decl *cd = cs->decl;
+    s->is_choice_switch = true;
+    s->resolved_choice = ce_strdup(cs->name);
+
+    if (sv->is_linear) consume_val(c, sv, fs, 0, cs, s->line, "switch");
+
+    size_t vcount = cd->variant_count;
+    bool *covered = (bool *)calloc(vcount ? vcount : 1, sizeof(bool));
+    bool has_default = false;
+
+    size_t outer_var_count = c->var_count;
+    FlowState base_state = flow_clone(fs);
+
+    FlowState *exit_states = NULL;
+    size_t exit_count = 0, exit_cap = 0;
+
+    for (size_t i = 0; i < s->case_count; i = i + 1) {
+        SwitchCase *sc = &s->cases[i];
+        FlowState cstate = flow_clone(&base_state);
+
+        ControlCtx ctx = { .loop_scope_depth = c->scope_depth + 1, .is_switch = true };
+        c->ctx_stack = (ControlCtx *)da_grow(c->ctx_stack, c->ctx_count, &c->ctx_cap, sizeof(ControlCtx));
+        c->ctx_stack[c->ctx_count] = ctx;
+        c->ctx_count = c->ctx_count + 1;
+        c->scope_depth = c->scope_depth + 1;
+
+        if (sc->is_default) {
+            has_default = true;
+        } else {
+            if (sc->choice_name && strcmp(sc->choice_name, cs->name) != 0) {
+                fprintf(stderr, "%s:%d: error: case qualifier '%s' does not match choice '%s'\n",
+                        c->filename, sc->line, sc->choice_name, cs->name);
+                err_done(c, sc->line);
+            }
+            VariantDecl *vd = match_choice_variant(cd, sc);
+            if (!vd) {
+                fprintf(stderr, "%s:%d: error: unknown variant in switch on '%s'\n", c->filename, sc->line, cs->name);
+                err_done(c, sc->line);
+            } else {
+                size_t vidx = (size_t)(vd - cd->variants);
+                if (covered[vidx]) {
+                    fprintf(stderr, "%s:%d: error: duplicate case '%s::%s'\n", c->filename, sc->line, cs->name, vd->name);
+                    err_done(c, sc->line);
+                }
+                covered[vidx] = true;
+                sc->is_choice_case = true;
+                sc->resolved_choice_name = ce_strdup(cs->name);
+                if (!sc->variant_name || strcmp(sc->variant_name, vd->name) != 0) {
+                    sc->variant_name = ce_strdup(vd->name);
+                }
+
+                if (sc->binding_count != vd->field_count) {
+                    fprintf(stderr, "%s:%d: error: case '%s::%s' expects %zu binding(s), got %zu\n",
+                            c->filename, sc->line, cs->name, vd->name, vd->field_count, sc->binding_count);
+                    err_done(c, sc->line);
+                } else if (vd->field_count > 0) {
+                    sc->binding_field_names = (char **)ce_alloc(vd->field_count * sizeof(char *));
+                    sc->binding_types = (TypeRef **)ce_alloc(vd->field_count * sizeof(TypeRef *));
+                    for (size_t b = 0; b < vd->field_count; b = b + 1) {
+                        FieldDecl *fd = &vd->fields[b];
+                        sc->binding_field_names[b] = ce_strdup(fd->name);
+                        sc->binding_types[b] = typeref_clone(fd->type);
+                        TypeSym *fts = find_type(c, fd->type->base_name);
+                        uint64_t fmask = subst_state_mask(resolve_state_mask(c, fd->type, fts, fd->line), &sv->subst);
+                        bool flin = is_type_linear(c, fd->type, false);
+                        add_var_slot(c, &cstate, sc->bindings[b], fd->type, flin, fmask, VSTATE_LIVE, fmask, sc->line);
+                    }
+                }
+            }
+        }
+
+        for (size_t j = 0; j < sc->stmt_count; j = j + 1) check_stmt(c, sc->stmts[j], &cstate);
+
+        pop_scope(c, &cstate, sc->line, "end of switch case");
+        c->ctx_count = c->ctx_count - 1;
+        ControlCtx popped = c->ctx_stack[c->ctx_count];
+        for (size_t b = 0; b < popped.break_count; b = b + 1) {
+            exit_states = (FlowState *)da_grow(exit_states, exit_count, &exit_cap, sizeof(FlowState));
+            exit_states[exit_count] = popped.break_states[b];
+            exit_count = exit_count + 1;
+        }
+        free(popped.break_states);
+        free(popped.cont_states);
+
+        if (!cstate.terminated) {
+            exit_states = (FlowState *)da_grow(exit_states, exit_count, &exit_cap, sizeof(FlowState));
+            exit_states[exit_count] = cstate;
+            exit_count = exit_count + 1;
+        } else {
+            flow_free(&cstate);
+        }
+    }
+
+    for (size_t i = 0; i < vcount; i = i + 1) {
+        if (!covered[i]) {
+            VariantDecl *vd = &cd->variants[i];
+            if (!has_default) {
+                fprintf(stderr, "%s:%d: error: non-exhaustive switch on '%s': missing case '%s::%s'\n",
+                        c->filename, s->line, cs->name, cs->name, vd->name);
+                err_done(c, s->line);
+            } else {
+                for (size_t f = 0; f < vd->field_count; f = f + 1) {
+                    if (is_type_linear(c, vd->fields[f].type, false)) {
+                        fprintf(stderr, "%s:%d: error: default case in switch on '%s' would leak linear field '%s' of variant '%s'\n",
+                                c->filename, s->line, cs->name, vd->fields[f].name, vd->name);
+                        err_done(c, s->line);
+                    }
+                }
+            }
+        }
+    }
+
+    free(covered);
+    flow_free(&base_state);
+    flow_free(fs);
+    if (exit_count == 0) {
+        FlowState empty_fs = { .slots = NULL, .count = 0, .defer_active_mask = 0, .terminated = true };
+        *fs = empty_fs;
+        flow_grow(fs, c->var_count);
+    } else {
+        for (size_t i = 1; i < exit_count; i = i + 1) {
+            verify_states_match(c, &exit_states[0], &exit_states[i], outer_var_count, s->line, "switch merge");
+            flow_free(&exit_states[i]);
+        }
+        *fs = exit_states[0];
+        flow_grow(fs, c->var_count);
+    }
+    free(exit_states);
+}
+
+static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
+    if (!s) return;
+    if (fs->terminated && s->kind != STMT_LABEL) return;
+
+    switch (s->kind) {
+        case STMT_EMPTY:
+            return;
+
+        case STMT_BLOCK: {
+            c->scope_depth = c->scope_depth + 1;
+            for (size_t i = 0; i < s->count; i = i + 1) check_stmt(c, s->stmts[i], fs);
+            pop_scope(c, fs, s->line, "end of block");
+            return;
+        }
+
+        case STMT_MULTI_DECL: {
+            for (size_t i = 0; i < s->count; i = i + 1) check_stmt(c, s->stmts[i], fs);
+            return;
+        }
+
+        case STMT_VAR_DECL: {
+            TypeRef *ty = s->type;
+            TypeSym *ts = find_type(c, ty->base_name);
+            uint64_t dmask = resolve_state_mask(c, ty, ts, s->line);
+            bool lin = is_type_linear(c, ty, false);
+            if (ty->is_array && lin) {
+                fprintf(stderr, "%s:%d: error: raw array of linear type '%s' is not allowed (use a linear container backed by '%s *')\n",
+                        c->filename, s->line, ty->base_name, ty->base_name);
+                err_done(c, s->line);
+            }
+            if (is_slice_of_linear(c, ty)) {
+                fprintf(stderr, "%s:%d: error: slice of linear type '%s' is not allowed (use a linear container instead)\n",
+                        c->filename, s->line, ty->base_name);
+                err_done(c, s->line);
+            }
+
+            VarStatus init_st = lin ? VSTATE_UNINIT : VSTATE_LIVE;
+            uint64_t init_mask = dmask;
+            StateSubst init_subst = { .has_any = false };
+
+            if (s->expr1) {
+                Expr *init = s->expr1;
+                if (init->kind == EXPR_STRUCT_LIT && !init->type && is_encapsulated_external(ts)) {
+                    fprintf(stderr, "%s:%d: error: cannot construct linear struct '%s' outside its defining module '%s'\n",
+                            c->filename, s->line, ts->name, ts->decl->origin_file);
+                    err_done(c, s->line);
+                }
+                ExprVal iv = { .var_idx = -1, .field_idx = -1 };
+                if (init->kind == EXPR_IDENT) {
+                    iv = ident_val_no_err(c, init->lit, fs);
+                } else {
+                    iv = check_expr(c, init, fs);
+                    if (ty->is_slice && init->kind == EXPR_CALL && init->name1) {
+                        char mbuf[128];
+                        ce_slice_mangle(ty, mbuf, 128);
+                        init->name1 = ce_strdup(mbuf);
+                    }
+                }
+                if (iv.is_linear) lin = true;
+                if (lin) {
+                    consume_val(c, &iv, fs, dmask, ts, s->line, "variable initialization");
+                    init_st = VSTATE_LIVE;
+                    init_mask = iv.state_mask ? iv.state_mask : dmask;
+                }
+                init_subst = iv.subst;
+            }
+
+            int slot_idx = add_var_slot(c, fs, s->name, ty, lin, dmask, init_st, init_mask, s->line);
+            c->vars[slot_idx].subst = init_subst;
+            return;
+        }
+
+        case STMT_EXPR: {
+            ExprVal ev = check_expr(c, s->expr1, fs);
+            if (ev.is_linear && ev.var_idx < 0) {
+                fprintf(stderr, "%s:%d: error: linear return value is discarded without being consumed\n", c->filename, s->line);
+                err_done(c, s->line);
+            } else if (ev.tsym && ev.tsym->kind == TSYM_CHOICE && ev.var_idx < 0) {
+                fprintf(stderr, "%s:%d: error: choice return value '%s' is discarded without being handled\n",
+                        c->filename, s->line, ev.tsym->name);
+                err_done(c, s->line);
+            }
+            return;
+        }
+
+        case STMT_DEFER: {
+            DeferEntry de = { .name = s->name, .stmt = s->stmt1, .scope_depth = c->scope_depth };
+            size_t idx = c->defer_count;
+            c->defers = (DeferEntry *)da_grow(c->defers, c->defer_count, &c->defer_cap, sizeof(DeferEntry));
+            c->defers[c->defer_count] = de;
+            c->defer_count = c->defer_count + 1;
+            if (idx < 64) fs->defer_active_mask |= ((uint64_t)1) << idx;
+            return;
+        }
+
+        case STMT_CANCEL: {
+            int found = -1;
+            for (int i = (int)c->defer_count - 1; i >= 0; i = i - 1) {
+                if (c->defers[i].name && strcmp(c->defers[i].name, s->name) == 0) {
+                    found = i;
+                    break;
+                }
+            }
+            if (found < 0) {
+                fprintf(stderr, "%s:%d: error: cancel() target '%s' does not match any active defer\n",
+                        c->filename, s->line, s->name);
+                err_done(c, s->line);
+                return;
+            }
+            if (found < 64) {
+                if ((fs->defer_active_mask & (((uint64_t)1) << found)) == 0) {
+                    fprintf(stderr, "%s:%d: error: defer '%s' was already cancelled\n", c->filename, s->line, s->name);
+                    err_done(c, s->line);
+                    return;
+                }
+                fs->defer_active_mask &= ~(((uint64_t)1) << found);
+            }
+            return;
+        }
+
+        case STMT_FORGET: {
+            if (s->expr1->kind != EXPR_IDENT) {
+                fprintf(stderr, "%s:%d: error: forget() requires a linear variable identifier\n", c->filename, s->line);
+                err_done(c, s->line);
+                return;
+            }
+            int idx = find_var_slot(c, s->expr1->lit);
+            if (idx < 0 || !c->vars[idx].is_linear) {
+                fprintf(stderr, "%s:%d: error: forget() target '%s' is not a linear variable\n",
+                        c->filename, s->line, s->expr1->lit);
+                err_done(c, s->line);
+                return;
+            }
+            if (is_encapsulated_external(c->vars[idx].tsym)) {
+                fprintf(stderr, "%s:%d: error: cannot call forget() on linear struct '%s' outside its defining module '%s'\n",
+                        c->filename, s->line, c->vars[idx].tsym->name, c->vars[idx].tsym->decl->origin_file);
+                err_done(c, s->line);
+            }
+            ExprVal ev = { .tsym = c->vars[idx].tsym, .is_linear = true, .var_idx = idx, .field_idx = -1 };
+            consume_val(c, &ev, fs, 0, NULL, s->line, "forget()");
+            return;
+        }
+
+        case STMT_IF: {
+            check_expr(c, s->expr1, fs);
+            size_t outer_vars = c->var_count;
+            FlowState s_then = flow_clone(fs);
+            FlowState s_else = flow_clone(fs);
+            check_stmt(c, s->stmt1, &s_then);
+            if (s->stmt2) check_stmt(c, s->stmt2, &s_else);
+            flow_free(fs);
+            if (!s_then.terminated && !s_else.terminated) {
+                verify_states_match(c, &s_then, &s_else, outer_vars, s->line, "if/else merge");
+                *fs = s_then;
+                flow_free(&s_else);
+            } else if (!s_then.terminated) {
+                *fs = s_then;
+                flow_free(&s_else);
+            } else if (!s_else.terminated) {
+                *fs = s_else;
+                flow_free(&s_then);
+            } else {
+                *fs = s_then;
+                fs->terminated = true;
+                flow_free(&s_else);
+            }
+            flow_grow(fs, c->var_count);
+            return;
+        }
+
+        case STMT_WHILE: {
+            check_expr(c, s->expr1, fs);
+            size_t outer_vars = c->var_count;
+            FlowState entry_state = flow_clone(fs);
+
+            ControlCtx ctx = { .loop_scope_depth = c->scope_depth + 1, .is_switch = false };
+            c->ctx_stack = (ControlCtx *)da_grow(c->ctx_stack, c->ctx_count, &c->ctx_cap, sizeof(ControlCtx));
+            c->ctx_stack[c->ctx_count] = ctx;
+            c->ctx_count = c->ctx_count + 1;
+
+            FlowState body_state = flow_clone(&entry_state);
+            check_stmt(c, s->stmt1, &body_state);
+
+            c->ctx_count = c->ctx_count - 1;
+            ControlCtx popped = c->ctx_stack[c->ctx_count];
+
+            if (!body_state.terminated) {
+                verify_states_match(c, &entry_state, &body_state, outer_vars, s->line, "while loop back-edge");
+            }
+            for (size_t i = 0; i < popped.cont_count; i = i + 1) {
+                verify_states_match(c, &entry_state, &popped.cont_states[i], outer_vars, s->line, "continue back-edge");
+                flow_free(&popped.cont_states[i]);
+            }
+            for (size_t i = 0; i < popped.break_count; i = i + 1) {
+                verify_states_match(c, &entry_state, &popped.break_states[i], outer_vars, s->line, "while break merge");
+                flow_free(&popped.break_states[i]);
+            }
+            free(popped.break_states);
+            free(popped.cont_states);
+            flow_free(&body_state);
+            flow_free(fs);
+            *fs = entry_state;
+            if (s->expr1 && s->expr1->kind == EXPR_INT && strcmp(s->expr1->lit, "0") != 0 && popped.break_count == 0) {
+                fs->terminated = true;
+            }
+            flow_grow(fs, c->var_count);
+            return;
+        }
+
+        case STMT_DO_WHILE: {
+            size_t outer_vars = c->var_count;
+            FlowState entry_state = flow_clone(fs);
+
+            ControlCtx ctx = { .loop_scope_depth = c->scope_depth + 1, .is_switch = false };
+            c->ctx_stack = (ControlCtx *)da_grow(c->ctx_stack, c->ctx_count, &c->ctx_cap, sizeof(ControlCtx));
+            c->ctx_stack[c->ctx_count] = ctx;
+            c->ctx_count = c->ctx_count + 1;
+
+            FlowState body_state = flow_clone(&entry_state);
+            check_stmt(c, s->stmt1, &body_state);
+            if (!body_state.terminated && s->expr1) check_expr(c, s->expr1, &body_state);
+
+            c->ctx_count = c->ctx_count - 1;
+            ControlCtx popped = c->ctx_stack[c->ctx_count];
+
+            if (!body_state.terminated) {
+                verify_states_match(c, &entry_state, &body_state, outer_vars, s->line, "do-while back-edge");
+            }
+            for (size_t i = 0; i < popped.cont_count; i = i + 1) {
+                verify_states_match(c, &entry_state, &popped.cont_states[i], outer_vars, s->line, "do-while continue back-edge");
+                flow_free(&popped.cont_states[i]);
+            }
+            for (size_t i = 0; i < popped.break_count; i = i + 1) {
+                verify_states_match(c, &entry_state, &popped.break_states[i], outer_vars, s->line, "do-while break merge");
+                flow_free(&popped.break_states[i]);
+            }
+            free(popped.break_states);
+            free(popped.cont_states);
+            flow_free(&body_state);
+            flow_free(fs);
+            *fs = entry_state;
+            if (s->expr1 && s->expr1->kind == EXPR_INT && strcmp(s->expr1->lit, "0") != 0 && popped.break_count == 0) {
+                fs->terminated = true;
+            }
+            flow_grow(fs, c->var_count);
+            return;
+        }
+
+        case STMT_FOR: {
+            c->scope_depth = c->scope_depth + 1;
+            if (s->stmt1) check_stmt(c, s->stmt1, fs);
+            if (s->expr1) check_expr(c, s->expr1, fs);
+            size_t outer_vars = c->var_count;
+            FlowState entry_state = flow_clone(fs);
+
+            ControlCtx ctx = { .loop_scope_depth = c->scope_depth + 1, .is_switch = false };
+            c->ctx_stack = (ControlCtx *)da_grow(c->ctx_stack, c->ctx_count, &c->ctx_cap, sizeof(ControlCtx));
+            c->ctx_stack[c->ctx_count] = ctx;
+            c->ctx_count = c->ctx_count + 1;
+
+            FlowState body_state = flow_clone(&entry_state);
+            check_stmt(c, s->stmt2, &body_state);
+            if (!body_state.terminated && s->expr2) check_expr(c, s->expr2, &body_state);
+
+            c->ctx_count = c->ctx_count - 1;
+            ControlCtx popped = c->ctx_stack[c->ctx_count];
+
+            if (!body_state.terminated) {
+                verify_states_match(c, &entry_state, &body_state, outer_vars, s->line, "for loop back-edge");
+            }
+            for (size_t i = 0; i < popped.cont_count; i = i + 1) {
+                verify_states_match(c, &entry_state, &popped.cont_states[i], outer_vars, s->line, "continue back-edge");
+                flow_free(&popped.cont_states[i]);
+            }
+            for (size_t i = 0; i < popped.break_count; i = i + 1) {
+                verify_states_match(c, &entry_state, &popped.break_states[i], outer_vars, s->line, "for break merge");
+                flow_free(&popped.break_states[i]);
+            }
+            free(popped.break_states);
+            free(popped.cont_states);
+            flow_free(&body_state);
+            flow_free(fs);
+            *fs = entry_state;
+            if (!s->expr1 && popped.break_count == 0) fs->terminated = true;
+            flow_grow(fs, c->var_count);
+            pop_scope(c, fs, s->line, "end of for loop");
+            return;
+        }
+
+        case STMT_SWITCH: {
+            ExprVal sv = (s->expr1->kind == EXPR_IDENT) ? ident_val_no_err(c, s->expr1->lit, fs) : check_expr(c, s->expr1, fs);
+            if (sv.tsym && sv.tsym->kind == TSYM_CHOICE) {
+                check_choice_switch(c, s, &sv, fs);
+                return;
+            }
+            size_t outer_vars = c->var_count;
+            FlowState base = flow_clone(fs);
+            FlowState *exits = NULL;
+            size_t exit_count = 0, exit_cap = 0;
+            bool has_default = false;
+            for (size_t i = 0; i < s->case_count; i = i + 1) {
+                SwitchCase *sc = &s->cases[i];
+                if (sc->is_default) has_default = true;
+                FlowState cs = flow_clone(&base);
+                ControlCtx ctx = { .loop_scope_depth = c->scope_depth + 1, .is_switch = true };
+                c->ctx_stack = (ControlCtx *)da_grow(c->ctx_stack, c->ctx_count, &c->ctx_cap, sizeof(ControlCtx));
+                c->ctx_stack[c->ctx_count] = ctx;
+                c->ctx_count = c->ctx_count + 1;
+                c->scope_depth = c->scope_depth + 1;
+                for (size_t j = 0; j < sc->stmt_count; j = j + 1) check_stmt(c, sc->stmts[j], &cs);
+                pop_scope(c, &cs, sc->line, "end of switch case");
+                c->ctx_count = c->ctx_count - 1;
+                ControlCtx popped = c->ctx_stack[c->ctx_count];
+                for (size_t b = 0; b < popped.break_count; b = b + 1) {
+                    exits = (FlowState *)da_grow(exits, exit_count, &exit_cap, sizeof(FlowState));
+                    exits[exit_count] = popped.break_states[b];
+                    exit_count = exit_count + 1;
+                }
+                free(popped.break_states);
+                free(popped.cont_states);
+                if (!cs.terminated) {
+                    exits = (FlowState *)da_grow(exits, exit_count, &exit_cap, sizeof(FlowState));
+                    exits[exit_count] = cs;
+                    exit_count = exit_count + 1;
+                } else {
+                    flow_free(&cs);
+                }
+            }
+            if (!has_default) {
+                exits = (FlowState *)da_grow(exits, exit_count, &exit_cap, sizeof(FlowState));
+                exits[exit_count] = flow_clone(&base);
+                exit_count = exit_count + 1;
+            }
+            flow_free(&base);
+            flow_free(fs);
+            if (exit_count == 0) {
+                FlowState empty_fs = { .slots = NULL, .count = 0, .defer_active_mask = 0, .terminated = true };
+                *fs = empty_fs;
+                flow_grow(fs, c->var_count);
+            } else {
+                for (size_t i = 1; i < exit_count; i = i + 1) {
+                    verify_states_match(c, &exits[0], &exits[i], outer_vars, s->line, "switch merge");
+                    flow_free(&exits[i]);
+                }
+                *fs = exits[0];
+                flow_grow(fs, c->var_count);
+            }
+            free(exits);
+            return;
+        }
+
+        case STMT_RETURN: {
+            if (s->expr1) {
+                ExprVal rv = (s->expr1->kind == EXPR_IDENT) ? ident_val_no_err(c, s->expr1->lit, fs) : check_expr(c, s->expr1, fs);
+                TypeRef *ret_tr = c->cur_func->type;
+                TypeSym *ret_ts = find_type(c, ret_tr->base_name);
+                uint64_t ret_mask = resolve_state_mask(c, ret_tr, ret_ts, c->cur_func->line);
+                if (is_type_linear(c, ret_tr, c->cur_func->returns_linear) || rv.is_linear) {
+                    consume_val(c, &rv, fs, ret_mask, ret_ts, s->line, "return");
+                }
+            }
+            run_defers_down_to(c, fs, 0);
+            check_scope_leaks(c, fs, 0, s->line, "return");
+            fs->terminated = true;
+            return;
+        }
+
+        case STMT_BREAK: {
+            if (c->ctx_count == 0) {
+                fprintf(stderr, "%s:%d: error: 'break' outside loop or switch\n", c->filename, s->line);
+                err_done(c, s->line);
+                return;
+            }
+            ControlCtx *ctx = &c->ctx_stack[c->ctx_count - 1];
+            run_defers_down_to(c, fs, ctx->loop_scope_depth);
+            check_scope_leaks(c, fs, ctx->loop_scope_depth, s->line, "break");
+            ctx->break_states = (FlowState *)da_grow(ctx->break_states, ctx->break_count, &ctx->break_cap, sizeof(FlowState));
+            ctx->break_states[ctx->break_count] = flow_clone(fs);
+            ctx->break_count = ctx->break_count + 1;
+            fs->terminated = true;
+            return;
+        }
+
+        case STMT_CONTINUE: {
+            int k = (int)c->ctx_count - 1;
+            while (k >= 0 && c->ctx_stack[k].is_switch) k = k - 1;
+            if (k < 0) {
+                fprintf(stderr, "%s:%d: error: 'continue' outside loop\n", c->filename, s->line);
+                err_done(c, s->line);
+                return;
+            }
+            ControlCtx *ctx = &c->ctx_stack[k];
+            run_defers_down_to(c, fs, ctx->loop_scope_depth);
+            check_scope_leaks(c, fs, ctx->loop_scope_depth, s->line, "continue");
+            ctx->cont_states = (FlowState *)da_grow(ctx->cont_states, ctx->cont_count, &ctx->cont_cap, sizeof(FlowState));
+            ctx->cont_states[ctx->cont_count] = flow_clone(fs);
+            ctx->cont_count = ctx->cont_count + 1;
+            fs->terminated = true;
+            return;
+        }
+
+        case STMT_GOTO: {
+            GotoRecord gr = { .label = ce_strdup(s->name), .line = s->line, .state = flow_clone(fs) };
+            c->gotos = (GotoRecord *)da_grow(c->gotos, c->goto_count, &c->goto_cap, sizeof(GotoRecord));
+            c->gotos[c->goto_count] = gr;
+            c->goto_count = c->goto_count + 1;
+            fs->terminated = true;
+            return;
+        }
+
+        case STMT_LABEL: {
+            bool has_incoming = !fs->terminated;
+            FlowState merged = flow_clone(fs);
+            for (size_t i = 0; i < c->goto_count; i = i + 1) {
+                if (strcmp(c->gotos[i].label, s->name) == 0) {
+                    if (!has_incoming) {
+                        flow_free(&merged);
+                        merged = flow_clone(&c->gotos[i].state);
+                        merged.terminated = false;
+                        has_incoming = true;
+                    } else {
+                        verify_states_match(c, &merged, &c->gotos[i].state, c->gotos[i].state.count, s->line, "goto label");
+                    }
+                }
+            }
+            flow_free(fs);
+            *fs = merged;
+            flow_grow(fs, c->var_count);
+
+            LabelRecord lr = { .label = ce_strdup(s->name), .line = s->line, .entry_state = flow_clone(fs) };
+            c->labels = (LabelRecord *)da_grow(c->labels, c->label_count, &c->label_cap, sizeof(LabelRecord));
+            c->labels[c->label_count] = lr;
+            c->label_count = c->label_count + 1;
+
+            if (s->stmt1) check_stmt(c, s->stmt1, fs);
+            return;
+        }
+    }
+}
+
+/* =========================================================================
+ * Top-Level Pass
+ * ========================================================================= */
+static void check_function(Checker *c, Decl *fd) {
+    if (!fd->body) return;
+    c->cur_func = fd;
+    c->var_count = 0;
+    c->scope_depth = 0;
+    c->ctx_count = 0;
+    c->goto_count = 0;
+    c->label_count = 0;
+    c->defer_count = 0;
+    c->called_choice_fn = false;
+
+    FlowState fs = { .slots = NULL, .count = 0, .defer_active_mask = 0, .terminated = false };
+
+    for (size_t i = 0; i < fd->param_count; i = i + 1) {
+        ParamDecl *pd = &fd->params[i];
+        if (!pd->name) continue;
+        TypeSym *ts = find_type(c, pd->type->base_name);
+        uint64_t mask = resolve_state_mask(c, pd->type, ts, pd->line);
+        bool lin = is_type_linear(c, pd->type, false);
+        add_var_slot(c, &fs, pd->name, pd->type, lin, mask, VSTATE_LIVE, mask, pd->line);
+    }
+
+    check_stmt(c, fd->body, &fs);
+
+    for (size_t i = 0; i < c->goto_count; i = i + 1) {
+        GotoRecord *gr = &c->gotos[i];
+        LabelRecord *lr = NULL;
+        for (size_t j = 0; j < c->label_count; j = j + 1) {
+            if (strcmp(c->labels[j].label, gr->label) == 0) {
+                lr = &c->labels[j];
+                break;
+            }
+        }
+        if (!lr) {
+            fprintf(stderr, "%s:%d: error: goto target label '%s' not found\n", c->filename, gr->line, gr->label);
+            err_done(c, gr->line);
+        } else {
+            size_t lim = gr->state.count < lr->entry_state.count ? gr->state.count : lr->entry_state.count;
+            verify_states_match(c, &gr->state, &lr->entry_state, lim, gr->line, "goto");
+        }
+        flow_free(&gr->state);
+    }
+    for (size_t j = 0; j < c->label_count; j = j + 1) flow_free(&c->labels[j].entry_state);
+
+    if (!fs.terminated) check_scope_leaks(c, &fs, 0, fd->line, "end of function");
+
+    if (c->called_choice_fn && !fd->is_boundary) {
+        TypeSym *ret_ts = find_type(c, fd->type->base_name);
+        if (!ret_ts || ret_ts->kind != TSYM_CHOICE) {
+            fprintf(stderr, "%s:%d: error: function '%s' calls a choice-returning function and must return a choice or be marked 'boundary'\n",
+                    c->filename, fd->line, fd->name);
+            err_done(c, fd->line);
+        }
+    }
+    flow_free(&fs);
+}
+
+int ce_check(Program *prog) {
+    Checker c = { .filename = prog->filename, .source = prog->source, .err_count = 0 };
+
+    for (size_t i = 0; i < prog->count; i = i + 1) {
+        Decl *d = prog->decls[i];
+        switch (d->kind) {
+            case DECL_EXTERN_TYPE: {
+                if (find_type(&c, d->name)) break;
+                TypeSym ts = { .name = d->name, .kind = TSYM_EXTERN, .is_linear = d->is_linear,
+                               .states = d->states, .state_count = d->state_count, .decl = d };
+                c.types = (TypeSym *)da_grow(c.types, c.type_count, &c.type_cap, sizeof(TypeSym));
+                c.types[c.type_count] = ts;
+                c.type_count = c.type_count + 1;
+                break;
+            }
+            case DECL_STRUCT: {
+                if (!d->name) break;
+                TypeSym *existing = find_type(&c, d->name);
+                if (existing) {
+                    if (existing->kind == TSYM_TYPEDEF) {
+                        existing->kind = TSYM_STRUCT;
+                        existing->is_linear = d->is_linear;
+                        existing->is_explicit_linear = d->is_linear;
+                        existing->states = d->states;
+                        existing->state_count = d->state_count;
+                        existing->decl = d;
+                    }
+                    break;
+                }
+                TypeSym ts = { .name = d->name, .kind = TSYM_STRUCT, .is_linear = d->is_linear,
+                               .is_explicit_linear = d->is_linear, .states = d->states, .state_count = d->state_count, .decl = d };
+                c.types = (TypeSym *)da_grow(c.types, c.type_count, &c.type_cap, sizeof(TypeSym));
+                c.types[c.type_count] = ts;
+                c.type_count = c.type_count + 1;
+                break;
+            }
+            case DECL_CHOICE: {
+                if (find_type(&c, d->name)) break;
+                TypeSym ts = { .name = d->name, .kind = TSYM_CHOICE, .is_linear = d->is_linear, .decl = d };
+                c.types = (TypeSym *)da_grow(c.types, c.type_count, &c.type_cap, sizeof(TypeSym));
+                c.types[c.type_count] = ts;
+                c.type_count = c.type_count + 1;
+                break;
+            }
+            case DECL_TYPEDEF: {
+                if (find_type(&c, d->name)) break;
+                TypeSym ts = { .name = d->name, .kind = TSYM_TYPEDEF, .decl = d };
+                c.types = (TypeSym *)da_grow(c.types, c.type_count, &c.type_cap, sizeof(TypeSym));
+                c.types[c.type_count] = ts;
+                c.type_count = c.type_count + 1;
+                break;
+            }
+            case DECL_ENUM: {
+                if (d->name && !find_type(&c, d->name)) {
+                    TypeSym ts = { .name = d->name, .kind = TSYM_ENUM, .decl = d };
+                    c.types = (TypeSym *)da_grow(c.types, c.type_count, &c.type_cap, sizeof(TypeSym));
+                    c.types[c.type_count] = ts;
+                    c.type_count = c.type_count + 1;
+                }
+                for (size_t k = 0; k < d->enum_count; k = k + 1) {
+                    GlobalSym gs = { .name = d->enum_items[k], .type = NULL };
+                    c.globals = (GlobalSym *)da_grow(c.globals, c.global_count, &c.global_cap, sizeof(GlobalSym));
+                    c.globals[c.global_count] = gs;
+                    c.global_count = c.global_count + 1;
+                }
+                break;
+            }
+            case DECL_FUNC: {
+                FuncSym *existing = find_func(&c, d->name);
+                if (existing) {
+                    if (d->body) existing->decl = d;
+                } else {
+                    FuncSym fs = { .name = d->name, .decl = d };
+                    c.funcs = (FuncSym *)da_grow(c.funcs, c.func_count, &c.func_cap, sizeof(FuncSym));
+                    c.funcs[c.func_count] = fs;
+                    c.func_count = c.func_count + 1;
+                }
+                break;
+            }
+            case DECL_GLOBAL_VAR: {
+                GlobalSym gs = { .name = d->name, .type = d->type };
+                c.globals = (GlobalSym *)da_grow(c.globals, c.global_count, &c.global_cap, sizeof(GlobalSym));
+                c.globals[c.global_count] = gs;
+                c.global_count = c.global_count + 1;
+                break;
+            }
+            case DECL_PREPROC:
+            case DECL_IMPORT:
+                break;
+        }
+    }
+
+    /* Contagious linearity propagation */
+    bool changed = true;
+    while (changed) {
+        changed = false;
+        for (size_t i = 0; i < c.type_count; i = i + 1) {
+            TypeSym *ts = &c.types[i];
+            if (ts->is_linear) continue;
+            if (ts->kind == TSYM_STRUCT) {
+                for (size_t f = 0; f < ts->decl->field_count; f = f + 1) {
+                    if (is_type_linear(&c, ts->decl->fields[f].type, false)) {
+                        ts->is_linear = true;
+                        changed = true;
+                        break;
+                    }
+                }
+            } else if (ts->kind == TSYM_CHOICE) {
+                for (size_t v = 0; v < ts->decl->variant_count; v = v + 1) {
+                    VariantDecl *vd = &ts->decl->variants[v];
+                    for (size_t f = 0; f < vd->field_count; f = f + 1) {
+                        if (is_type_linear(&c, vd->fields[f].type, false)) {
+                            ts->is_linear = true;
+                            changed = true;
+                            break;
+                        }
+                    }
+                    if (ts->is_linear) break;
+                }
+            }
+        }
+    }
+
+    /* Reject raw arrays and slices of linear types */
+    for (size_t i = 0; i < prog->count; i = i + 1) {
+        Decl *d = prog->decls[i];
+        if (d->is_imported) continue;
+        if (d->kind == DECL_STRUCT) {
+            for (size_t f = 0; f < d->field_count; f = f + 1) {
+                FieldDecl *fd = &d->fields[f];
+                if (fd->type->is_array && is_type_linear(&c, fd->type, false)) {
+                    fprintf(stderr, "%s:%d: error: raw array of linear type '%s' is not allowed in struct '%s'\n",
+                            c.filename, fd->line, fd->type->base_name, d->name ? d->name : "<anon>");
+                    err_done(&c, fd->line);
+                }
+                if (is_slice_of_linear(&c, fd->type)) {
+                    fprintf(stderr, "%s:%d: error: slice of linear type '%s' is not allowed in struct '%s'\n",
+                            c.filename, fd->line, fd->type->base_name, d->name ? d->name : "<anon>");
+                    err_done(&c, fd->line);
+                }
+            }
+        } else if (d->kind == DECL_FUNC) {
+            for (size_t p = 0; p < d->param_count; p = p + 1) {
+                if (is_slice_of_linear(&c, d->params[p].type)) {
+                    fprintf(stderr, "%s:%d: error: slice of linear type '%s' is not allowed\n",
+                            c.filename, d->params[p].line, d->params[p].type->base_name);
+                    err_done(&c, d->params[p].line);
+                }
+            }
+        } else if (d->kind == DECL_GLOBAL_VAR) {
+            if (d->type->is_array && is_type_linear(&c, d->type, false)) {
+                fprintf(stderr, "%s:%d: error: raw array of linear type '%s' is not allowed\n",
+                        c.filename, d->line, d->type->base_name);
+                err_done(&c, d->line);
+            }
+            if (is_slice_of_linear(&c, d->type)) {
+                fprintf(stderr, "%s:%d: error: slice of linear type '%s' is not allowed\n",
+                        c.filename, d->line, d->type->base_name);
+                err_done(&c, d->line);
+            }
+        }
+    }
+
+    for (size_t i = 0; i < prog->count; i = i + 1) {
+        if (prog->decls[i]->kind == DECL_FUNC && prog->decls[i]->body) {
+            check_function(&c, prog->decls[i]);
+        }
+    }
+
+    return c.err_count;
+}

@@ -1,0 +1,1108 @@
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdint.h>
+#include <stddef.h>
+#include <stdbool.h>
+#include <string.h>
+
+import "arena.ce";
+import "ast.ce";
+
+extern int fputs(const char *s, FILE *f);
+extern int fputc(int c, FILE *f);
+extern int strcmp(const char *a, const char *b);
+extern char *strstr(const char *a, const char *b);
+
+struct CgDefer {
+    const char *name;
+    const Stmt *stmt;
+    int scope_depth;
+};
+
+struct CgCtrl {
+    int scope_depth;
+    bool is_switch;
+};
+
+struct Codegen {
+    FILE *out;
+    const char *filename;
+    int indent;
+    int temp_id;
+
+    const TypeRef *cur_ret_type;
+    int scope_depth;
+
+    CgDefer *defers;
+    size_t defer_count;
+    size_t defer_cap;
+    uint64_t defer_active_mask;
+
+    CgCtrl *ctrls;
+    size_t ctrl_count;
+    size_t ctrl_cap;
+
+    const char **fwd_typedefs;
+    size_t fwd_count;
+    size_t fwd_cap;
+};
+
+static void emit_indent(Codegen *cg) {
+    for (int i = 0; i < cg->indent; i = i + 1) {
+        fputs("    ", cg->out);
+    }
+}
+
+static void emit_line_directive(Codegen *cg, int line) {
+    if (line <= 0) return;
+    fprintf(cg->out, "#line %d \"", line);
+    const char *p = cg->filename;
+    while (*p) {
+        if (*p == '\\') fputs("\\\\", cg->out);
+        else if (*p == '"') fputs("\\\"", cg->out);
+        else fputc(*p, cg->out);
+        p = p + 1;
+    }
+    fputs("\"\n", cg->out);
+}
+
+static void emit_type(Codegen *cg, const TypeRef *tr) {
+    if (tr->is_slice) {
+        char mbuf[128];
+        ce_slice_mangle(tr, mbuf, 128);
+        fputs(mbuf, cg->out);
+        if (tr->pointer_depth > 0) {
+            fputc(' ', cg->out);
+            for (int i = 0; i < tr->pointer_depth; i = i + 1) fputc('*', cg->out);
+        }
+        return;
+    }
+    if (tr->is_const) fputs("const ", cg->out);
+    if (tr->is_struct_kw) fputs("struct ", cg->out);
+    fputs(tr->base_name, cg->out);
+    if (tr->pointer_depth > 0) {
+        fputc(' ', cg->out);
+        for (int i = 0; i < tr->pointer_depth; i = i + 1) fputc('*', cg->out);
+    }
+}
+
+static void emit_type_and_name(Codegen *cg, const TypeRef *tr, const char *name) {
+    if (tr->is_fn_ptr) {
+        emit_type(cg, tr);
+        fprintf(cg->out, " (*%s)(%s)", name ? name : "", tr->fn_ptr_params ? tr->fn_ptr_params : "");
+        return;
+    }
+    emit_type(cg, tr);
+    if (name && name[0]) {
+        if (tr->pointer_depth == 0) fputc(' ', cg->out);
+        fputs(name, cg->out);
+    }
+    if (tr->is_array) {
+        fputc('[', cg->out);
+        if (tr->array_size_expr) fputs(tr->array_size_expr, cg->out);
+        fputc(']', cg->out);
+    }
+}
+
+static const char *tok_op_str(TokenKind k) {
+    switch (k) {
+        case TOK_ASSIGN:     return "=";
+        case TOK_PLUS_EQ:    return "+=";
+        case TOK_MINUS_EQ:   return "-=";
+        case TOK_STAR_EQ:    return "*=";
+        case TOK_SLASH_EQ:   return "/=";
+        case TOK_PERCENT_EQ: return "%=";
+        case TOK_PIPE_EQ:    return "|=";
+        case TOK_AMP_EQ:     return "&=";
+        case TOK_CARET_EQ:   return "^=";
+        case TOK_SHL_EQ:     return "<<=";
+        case TOK_SHR_EQ:     return ">>=";
+        case TOK_PLUS:       return "+";
+        case TOK_MINUS:      return "-";
+        case TOK_STAR:       return "*";
+        case TOK_SLASH:      return "/";
+        case TOK_PERCENT:    return "%";
+        case TOK_PLUSPLUS:   return "++";
+        case TOK_MINUSMINUS: return "--";
+        case TOK_EQ:         return "==";
+        case TOK_NEQ:        return "!=";
+        case TOK_LT:         return "<";
+        case TOK_GT:         return ">";
+        case TOK_LE:         return "<=";
+        case TOK_GE:         return ">=";
+        case TOK_AND:        return "&&";
+        case TOK_OR:         return "||";
+        case TOK_NOT:        return "!";
+        case TOK_AMP:        return "&";
+        case TOK_PIPE:       return "|";
+        case TOK_CARET:      return "^";
+        case TOK_TILDE:      return "~";
+        case TOK_SHL:        return "<<";
+        case TOK_SHR:        return ">>";
+        default:             return "?";
+    }
+}
+
+static void emit_expr(Codegen *cg, const Expr *e);
+static void emit_stmt(Codegen *cg, const Stmt *s);
+
+static void emit_field_inits(Codegen *cg, const FieldInit *inits, size_t count) {
+    fputs("{ ", cg->out);
+    for (size_t i = 0; i < count; i = i + 1) {
+        if (i > 0) fputs(", ", cg->out);
+        if (inits[i].field_name) {
+            fprintf(cg->out, ".%s = ", inits[i].field_name);
+        }
+        emit_expr(cg, inits[i].value);
+    }
+    fputs(" }", cg->out);
+}
+
+static void emit_expr(Codegen *cg, const Expr *e) {
+    if (!e) return;
+    switch (e->kind) {
+        case EXPR_INT:
+        case EXPR_FLOAT:
+        case EXPR_STR:
+        case EXPR_CHAR:
+        case EXPR_IDENT:
+            fputs(e->lit, cg->out);
+            break;
+
+        case EXPR_UNARY:
+            if (e->is_postfix) {
+                emit_expr(cg, e->lhs);
+                fputs(tok_op_str(e->op), cg->out);
+            } else {
+                fputs(tok_op_str(e->op), cg->out);
+                emit_expr(cg, e->lhs);
+            }
+            break;
+
+        case EXPR_BINARY:
+            fputc('(', cg->out);
+            emit_expr(cg, e->lhs);
+            fprintf(cg->out, " %s ", tok_op_str(e->op));
+            emit_expr(cg, e->rhs);
+            fputc(')', cg->out);
+            break;
+
+        case EXPR_ASSIGN:
+            emit_expr(cg, e->lhs);
+            fprintf(cg->out, " %s ", tok_op_str(e->op));
+            emit_expr(cg, e->rhs);
+            break;
+
+        case EXPR_CALL:
+            if (e->lhs->kind == EXPR_IDENT && e->name1) {
+                const char *fn = e->lhs->lit;
+                if (strcmp(fn, "span_str") == 0 && e->arg_count == 1) {
+                    fprintf(cg->out, "((%s){ .ptr = ", e->name1);
+                    emit_expr(cg, e->args[0]);
+                    fputs(", .len = sizeof(", cg->out);
+                    emit_expr(cg, e->args[0]);
+                    fputs(") - 1 })", cg->out);
+                    break;
+                }
+                if (strcmp(fn, "span_array") == 0 && e->arg_count == 1) {
+                    fprintf(cg->out, "((%s){ .ptr = (", e->name1);
+                    emit_expr(cg, e->args[0]);
+                    fputs("), .len = sizeof(", cg->out);
+                    emit_expr(cg, e->args[0]);
+                    fputs(") / sizeof((", cg->out);
+                    emit_expr(cg, e->args[0]);
+                    fputs(")[0]) })", cg->out);
+                    break;
+                }
+                if (strcmp(fn, "span_from") == 0 && e->arg_count == 2) {
+                    fprintf(cg->out, "((%s){ .ptr = (", e->name1);
+                    emit_expr(cg, e->args[0]);
+                    fputs("), .len = (size_t)(", cg->out);
+                    emit_expr(cg, e->args[1]);
+                    fputs(") })", cg->out);
+                    break;
+                }
+            }
+            emit_expr(cg, e->lhs);
+            fputc('(', cg->out);
+            for (size_t i = 0; i < e->arg_count; i = i + 1) {
+                if (i > 0) fputs(", ", cg->out);
+                emit_expr(cg, e->args[i]);
+            }
+            fputc(')', cg->out);
+            break;
+
+        case EXPR_MEMBER:
+            emit_expr(cg, e->lhs);
+            fputs(e->is_arrow ? "->" : ".", cg->out);
+            fputs(e->name1, cg->out);
+            break;
+
+        case EXPR_INDEX:
+            if (e->is_slice_index) {
+                fputs("((", cg->out);
+                emit_expr(cg, e->lhs);
+                fputs(").ptr[(CE_BOUNDS_CHECK((size_t)(", cg->out);
+                emit_expr(cg, e->rhs);
+                fputs("), (", cg->out);
+                emit_expr(cg, e->lhs);
+                fputs(").len), (size_t)(", cg->out);
+                emit_expr(cg, e->rhs);
+                fputs("))])", cg->out);
+            } else {
+                emit_expr(cg, e->lhs);
+                fputc('[', cg->out);
+                emit_expr(cg, e->rhs);
+                fputc(']', cg->out);
+            }
+            break;
+
+        case EXPR_SLICE_OP:
+            fprintf(cg->out, "((%s){ .ptr = (", e->name1);
+            emit_expr(cg, e->lhs);
+            fputs(").ptr + (size_t)(", cg->out);
+            if (e->rhs) emit_expr(cg, e->rhs);
+            else fputc('0', cg->out);
+            fputs("), .len = (CE_SLICE_CHECK((size_t)(", cg->out);
+            if (e->rhs) emit_expr(cg, e->rhs);
+            else fputc('0', cg->out);
+            fputs("), (size_t)(", cg->out);
+            if (e->third) emit_expr(cg, e->third);
+            else {
+                fputc('(', cg->out);
+                emit_expr(cg, e->lhs);
+                fputs(").len", cg->out);
+            }
+            fputs("), (", cg->out);
+            emit_expr(cg, e->lhs);
+            fputs(").len), (size_t)(", cg->out);
+            if (e->third) emit_expr(cg, e->third);
+            else {
+                fputc('(', cg->out);
+                emit_expr(cg, e->lhs);
+                fputs(").len", cg->out);
+            }
+            fputs(") - (size_t)(", cg->out);
+            if (e->rhs) emit_expr(cg, e->rhs);
+            else fputc('0', cg->out);
+            fputs(")) })", cg->out);
+            break;
+
+        case EXPR_CAST:
+            fputc('(', cg->out);
+            emit_type(cg, e->type);
+            fputc(')', cg->out);
+            emit_expr(cg, e->lhs);
+            break;
+
+        case EXPR_SIZEOF:
+            fputs("sizeof(", cg->out);
+            if (e->is_type) emit_type(cg, e->type);
+            else emit_expr(cg, e->lhs);
+            fputc(')', cg->out);
+            break;
+
+        case EXPR_STRUCT_LIT:
+            if (e->type) {
+                fputc('(', cg->out);
+                emit_type(cg, e->type);
+                fputc(')', cg->out);
+            }
+            emit_field_inits(cg, e->inits, e->init_count);
+            break;
+
+        case EXPR_CHOICE_LIT:
+            fprintf(cg->out, "((%s){ .tag = %s_%s", e->name1, e->name1, e->name2);
+            if (e->init_count > 0) {
+                fprintf(cg->out, ", .as.%s = ", e->name2);
+                emit_field_inits(cg, e->inits, e->init_count);
+            }
+            fputs(" })", cg->out);
+            break;
+
+        case EXPR_TRANSITION:
+            emit_expr(cg, e->lhs);
+            break;
+
+        case EXPR_TERNARY:
+            fputc('(', cg->out);
+            emit_expr(cg, e->lhs);
+            fputs(" ? ", cg->out);
+            emit_expr(cg, e->rhs);
+            fputs(" : ", cg->out);
+            emit_expr(cg, e->third);
+            fputc(')', cg->out);
+            break;
+    }
+}
+
+static bool stmt_terminates(const Stmt *s) {
+    if (!s) return false;
+    return s->kind == STMT_RETURN || s->kind == STMT_BREAK ||
+           s->kind == STMT_CONTINUE || s->kind == STMT_GOTO;
+}
+
+static void cg_emit_defers(Codegen *cg, int min_depth) {
+    size_t saved = cg->defer_count;
+    for (int i = (int)saved - 1; i >= 0; i = i - 1) {
+        if (cg->defers[i].scope_depth < min_depth) break;
+        if (i < 64 && (cg->defer_active_mask & (((uint64_t)1) << i)) == 0) continue;
+        emit_stmt(cg, cg->defers[i].stmt);
+    }
+}
+
+static bool cg_has_defers(const Codegen *cg, int min_depth) {
+    for (int i = (int)cg->defer_count - 1; i >= 0; i = i - 1) {
+        if (cg->defers[i].scope_depth < min_depth) break;
+        if (i < 64 && (cg->defer_active_mask & (((uint64_t)1) << i)) == 0) continue;
+        return true;
+    }
+    return false;
+}
+
+static void emit_stmt(Codegen *cg, const Stmt *s) {
+    if (!s) return;
+    switch (s->kind) {
+        case STMT_EMPTY:
+            emit_indent(cg);
+            fputs(";\n", cg->out);
+            break;
+
+        case STMT_BLOCK: {
+            emit_indent(cg);
+            fputs("{\n", cg->out);
+            cg->indent = cg->indent + 1;
+            cg->scope_depth = cg->scope_depth + 1;
+            bool terminated = false;
+            for (size_t i = 0; i < s->count; i = i + 1) {
+                emit_stmt(cg, s->stmts[i]);
+                if (stmt_terminates(s->stmts[i])) terminated = true;
+            }
+            if (!terminated) {
+                cg_emit_defers(cg, cg->scope_depth);
+            }
+            while (cg->defer_count > 0 && cg->defers[cg->defer_count - 1].scope_depth == cg->scope_depth) {
+                cg->defer_count = cg->defer_count - 1;
+            }
+            cg->scope_depth = cg->scope_depth - 1;
+            cg->indent = cg->indent - 1;
+            emit_indent(cg);
+            fputs("}\n", cg->out);
+            break;
+        }
+
+        case STMT_MULTI_DECL:
+            for (size_t i = 0; i < s->count; i = i + 1) {
+                emit_stmt(cg, s->stmts[i]);
+            }
+            break;
+
+        case STMT_VAR_DECL:
+            emit_indent(cg);
+            emit_type_and_name(cg, s->type, s->name);
+            if (s->expr1) {
+                fputs(" = ", cg->out);
+                emit_expr(cg, s->expr1);
+            }
+            fputs(";\n", cg->out);
+            break;
+
+        case STMT_EXPR:
+            emit_indent(cg);
+            emit_expr(cg, s->expr1);
+            fputs(";\n", cg->out);
+            break;
+
+        case STMT_DEFER: {
+            CgDefer d = { .name = s->name, .stmt = s->stmt1, .scope_depth = cg->scope_depth };
+            size_t idx = cg->defer_count;
+            cg->defers = (CgDefer *)da_grow(cg->defers, cg->defer_count, &cg->defer_cap, sizeof(CgDefer));
+            cg->defers[cg->defer_count] = d;
+            cg->defer_count = cg->defer_count + 1;
+            if (idx < 64) cg->defer_active_mask = cg->defer_active_mask | (((uint64_t)1) << idx);
+            break;
+        }
+
+        case STMT_CANCEL: {
+            for (int i = (int)cg->defer_count - 1; i >= 0; i = i - 1) {
+                if (cg->defers[i].name && strcmp(cg->defers[i].name, s->name) == 0) {
+                    if (i < 64) cg->defer_active_mask = cg->defer_active_mask & ~(((uint64_t)1) << i);
+                    break;
+                }
+            }
+            break;
+        }
+
+        case STMT_FORGET:
+            emit_indent(cg);
+            fputs("(void)(", cg->out);
+            emit_expr(cg, s->expr1);
+            fputs(");\n", cg->out);
+            break;
+
+        case STMT_IF: {
+            emit_indent(cg);
+            fputs("if (", cg->out);
+            emit_expr(cg, s->expr1);
+            fputs(")\n", cg->out);
+            uint64_t saved_mask = cg->defer_active_mask;
+            emit_stmt(cg, s->stmt1);
+            uint64_t then_mask = cg->defer_active_mask;
+            if (s->stmt2) {
+                cg->defer_active_mask = saved_mask;
+                emit_indent(cg);
+                fputs("else\n", cg->out);
+                emit_stmt(cg, s->stmt2);
+                if (!stmt_terminates(s->stmt1)) {
+                    cg->defer_active_mask = then_mask;
+                }
+            } else {
+                cg->defer_active_mask = saved_mask;
+            }
+            break;
+        }
+
+        case STMT_WHILE: {
+            emit_indent(cg);
+            fputs("while (", cg->out);
+            emit_expr(cg, s->expr1);
+            fputs(")\n", cg->out);
+            CgCtrl ctrl = { .scope_depth = cg->scope_depth + 1, .is_switch = false };
+            cg->ctrls = (CgCtrl *)da_grow(cg->ctrls, cg->ctrl_count, &cg->ctrl_cap, sizeof(CgCtrl));
+            cg->ctrls[cg->ctrl_count] = ctrl;
+            cg->ctrl_count = cg->ctrl_count + 1;
+            emit_stmt(cg, s->stmt1);
+            cg->ctrl_count = cg->ctrl_count - 1;
+            break;
+        }
+
+        case STMT_DO_WHILE: {
+            emit_indent(cg);
+            fputs("do\n", cg->out);
+            CgCtrl ctrl = { .scope_depth = cg->scope_depth + 1, .is_switch = false };
+            cg->ctrls = (CgCtrl *)da_grow(cg->ctrls, cg->ctrl_count, &cg->ctrl_cap, sizeof(CgCtrl));
+            cg->ctrls[cg->ctrl_count] = ctrl;
+            cg->ctrl_count = cg->ctrl_count + 1;
+            emit_stmt(cg, s->stmt1);
+            cg->ctrl_count = cg->ctrl_count - 1;
+            emit_indent(cg);
+            fputs("while (", cg->out);
+            emit_expr(cg, s->expr1);
+            fputs(");\n", cg->out);
+            break;
+        }
+
+        case STMT_FOR: {
+            emit_indent(cg);
+            fputs("for (", cg->out);
+            if (s->stmt1) {
+                if (s->stmt1->kind == STMT_VAR_DECL) {
+                    emit_type_and_name(cg, s->stmt1->type, s->stmt1->name);
+                    if (s->stmt1->expr1) {
+                        fputs(" = ", cg->out);
+                        emit_expr(cg, s->stmt1->expr1);
+                    }
+                } else if (s->stmt1->kind == STMT_EXPR) {
+                    emit_expr(cg, s->stmt1->expr1);
+                }
+            }
+            fputs("; ", cg->out);
+            if (s->expr1) emit_expr(cg, s->expr1);
+            fputs("; ", cg->out);
+            if (s->expr2) emit_expr(cg, s->expr2);
+            fputs(")\n", cg->out);
+            CgCtrl ctrl = { .scope_depth = cg->scope_depth + 1, .is_switch = false };
+            cg->ctrls = (CgCtrl *)da_grow(cg->ctrls, cg->ctrl_count, &cg->ctrl_cap, sizeof(CgCtrl));
+            cg->ctrls[cg->ctrl_count] = ctrl;
+            cg->ctrl_count = cg->ctrl_count + 1;
+            emit_stmt(cg, s->stmt2);
+            cg->ctrl_count = cg->ctrl_count - 1;
+            break;
+        }
+
+        case STMT_SWITCH: {
+            if (s->is_choice_switch) {
+                cg->temp_id = cg->temp_id + 1;
+                int tid = cg->temp_id;
+                emit_indent(cg);
+                fputs("{\n", cg->out);
+                cg->indent = cg->indent + 1;
+
+                emit_indent(cg);
+                fprintf(cg->out, "%s __ce_sw_%d = ", s->resolved_choice, tid);
+                emit_expr(cg, s->expr1);
+                fputs(";\n", cg->out);
+
+                emit_indent(cg);
+                fprintf(cg->out, "switch (__ce_sw_%d.tag) {\n", tid);
+                cg->indent = cg->indent + 1;
+
+                bool has_default = false;
+                for (size_t i = 0; i < s->case_count; i = i + 1) {
+                    const SwitchCase *sc = &s->cases[i];
+                    emit_indent(cg);
+                    if (sc->is_default) {
+                        has_default = true;
+                        fputs("default: {\n", cg->out);
+                    } else {
+                        fprintf(cg->out, "case %s_%s: {\n", sc->resolved_choice_name, sc->variant_name);
+                    }
+                    cg->indent = cg->indent + 1;
+                    cg->scope_depth = cg->scope_depth + 1;
+                    uint64_t case_saved_mask = cg->defer_active_mask;
+                    CgCtrl ctrl = { .scope_depth = cg->scope_depth, .is_switch = true };
+                    cg->ctrls = (CgCtrl *)da_grow(cg->ctrls, cg->ctrl_count, &cg->ctrl_cap, sizeof(CgCtrl));
+                    cg->ctrls[cg->ctrl_count] = ctrl;
+                    cg->ctrl_count = cg->ctrl_count + 1;
+
+                    for (size_t b = 0; b < sc->binding_count; b = b + 1) {
+                        emit_indent(cg);
+                        emit_type_and_name(cg, sc->binding_types[b], sc->bindings[b]);
+                        fprintf(cg->out, " = __ce_sw_%d.as.%s.%s;\n",
+                                tid, sc->variant_name, sc->binding_field_names[b]);
+                        emit_indent(cg);
+                        fprintf(cg->out, "(void)%s;\n", sc->bindings[b]);
+                    }
+                    bool case_term = false;
+                    for (size_t j = 0; j < sc->stmt_count; j = j + 1) {
+                        emit_stmt(cg, sc->stmts[j]);
+                        if (stmt_terminates(sc->stmts[j])) case_term = true;
+                    }
+                    if (!case_term) {
+                        cg_emit_defers(cg, cg->scope_depth);
+                    }
+                    while (cg->defer_count > 0 && cg->defers[cg->defer_count - 1].scope_depth == cg->scope_depth) {
+                        cg->defer_count = cg->defer_count - 1;
+                    }
+                    cg->defer_active_mask = case_saved_mask;
+                    cg->ctrl_count = cg->ctrl_count - 1;
+                    cg->scope_depth = cg->scope_depth - 1;
+
+                    cg->indent = cg->indent - 1;
+                    emit_indent(cg);
+                    fputs("}\n", cg->out);
+                }
+                if (!has_default) {
+                    emit_indent(cg);
+                    fputs("default: CE_UNREACHABLE();\n", cg->out);
+                }
+
+                cg->indent = cg->indent - 1;
+                emit_indent(cg);
+                fputs("}\n", cg->out);
+
+                cg->indent = cg->indent - 1;
+                emit_indent(cg);
+                fputs("}\n", cg->out);
+            } else {
+                emit_indent(cg);
+                fputs("switch (", cg->out);
+                emit_expr(cg, s->expr1);
+                fputs(") {\n", cg->out);
+                cg->indent = cg->indent + 1;
+                for (size_t i = 0; i < s->case_count; i = i + 1) {
+                    const SwitchCase *sc = &s->cases[i];
+                    emit_indent(cg);
+                    if (sc->is_default) {
+                        fputs("default:\n", cg->out);
+                    } else {
+                        fputs("case ", cg->out);
+                        emit_expr(cg, sc->case_expr);
+                        fputs(":\n", cg->out);
+                    }
+                    cg->indent = cg->indent + 1;
+                    for (size_t j = 0; j < sc->stmt_count; j = j + 1) {
+                        emit_stmt(cg, sc->stmts[j]);
+                    }
+                    cg->indent = cg->indent - 1;
+                }
+                cg->indent = cg->indent - 1;
+                emit_indent(cg);
+                fputs("}\n", cg->out);
+            }
+            break;
+        }
+
+        case STMT_RETURN:
+            if (cg_has_defers(cg, 0)) {
+                emit_indent(cg);
+                fputs("{\n", cg->out);
+                cg->indent = cg->indent + 1;
+                if (s->expr1 && cg->cur_ret_type) {
+                    cg->temp_id = cg->temp_id + 1;
+                    int tid = cg->temp_id;
+                    char rname[32];
+                    snprintf(rname, 32, "__ce_ret_%d", tid);
+                    emit_indent(cg);
+                    emit_type_and_name(cg, cg->cur_ret_type, rname);
+                    fputs(" = ", cg->out);
+                    emit_expr(cg, s->expr1);
+                    fputs(";\n", cg->out);
+                    cg_emit_defers(cg, 0);
+                    emit_indent(cg);
+                    fprintf(cg->out, "return %s;\n", rname);
+                } else {
+                    cg_emit_defers(cg, 0);
+                    emit_indent(cg);
+                    fputs("return;\n", cg->out);
+                }
+                cg->indent = cg->indent - 1;
+                emit_indent(cg);
+                fputs("}\n", cg->out);
+            } else {
+                emit_indent(cg);
+                fputs("return", cg->out);
+                if (s->expr1) {
+                    fputc(' ', cg->out);
+                    emit_expr(cg, s->expr1);
+                }
+                fputs(";\n", cg->out);
+            }
+            break;
+
+        case STMT_BREAK:
+            if (cg->ctrl_count > 0) {
+                int min_d = cg->ctrls[cg->ctrl_count - 1].scope_depth;
+                cg_emit_defers(cg, min_d);
+            }
+            emit_indent(cg);
+            fputs("break;\n", cg->out);
+            break;
+
+        case STMT_CONTINUE:
+            for (int k = (int)cg->ctrl_count - 1; k >= 0; k = k - 1) {
+                if (!cg->ctrls[k].is_switch) {
+                    cg_emit_defers(cg, cg->ctrls[k].scope_depth);
+                    break;
+                }
+            }
+            emit_indent(cg);
+            fputs("continue;\n", cg->out);
+            break;
+
+        case STMT_GOTO:
+            emit_indent(cg);
+            fprintf(cg->out, "goto %s;\n", s->name);
+            break;
+
+        case STMT_LABEL:
+            fprintf(cg->out, "%s:\n", s->name);
+            if (s->stmt1) {
+                emit_stmt(cg, s->stmt1);
+            } else {
+                emit_indent(cg);
+                fputs(";\n", cg->out);
+            }
+            break;
+    }
+}
+
+static void emit_import_include(Codegen *cg, const char *import_path) {
+    size_t len = strlen(import_path);
+    if (len > 3 && strcmp(import_path + len - 3, ".ce") == 0) {
+        fprintf(cg->out, "#include \"%.*s.h\"\n", (int)(len - 3), import_path);
+    } else {
+        fprintf(cg->out, "#include \"%s.h\"\n", import_path);
+    }
+}
+
+static void emit_decl(Codegen *cg, const Decl *d) {
+    if (d->is_imported) return;
+    switch (d->kind) {
+        case DECL_PREPROC:
+            fprintf(cg->out, "%s\n", d->name);
+            break;
+
+        case DECL_IMPORT:
+            emit_import_include(cg, d->name);
+            break;
+
+        case DECL_EXTERN_TYPE:
+            break;
+
+        case DECL_STRUCT: {
+            bool already_td = false;
+            if (d->name) {
+                for (size_t k = 0; k < cg->fwd_count; k = k + 1) {
+                    if (strcmp(cg->fwd_typedefs[k], d->name) == 0) {
+                        already_td = true;
+                        break;
+                    }
+                }
+            }
+            emit_line_directive(cg, d->line);
+            if (already_td) {
+                fprintf(cg->out, "struct %s {\n", d->name);
+            } else {
+                fprintf(cg->out, "typedef struct %s {\n", d->name ? d->name : "");
+            }
+            cg->indent = 1;
+            for (size_t i = 0; i < d->field_count; i = i + 1) {
+                emit_indent(cg);
+                emit_type_and_name(cg, d->fields[i].type, d->fields[i].name);
+                fputs(";\n", cg->out);
+            }
+            cg->indent = 0;
+            if (already_td) {
+                fputs("};\n\n", cg->out);
+            } else {
+                fprintf(cg->out, "} %s;\n\n", d->name ? d->name : "");
+            }
+            break;
+        }
+
+        case DECL_CHOICE: {
+            const char *cname = d->name;
+            emit_line_directive(cg, d->line);
+            fprintf(cg->out, "typedef enum {\n");
+            for (size_t i = 0; i < d->variant_count; i = i + 1) {
+                fprintf(cg->out, "    %s_%s%s\n", cname, d->variants[i].name,
+                        (i + 1 < d->variant_count) ? "," : "");
+            }
+            fprintf(cg->out, "} %s_Tag;\n", cname);
+
+            bool any_fields = false;
+            for (size_t i = 0; i < d->variant_count; i = i + 1) {
+                if (d->variants[i].field_count > 0) {
+                    any_fields = true;
+                    break;
+                }
+            }
+
+            fprintf(cg->out, "typedef struct %s {\n", cname);
+            fprintf(cg->out, "    %s_Tag tag;\n", cname);
+            if (any_fields) {
+                fprintf(cg->out, "    union {\n");
+                for (size_t i = 0; i < d->variant_count; i = i + 1) {
+                    const VariantDecl *vd = &d->variants[i];
+                    if (vd->field_count == 0) continue;
+                    fprintf(cg->out, "        struct {\n");
+                    cg->indent = 3;
+                    for (size_t f = 0; f < vd->field_count; f = f + 1) {
+                        emit_indent(cg);
+                        emit_type_and_name(cg, vd->fields[f].type, vd->fields[f].name);
+                        fputs(";\n", cg->out);
+                    }
+                    cg->indent = 0;
+                    fprintf(cg->out, "        } %s;\n", vd->name);
+                }
+                fprintf(cg->out, "    } as;\n");
+            }
+            fprintf(cg->out, "} %s;\n\n", cname);
+            break;
+        }
+
+        case DECL_TYPEDEF:
+            if (d->name && d->type->is_struct_kw) {
+                cg->fwd_typedefs = (const char **)da_grow(cg->fwd_typedefs, cg->fwd_count, &cg->fwd_cap, sizeof(const char *));
+                cg->fwd_typedefs[cg->fwd_count] = d->name;
+                cg->fwd_count = cg->fwd_count + 1;
+            }
+            emit_line_directive(cg, d->line);
+            fputs("typedef ", cg->out);
+            emit_type_and_name(cg, d->type, d->name);
+            fputs(";\n\n", cg->out);
+            break;
+
+        case DECL_ENUM:
+            emit_line_directive(cg, d->line);
+            if (d->name) {
+                fprintf(cg->out, "typedef enum %s {\n", d->name);
+            } else {
+                fputs("enum {\n", cg->out);
+            }
+            for (size_t i = 0; i < d->enum_count; i = i + 1) {
+                fprintf(cg->out, "    %s", d->enum_items[i]);
+                if (d->enum_values[i]) {
+                    fputs(" = ", cg->out);
+                    emit_expr(cg, d->enum_values[i]);
+                }
+                fputs((i + 1 < d->enum_count) ? ",\n" : "\n", cg->out);
+            }
+            if (d->name) {
+                fprintf(cg->out, "} %s;\n\n", d->name);
+            } else {
+                fputs("};\n\n", cg->out);
+            }
+            break;
+
+        case DECL_FUNC:
+            if (d->is_extern && !d->body) {
+                break;
+            }
+            emit_line_directive(cg, d->line);
+            if (d->is_static) fputs("static ", cg->out);
+            emit_type(cg, d->type);
+            if (d->type->pointer_depth == 0) fputc(' ', cg->out);
+            fprintf(cg->out, "%s(", d->name);
+            if (d->param_count == 0 && !d->is_variadic) {
+                fputs("void", cg->out);
+            } else {
+                for (size_t i = 0; i < d->param_count; i = i + 1) {
+                    if (i > 0) fputs(", ", cg->out);
+                    emit_type_and_name(cg, d->params[i].type, d->params[i].name);
+                }
+                if (d->is_variadic) {
+                    if (d->param_count > 0) fputs(", ", cg->out);
+                    fputs("...", cg->out);
+                }
+            }
+            fputc(')', cg->out);
+            if (d->body) {
+                fputc('\n', cg->out);
+                cg->indent = 0;
+                cg->cur_ret_type = d->type;
+                cg->scope_depth = 0;
+                cg->defer_count = 0;
+                cg->defer_active_mask = 0;
+                cg->ctrl_count = 0;
+                emit_stmt(cg, d->body);
+                cg->cur_ret_type = NULL;
+                fputc('\n', cg->out);
+            } else {
+                fputs(";\n\n", cg->out);
+            }
+            break;
+
+        case DECL_GLOBAL_VAR:
+            if (d->is_extern) break;
+            emit_line_directive(cg, d->line);
+            if (d->is_static) fputs("static ", cg->out);
+            emit_type_and_name(cg, d->type, d->name);
+            if (d->init) {
+                fputs(" = ", cg->out);
+                emit_expr(cg, d->init);
+            }
+            fputs(";\n\n", cg->out);
+            break;
+    }
+}
+
+struct SliceSet {
+    const TypeRef **items;
+    size_t count;
+    size_t cap;
+};
+
+static void collect_slice_type(SliceSet *ss, const TypeRef *tr) {
+    if (!tr || !tr->is_slice) return;
+    char mbuf[128];
+    char existing[128];
+    ce_slice_mangle(tr, mbuf, 128);
+    for (size_t i = 0; i < ss->count; i = i + 1) {
+        ce_slice_mangle(ss->items[i], existing, 128);
+        if (strcmp(mbuf, existing) == 0) return;
+    }
+    ss->items = (const TypeRef **)da_grow(ss->items, ss->count, &ss->cap, sizeof(const TypeRef *));
+    ss->items[ss->count] = tr;
+    ss->count = ss->count + 1;
+}
+
+static void collect_slices_stmt(SliceSet *ss, const Stmt *s) {
+    if (!s) return;
+    switch (s->kind) {
+        case STMT_BLOCK:
+            for (size_t i = 0; i < s->count; i = i + 1) collect_slices_stmt(ss, s->stmts[i]);
+            break;
+        case STMT_MULTI_DECL:
+            for (size_t i = 0; i < s->count; i = i + 1) collect_slices_stmt(ss, s->stmts[i]);
+            break;
+        case STMT_VAR_DECL:
+            collect_slice_type(ss, s->type);
+            break;
+        case STMT_IF:
+            collect_slices_stmt(ss, s->stmt1);
+            collect_slices_stmt(ss, s->stmt2);
+            break;
+        case STMT_WHILE:
+        case STMT_DO_WHILE:
+            collect_slices_stmt(ss, s->stmt1);
+            break;
+        case STMT_FOR:
+            collect_slices_stmt(ss, s->stmt1);
+            collect_slices_stmt(ss, s->stmt2);
+            break;
+        case STMT_SWITCH:
+            for (size_t i = 0; i < s->case_count; i = i + 1) {
+                const SwitchCase *sc = &s->cases[i];
+                for (size_t b = 0; b < sc->binding_count; b = b + 1) {
+                    if (sc->binding_types) collect_slice_type(ss, sc->binding_types[b]);
+                }
+                for (size_t j = 0; j < sc->stmt_count; j = j + 1) collect_slices_stmt(ss, sc->stmts[j]);
+            }
+            break;
+        case STMT_DEFER:
+            collect_slices_stmt(ss, s->stmt1);
+            break;
+        case STMT_LABEL:
+            collect_slices_stmt(ss, s->stmt1);
+            break;
+        default:
+            break;
+    }
+}
+
+static void collect_slices_prog(SliceSet *ss, const Program *prog) {
+    for (size_t i = 0; i < prog->count; i = i + 1) {
+        const Decl *d = prog->decls[i];
+        switch (d->kind) {
+            case DECL_STRUCT:
+                for (size_t f = 0; f < d->field_count; f = f + 1)
+                    collect_slice_type(ss, d->fields[f].type);
+                break;
+            case DECL_CHOICE:
+                for (size_t v = 0; v < d->variant_count; v = v + 1)
+                    for (size_t f = 0; f < d->variants[v].field_count; f = f + 1)
+                        collect_slice_type(ss, d->variants[v].fields[f].type);
+                break;
+            case DECL_FUNC:
+                collect_slice_type(ss, d->type);
+                for (size_t p = 0; p < d->param_count; p = p + 1)
+                    collect_slice_type(ss, d->params[p].type);
+                collect_slices_stmt(ss, d->body);
+                break;
+            case DECL_GLOBAL_VAR:
+                collect_slice_type(ss, d->type);
+                break;
+            case DECL_TYPEDEF:
+                collect_slice_type(ss, d->type);
+                break;
+            default:
+                break;
+        }
+    }
+}
+
+static void emit_slice_preamble(const Program *prog, FILE *out, bool include_checks) {
+    SliceSet ss = { .items = NULL, .count = 0, .cap = 0 };
+    collect_slices_prog(&ss, prog);
+    if (ss.count == 0) return;
+
+    fputs("#include <stddef.h>\n", out);
+    if (include_checks) {
+        fputs("#include <stdio.h>\n", out);
+        fputs("#include <stdlib.h>\n", out);
+        fputs("#ifndef CE_NO_BOUNDS_CHECK\n", out);
+        fputs("static inline void ce_bounds_check(size_t idx, size_t len) {\n", out);
+        fputs("    if (idx >= len) {\n", out);
+        fputs("        fprintf(stderr, \"ce: slice index out of bounds (index=%zu, len=%zu)\\n\", idx, len);\n", out);
+        fputs("        abort();\n", out);
+        fputs("    }\n", out);
+        fputs("}\n", out);
+        fputs("static inline void ce_slice_check(size_t start, size_t end, size_t len) {\n", out);
+        fputs("    if (start > end || end > len) {\n", out);
+        fputs("        fprintf(stderr, \"ce: sub-slice out of bounds (%zu..%zu, len=%zu)\\n\", start, end, len);\n", out);
+        fputs("        abort();\n", out);
+        fputs("    }\n", out);
+        fputs("}\n", out);
+        fputs("#define CE_BOUNDS_CHECK(i, n) ce_bounds_check((i), (n))\n", out);
+        fputs("#define CE_SLICE_CHECK(s, e, n) ce_slice_check((s), (e), (n))\n", out);
+        fputs("#else\n", out);
+        fputs("#define CE_BOUNDS_CHECK(i, n) ((void)0)\n", out);
+        fputs("#define CE_SLICE_CHECK(s, e, n) ((void)0)\n", out);
+        fputs("#endif\n\n", out);
+    }
+
+    for (size_t i = 0; i < ss.count; i = i + 1) {
+        const TypeRef *tr = ss.items[i];
+        char mbuf[128];
+        ce_slice_mangle(tr, mbuf, 128);
+        fprintf(out, "#ifndef %s_DEFINED\n#define %s_DEFINED\n", mbuf, mbuf);
+        fprintf(out, "typedef struct %s { %s%s%s *ptr; size_t len; } %s;\n",
+                mbuf,
+                tr->is_const ? "const " : "",
+                tr->is_struct_kw ? "struct " : "",
+                tr->base_name,
+                mbuf);
+        fputs("#endif\n", out);
+    }
+    fputc('\n', out);
+    free(ss.items);
+}
+
+int ce_codegen(const Program *prog, FILE *out) {
+    Codegen cg = { .out = out, .filename = prog->filename };
+
+    fprintf(out, "/* Generated by ce (C Extended: Higher RAII + Typestate) from %s */\n", prog->filename);
+    fputs("#if defined(__GNUC__) || defined(__clang__)\n", out);
+    fputs("#define CE_UNREACHABLE() __builtin_unreachable()\n", out);
+    fputs("#elif defined(_MSC_VER)\n", out);
+    fputs("#define CE_UNREACHABLE() __assume(0)\n", out);
+    fputs("#else\n", out);
+    fputs("#define CE_UNREACHABLE() ((void)0)\n", out);
+    fputs("#endif\n\n", out);
+
+    for (size_t i = 0; i < prog->count; i = i + 1) {
+        if (!prog->decls[i]->is_imported &&
+            (prog->decls[i]->kind == DECL_PREPROC || prog->decls[i]->kind == DECL_IMPORT)) {
+            emit_decl(&cg, prog->decls[i]);
+        }
+    }
+    emit_slice_preamble(prog, out, true);
+
+    for (size_t i = 0; i < prog->count; i = i + 1) {
+        if (prog->decls[i]->kind == DECL_PREPROC || prog->decls[i]->kind == DECL_IMPORT) continue;
+        emit_decl(&cg, prog->decls[i]);
+    }
+    free(cg.defers);
+    free(cg.ctrls);
+    free(cg.fwd_typedefs);
+    return 0;
+}
+
+int ce_codegen_header(const Program *prog, FILE *out) {
+    Codegen cg = { .out = out, .filename = prog->filename };
+
+    fprintf(out, "/* Generated header by ce from %s */\n", prog->filename);
+    fputs("#pragma once\n\n", out);
+
+    for (size_t i = 0; i < prog->count; i = i + 1) {
+        const Decl *d = prog->decls[i];
+        if (d->is_imported) continue;
+        if (d->kind == DECL_PREPROC && strstr(d->name, "#include") != NULL) {
+            fprintf(out, "%s\n", d->name);
+        } else if (d->kind == DECL_IMPORT) {
+            emit_import_include(&cg, d->name);
+        }
+    }
+    emit_slice_preamble(prog, out, false);
+
+    for (size_t i = 0; i < prog->count; i = i + 1) {
+        const Decl *d = prog->decls[i];
+        if (d->is_imported) continue;
+        switch (d->kind) {
+            case DECL_STRUCT:
+            case DECL_CHOICE:
+            case DECL_TYPEDEF:
+            case DECL_ENUM:
+                emit_decl(&cg, d);
+                break;
+            case DECL_FUNC:
+                if (d->is_static || d->is_extern) break;
+                if (strcmp(d->name, "main") == 0) break;
+                emit_type(&cg, d->type);
+                if (d->type->pointer_depth == 0) fputc(' ', out);
+                fprintf(out, "%s(", d->name);
+                if (d->param_count == 0 && !d->is_variadic) {
+                    fputs("void", out);
+                } else {
+                    for (size_t p = 0; p < d->param_count; p = p + 1) {
+                        if (p > 0) fputs(", ", out);
+                        emit_type_and_name(&cg, d->params[p].type, d->params[p].name);
+                    }
+                    if (d->is_variadic) {
+                        if (d->param_count > 0) fputs(", ", out);
+                        fputs("...", out);
+                    }
+                }
+                fputs(");\n", out);
+                break;
+            default:
+                break;
+        }
+    }
+    free(cg.defers);
+    free(cg.ctrls);
+    free(cg.fwd_typedefs);
+    return 0;
+}

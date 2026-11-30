@@ -1,0 +1,402 @@
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+import "arena.ce";
+
+extern int snprintf(char *buf, size_t n, const char *fmt, ...);
+
+/* =========================================================================
+ * Tokens
+ * ========================================================================= */
+typedef enum TokenKind {
+    TOK_EOF = 0,
+    TOK_PREPROC,
+    TOK_IDENT,
+    TOK_INT_LIT,
+    TOK_FLOAT_LIT,
+    TOK_STR_LIT,
+    TOK_CHAR_LIT,
+
+    TOK_KW_STRUCT,
+    TOK_KW_TYPEDEF,
+    TOK_KW_ENUM,
+    TOK_KW_EXTERN,
+    TOK_KW_STATIC,
+    TOK_KW_CONST,
+    TOK_KW_VOID,
+    TOK_KW_IF,
+    TOK_KW_ELSE,
+    TOK_KW_WHILE,
+    TOK_KW_DO,
+    TOK_KW_FOR,
+    TOK_KW_SWITCH,
+    TOK_KW_CASE,
+    TOK_KW_DEFAULT,
+    TOK_KW_BREAK,
+    TOK_KW_CONTINUE,
+    TOK_KW_RETURN,
+    TOK_KW_GOTO,
+    TOK_KW_SIZEOF,
+
+    TOK_KW_LINEAR,
+    TOK_KW_CHOICE,
+    TOK_KW_BOUNDARY,
+    TOK_KW_IMPORT,
+    TOK_KW_DEFER,
+    TOK_KW_CANCEL,
+    TOK_KW_FORGET,
+    TOK_KW_TRANSITION,
+
+    TOK_LPAREN,
+    TOK_RPAREN,
+    TOK_LBRACE,
+    TOK_RBRACE,
+    TOK_LBRACKET,
+    TOK_RBRACKET,
+    TOK_SEMI,
+    TOK_COMMA,
+    TOK_DOT,
+    TOK_DOTDOT,
+    TOK_ELLIPSIS,
+    TOK_COLON,
+    TOK_COLONCOLON,
+    TOK_ARROW,
+    TOK_QUESTION,
+
+    TOK_ASSIGN,
+    TOK_PLUS_EQ,
+    TOK_MINUS_EQ,
+    TOK_STAR_EQ,
+    TOK_SLASH_EQ,
+    TOK_PERCENT_EQ,
+    TOK_PIPE_EQ,
+    TOK_AMP_EQ,
+    TOK_CARET_EQ,
+    TOK_SHL_EQ,
+    TOK_SHR_EQ,
+
+    TOK_PLUS,
+    TOK_MINUS,
+    TOK_STAR,
+    TOK_SLASH,
+    TOK_PERCENT,
+    TOK_PLUSPLUS,
+    TOK_MINUSMINUS,
+
+    TOK_EQ,
+    TOK_NEQ,
+    TOK_LT,
+    TOK_GT,
+    TOK_LE,
+    TOK_GE,
+
+    TOK_AND,
+    TOK_OR,
+    TOK_NOT,
+
+    TOK_AMP,
+    TOK_PIPE,
+    TOK_CARET,
+    TOK_TILDE,
+    TOK_SHL,
+    TOK_SHR
+} TokenKind;
+
+struct Token {
+    TokenKind kind;
+    const char *text;
+    int line;
+    int col;
+};
+
+struct TokenList {
+    Token *items;
+    size_t count;
+    size_t cap;
+};
+
+/* =========================================================================
+ * Type References
+ * ========================================================================= */
+struct TypeRef {
+    char *base_name;
+    bool is_const;
+    bool is_struct_kw;
+    bool is_slice;
+    int pointer_depth;
+    bool is_array;
+    char *array_size_expr;
+    bool is_fn_ptr;
+    char *fn_ptr_params;
+
+    bool has_state_args;
+    bool state_wildcard;
+    char **state_names;
+    size_t state_count;
+    size_t state_cap;
+};
+
+/* =========================================================================
+ * Expressions
+ * ========================================================================= */
+typedef enum ExprKind {
+    EXPR_INT = 0,
+    EXPR_FLOAT,
+    EXPR_STR,
+    EXPR_CHAR,
+    EXPR_IDENT,
+    EXPR_UNARY,
+    EXPR_BINARY,
+    EXPR_ASSIGN,
+    EXPR_CALL,
+    EXPR_MEMBER,
+    EXPR_INDEX,
+    EXPR_SLICE_OP,
+    EXPR_CAST,
+    EXPR_SIZEOF,
+    EXPR_STRUCT_LIT,
+    EXPR_CHOICE_LIT,
+    EXPR_TRANSITION,
+    EXPR_TERNARY
+} ExprKind;
+
+typedef struct Expr Expr;
+typedef struct Stmt Stmt;
+typedef struct Decl Decl;
+
+struct FieldInit {
+    char *field_name;
+    Expr *value;
+};
+
+struct Expr {
+    ExprKind kind;
+    int line;
+    int col;
+
+    char *lit;
+    TokenKind op;
+    bool is_postfix;
+    bool is_arrow;
+    bool is_type;
+    bool is_slice_index;
+
+    Expr *lhs;
+    Expr *rhs;
+    Expr *third;
+
+    Expr **args;
+    size_t arg_count;
+    size_t arg_cap;
+
+    FieldInit *inits;
+    size_t init_count;
+    size_t init_cap;
+
+    TypeRef *type;
+    char *name1; /* member / choice_name / resolved_slice_type */
+    char *name2; /* variant_name */
+};
+
+/* =========================================================================
+ * Statements
+ * ========================================================================= */
+typedef enum StmtKind {
+    STMT_BLOCK = 0,
+    STMT_VAR_DECL,
+    STMT_MULTI_DECL,
+    STMT_EXPR,
+    STMT_IF,
+    STMT_WHILE,
+    STMT_DO_WHILE,
+    STMT_FOR,
+    STMT_SWITCH,
+    STMT_RETURN,
+    STMT_BREAK,
+    STMT_CONTINUE,
+    STMT_GOTO,
+    STMT_LABEL,
+    STMT_DEFER,
+    STMT_CANCEL,
+    STMT_FORGET,
+    STMT_EMPTY
+} StmtKind;
+
+struct SwitchCase {
+    bool is_default;
+    bool is_choice_case;
+    char *choice_name;
+    char *variant_name;
+    char **bindings;
+    size_t binding_count;
+    size_t binding_cap;
+
+    char *resolved_choice_name;
+    char **binding_field_names;
+    TypeRef **binding_types;
+
+    Expr *case_expr;
+
+    Stmt **stmts;
+    size_t stmt_count;
+    size_t stmt_cap;
+    int line;
+    int col;
+};
+
+struct Stmt {
+    StmtKind kind;
+    int line;
+    int col;
+
+    Stmt **stmts;
+    size_t count;
+    size_t cap;
+
+    TypeRef *type;
+    char *name;
+    Expr *expr1; /* init / expr / cond / scrutinee / target */
+    Expr *expr2; /* for post */
+    Stmt *stmt1; /* then / body / for-init / label-stmt / defer-body */
+    Stmt *stmt2; /* else */
+
+    bool is_choice_switch;
+    char *resolved_choice;
+    SwitchCase *cases;
+    size_t case_count;
+    size_t case_cap;
+};
+
+/* =========================================================================
+ * Top-Level Declarations
+ * ========================================================================= */
+struct FieldDecl {
+    TypeRef *type;
+    char *name;
+    int line;
+};
+
+struct VariantDecl {
+    char *name;
+    FieldDecl *fields;
+    size_t field_count;
+    size_t field_cap;
+    int line;
+};
+
+struct ParamDecl {
+    TypeRef *type;
+    char *name;
+    int line;
+};
+
+typedef enum DeclKind {
+    DECL_PREPROC = 0,
+    DECL_IMPORT,
+    DECL_EXTERN_TYPE,
+    DECL_STRUCT,
+    DECL_CHOICE,
+    DECL_TYPEDEF,
+    DECL_ENUM,
+    DECL_FUNC,
+    DECL_GLOBAL_VAR
+} DeclKind;
+
+struct Decl {
+    DeclKind kind;
+    int line;
+    int col;
+    const char *origin_file;
+    bool is_imported;
+
+    char *name;
+    bool is_linear;
+    bool is_typedef;
+    bool is_extern;
+    bool is_static;
+    bool is_boundary;
+    bool returns_linear;
+    bool is_variadic;
+
+    TypeRef *type;
+    Expr *init;
+    Stmt *body;
+
+    char **states;
+    size_t state_count;
+    size_t state_cap;
+
+    FieldDecl *fields;
+    size_t field_count;
+    size_t field_cap;
+
+    VariantDecl *variants;
+    size_t variant_count;
+    size_t variant_cap;
+
+    ParamDecl *params;
+    size_t param_count;
+    size_t param_cap;
+
+    char **enum_items;
+    Expr **enum_values;
+    size_t enum_count;
+    size_t enum_cap;
+};
+
+struct Program {
+    const char *filename;
+    const char *source;
+    Decl **decls;
+    size_t count;
+    size_t cap;
+
+    char **imported_paths;
+    size_t imported_count;
+    size_t imported_cap;
+};
+
+/* =========================================================================
+ * Shared AST Utilities
+ * ========================================================================= */
+TypeRef *typeref_clone(const TypeRef *t) {
+    if (!t) return NULL;
+    TypeRef *c = (TypeRef *)ce_alloc(sizeof(TypeRef));
+    c->base_name = t->base_name ? ce_strdup(t->base_name) : NULL;
+    c->is_const = t->is_const;
+    c->is_struct_kw = t->is_struct_kw;
+    c->is_slice = t->is_slice;
+    c->pointer_depth = t->pointer_depth;
+    c->is_array = t->is_array;
+    c->array_size_expr = t->array_size_expr ? ce_strdup(t->array_size_expr) : NULL;
+    c->is_fn_ptr = t->is_fn_ptr;
+    c->fn_ptr_params = t->fn_ptr_params ? ce_strdup(t->fn_ptr_params) : NULL;
+    c->has_state_args = t->has_state_args;
+    c->state_wildcard = t->state_wildcard;
+    for (size_t i = 0; i < t->state_count; i = i + 1) {
+        c->state_names = (char **)da_grow(c->state_names, c->state_count, &c->state_cap, sizeof(char *));
+        c->state_names[c->state_count] = ce_strdup(t->state_names[i]);
+        c->state_count = c->state_count + 1;
+    }
+    return c;
+}
+
+void ce_slice_mangle(const TypeRef *tr, char *buf, size_t bufsz) {
+    char clean[128];
+    size_t k = 0;
+    const char *p = tr->base_name;
+    while (*p && k + 1 < 128) {
+        clean[k] = (*p == ' ') ? '_' : *p;
+        k = k + 1;
+        p = p + 1;
+    }
+    clean[k] = '\0';
+    if (tr->is_const) {
+        snprintf(buf, bufsz, "ce_slice_const_%s", clean);
+    } else {
+        snprintf(buf, bufsz, "ce_slice_%s", clean);
+    }
+}

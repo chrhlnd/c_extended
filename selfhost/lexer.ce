@@ -1,0 +1,342 @@
+#include <ctype.h>
+#include <stdio.h>
+#include <string.h>
+
+import "arena.ce";
+import "ast.ce";
+
+extern int isalpha(int c);
+extern int isdigit(int c);
+extern int isalnum(int c);
+extern int isxdigit(int c);
+extern int memcmp(const void *a, const void *b, size_t n);
+
+static bool kw_eq(const char *s, size_t len, const char *kw) {
+    return strlen(kw) == len && memcmp(s, kw, len) == 0;
+}
+
+static TokenKind lookup_keyword(const char *s, size_t len) {
+    if (kw_eq(s, len, "struct"))     return TOK_KW_STRUCT;
+    if (kw_eq(s, len, "typedef"))    return TOK_KW_TYPEDEF;
+    if (kw_eq(s, len, "enum"))       return TOK_KW_ENUM;
+    if (kw_eq(s, len, "extern"))     return TOK_KW_EXTERN;
+    if (kw_eq(s, len, "static"))     return TOK_KW_STATIC;
+    if (kw_eq(s, len, "const"))      return TOK_KW_CONST;
+    if (kw_eq(s, len, "void"))       return TOK_KW_VOID;
+    if (kw_eq(s, len, "if"))         return TOK_KW_IF;
+    if (kw_eq(s, len, "else"))       return TOK_KW_ELSE;
+    if (kw_eq(s, len, "while"))      return TOK_KW_WHILE;
+    if (kw_eq(s, len, "do"))         return TOK_KW_DO;
+    if (kw_eq(s, len, "for"))        return TOK_KW_FOR;
+    if (kw_eq(s, len, "switch"))     return TOK_KW_SWITCH;
+    if (kw_eq(s, len, "case"))       return TOK_KW_CASE;
+    if (kw_eq(s, len, "default"))    return TOK_KW_DEFAULT;
+    if (kw_eq(s, len, "break"))      return TOK_KW_BREAK;
+    if (kw_eq(s, len, "continue"))   return TOK_KW_CONTINUE;
+    if (kw_eq(s, len, "return"))     return TOK_KW_RETURN;
+    if (kw_eq(s, len, "goto"))       return TOK_KW_GOTO;
+    if (kw_eq(s, len, "sizeof"))     return TOK_KW_SIZEOF;
+    if (kw_eq(s, len, "linear"))     return TOK_KW_LINEAR;
+    if (kw_eq(s, len, "choice"))     return TOK_KW_CHOICE;
+    if (kw_eq(s, len, "boundary"))   return TOK_KW_BOUNDARY;
+    if (kw_eq(s, len, "import"))     return TOK_KW_IMPORT;
+    if (kw_eq(s, len, "defer"))      return TOK_KW_DEFER;
+    if (kw_eq(s, len, "cancel"))     return TOK_KW_CANCEL;
+    if (kw_eq(s, len, "forget"))     return TOK_KW_FORGET;
+    if (kw_eq(s, len, "transition")) return TOK_KW_TRANSITION;
+    return TOK_IDENT;
+}
+
+static void push_tok(TokenList *list, TokenKind kind, const char *start, size_t len, int line, int col) {
+    list->items = (Token *)da_grow(list->items, list->count, &list->cap, sizeof(Token));
+    Token t = Token { .kind = kind, .text = ce_strndup(start, len), .line = line, .col = col };
+    list->items[list->count] = t;
+    list->count = list->count + 1;
+}
+
+TokenList ce_lex(const char *src_ptr, const char *filename, int *err_count) {
+    TokenList list = { .items = NULL, .count = 0, .cap = 0 };
+    const []char src = span_from(src_ptr, strlen(src_ptr));
+    size_t i = 0;
+    int line = 1, col = 1;
+    bool at_line_start = true;
+
+    while (i < src.len) {
+        char c = src[i];
+
+        if (c == ' ' || c == '\t' || c == '\r') {
+            i += 1;
+            col += 1;
+            continue;
+        }
+        if (c == '\n') {
+            i += 1;
+            line += 1;
+            col = 1;
+            at_line_start = true;
+            continue;
+        }
+
+        /* Line comment */
+        if (c == '/' && i + 1 < src.len && src[i + 1] == '/') {
+            while (i < src.len && src[i] != '\n') {
+                i += 1;
+                col += 1;
+            }
+            continue;
+        }
+
+        /* Block comment */
+        if (c == '/' && i + 1 < src.len && src[i + 1] == '*') {
+            int start_line = line;
+            i += 2;
+            col += 2;
+            bool closed = false;
+            while (i + 1 < src.len) {
+                if (src[i] == '*' && src[i + 1] == '/') {
+                    i += 2;
+                    col += 2;
+                    closed = true;
+                    break;
+                }
+                if (src[i] == '\n') {
+                    line += 1;
+                    col = 1;
+                } else {
+                    col += 1;
+                }
+                i += 1;
+            }
+            if (!closed) {
+                fprintf(stderr, "%s:%d: error: unterminated block comment\n", filename, start_line);
+                *err_count = *err_count + 1;
+                break;
+            }
+            continue;
+        }
+
+        /* Preprocessor line */
+        if (c == '#' && at_line_start) {
+            size_t start = i;
+            int start_line = line, start_col = col;
+            while (i < src.len) {
+                if (src[i] == '\\' && i + 1 < src.len && src[i + 1] == '\n') {
+                    i += 2;
+                    line += 1;
+                    col = 1;
+                    continue;
+                }
+                if (src[i] == '\\' && i + 2 < src.len && src[i + 1] == '\r' && src[i + 2] == '\n') {
+                    i += 3;
+                    line += 1;
+                    col = 1;
+                    continue;
+                }
+                if (src[i] == '\n') break;
+                i += 1;
+                col += 1;
+            }
+            size_t plen = i - start;
+            while (plen > 0 && src[start + plen - 1] == '\r') plen -= 1;
+            push_tok(&list, TOK_PREPROC, src.ptr + start, plen, start_line, start_col);
+            continue;
+        }
+
+        at_line_start = false;
+        int start_line = line, start_col = col;
+
+        /* Identifiers & keywords */
+        if (isalpha((unsigned char)c) || c == '_') {
+            size_t start = i;
+            while (i < src.len && (isalnum((unsigned char)src[i]) || src[i] == '_')) {
+                i += 1;
+                col += 1;
+            }
+            TokenKind kind = lookup_keyword(src.ptr + start, i - start);
+            push_tok(&list, kind, src.ptr + start, i - start, start_line, start_col);
+            continue;
+        }
+
+        /* Numbers */
+        if (isdigit((unsigned char)c)) {
+            size_t start = i;
+            bool is_float = false;
+            if (c == '0' && i + 1 < src.len && (src[i + 1] == 'x' || src[i + 1] == 'X')) {
+                i += 2;
+                col += 2;
+                while (i < src.len && isxdigit((unsigned char)src[i])) {
+                    i += 1;
+                    col += 1;
+                }
+            } else {
+                while (i < src.len && isdigit((unsigned char)src[i])) {
+                    i += 1;
+                    col += 1;
+                }
+                if (i < src.len && src[i] == '.' && i + 1 < src.len && isdigit((unsigned char)src[i + 1])) {
+                    is_float = true;
+                    i += 1;
+                    col += 1;
+                    while (i < src.len && isdigit((unsigned char)src[i])) {
+                        i += 1;
+                        col += 1;
+                    }
+                }
+            }
+            while (i < src.len && isalpha((unsigned char)src[i])) {
+                if (src[i] == 'f' || src[i] == 'F') is_float = true;
+                i += 1;
+                col += 1;
+            }
+            push_tok(&list, is_float ? TOK_FLOAT_LIT : TOK_INT_LIT, src.ptr + start, i - start, start_line, start_col);
+            continue;
+        }
+
+        /* String literal */
+        if (c == '"') {
+            size_t start = i;
+            i += 1;
+            col += 1;
+            while (i < src.len && src[i] != '"') {
+                if (src[i] == '\\' && i + 1 < src.len) {
+                    i += 2;
+                    col += 2;
+                    continue;
+                }
+                if (src[i] == '\n') {
+                    fprintf(stderr, "%s:%d:%d: error: unterminated string literal\n", filename, start_line, start_col);
+                    *err_count = *err_count + 1;
+                    break;
+                }
+                i += 1;
+                col += 1;
+            }
+            if (i < src.len && src[i] == '"') {
+                i += 1;
+                col += 1;
+            }
+            push_tok(&list, TOK_STR_LIT, src.ptr + start, i - start, start_line, start_col);
+            continue;
+        }
+
+        /* Char literal */
+        if (c == '\'') {
+            size_t start = i;
+            i += 1;
+            col += 1;
+            while (i < src.len && src[i] != '\'') {
+                if (src[i] == '\\' && i + 1 < src.len) {
+                    i += 2;
+                    col += 2;
+                    continue;
+                }
+                i += 1;
+                col += 1;
+            }
+            if (i < src.len && src[i] == '\'') {
+                i += 1;
+                col += 1;
+            }
+            push_tok(&list, TOK_CHAR_LIT, src.ptr + start, i - start, start_line, start_col);
+            continue;
+        }
+
+        /* 3-char operators */
+        if (c == '.' && i + 2 < src.len && src[i + 1] == '.' && src[i + 2] == '.') {
+            push_tok(&list, TOK_ELLIPSIS, "...", 3, start_line, start_col);
+            i += 3;
+            col += 3;
+            continue;
+        }
+        if (c == '<' && i + 2 < src.len && src[i + 1] == '<' && src[i + 2] == '=') {
+            push_tok(&list, TOK_SHL_EQ, "<<=", 3, start_line, start_col);
+            i += 3;
+            col += 3;
+            continue;
+        }
+        if (c == '>' && i + 2 < src.len && src[i + 1] == '>' && src[i + 2] == '=') {
+            push_tok(&list, TOK_SHR_EQ, ">>=", 3, start_line, start_col);
+            i += 3;
+            col += 3;
+            continue;
+        }
+
+        /* 2-char operators */
+        if (i + 1 < src.len) {
+            char n = src[i + 1];
+            TokenKind k2 = TOK_EOF;
+            if (c == ':' && n == ':') k2 = TOK_COLONCOLON;
+            else if (c == '.' && n == '.') k2 = TOK_DOTDOT;
+            else if (c == '-' && n == '>') k2 = TOK_ARROW;
+            else if (c == '=' && n == '=') k2 = TOK_EQ;
+            else if (c == '!' && n == '=') k2 = TOK_NEQ;
+            else if (c == '<' && n == '=') k2 = TOK_LE;
+            else if (c == '>' && n == '=') k2 = TOK_GE;
+            else if (c == '&' && n == '&') k2 = TOK_AND;
+            else if (c == '|' && n == '|') k2 = TOK_OR;
+            else if (c == '+' && n == '+') k2 = TOK_PLUSPLUS;
+            else if (c == '-' && n == '-') k2 = TOK_MINUSMINUS;
+            else if (c == '+' && n == '=') k2 = TOK_PLUS_EQ;
+            else if (c == '-' && n == '=') k2 = TOK_MINUS_EQ;
+            else if (c == '*' && n == '=') k2 = TOK_STAR_EQ;
+            else if (c == '/' && n == '=') k2 = TOK_SLASH_EQ;
+            else if (c == '%' && n == '=') k2 = TOK_PERCENT_EQ;
+            else if (c == '|' && n == '=') k2 = TOK_PIPE_EQ;
+            else if (c == '&' && n == '=') k2 = TOK_AMP_EQ;
+            else if (c == '^' && n == '=') k2 = TOK_CARET_EQ;
+            else if (c == '<' && n == '<') k2 = TOK_SHL;
+            else if (c == '>' && n == '>') k2 = TOK_SHR;
+
+            if (k2 != TOK_EOF) {
+                push_tok(&list, k2, src.ptr + i, 2, start_line, start_col);
+                i += 2;
+                col += 2;
+                continue;
+            }
+        }
+
+        /* 1-char operators */
+        TokenKind k1 = TOK_EOF;
+        switch (c) {
+            case '(': k1 = TOK_LPAREN; break;
+            case ')': k1 = TOK_RPAREN; break;
+            case '{': k1 = TOK_LBRACE; break;
+            case '}': k1 = TOK_RBRACE; break;
+            case '[': k1 = TOK_LBRACKET; break;
+            case ']': k1 = TOK_RBRACKET; break;
+            case ';': k1 = TOK_SEMI; break;
+            case ',': k1 = TOK_COMMA; break;
+            case '.': k1 = TOK_DOT; break;
+            case ':': k1 = TOK_COLON; break;
+            case '?': k1 = TOK_QUESTION; break;
+            case '=': k1 = TOK_ASSIGN; break;
+            case '+': k1 = TOK_PLUS; break;
+            case '-': k1 = TOK_MINUS; break;
+            case '*': k1 = TOK_STAR; break;
+            case '/': k1 = TOK_SLASH; break;
+            case '%': k1 = TOK_PERCENT; break;
+            case '<': k1 = TOK_LT; break;
+            case '>': k1 = TOK_GT; break;
+            case '!': k1 = TOK_NOT; break;
+            case '&': k1 = TOK_AMP; break;
+            case '|': k1 = TOK_PIPE; break;
+            case '^': k1 = TOK_CARET; break;
+            case '~': k1 = TOK_TILDE; break;
+            default: break;
+        }
+        if (k1 != TOK_EOF) {
+            push_tok(&list, k1, src.ptr + i, 1, start_line, start_col);
+            i += 1;
+            col += 1;
+            continue;
+        }
+
+        fprintf(stderr, "%s:%d:%d: error: unexpected character '%c'\n", filename, start_line, start_col, c);
+        *err_count = *err_count + 1;
+        i += 1;
+        col += 1;
+    }
+
+    push_tok(&list, TOK_EOF, "", 0, line, col);
+    return list;
+}

@@ -1,0 +1,1369 @@
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdbool.h>
+
+import "arena.ce";
+import "ast.ce";
+import "lexer.ce";
+
+extern int strcmp(const char *a, const char *b);
+extern char *strncpy(char *dst, const char *src, size_t n);
+extern char *strncat(char *dst, const char *src, size_t n);
+extern char *strrchr(const char *s, int c);
+
+struct Parser {
+    const Token *toks;
+    size_t count;
+    size_t pos;
+    const char *filename;
+    int *err_count;
+
+    char **type_names;
+    size_t type_count;
+    size_t type_cap;
+
+    char **imported_files;
+    size_t imported_count;
+    size_t imported_cap;
+};
+
+static const Token *peek(Parser *p) {
+    if (p->pos >= p->count) return &p->toks[p->count - 1];
+    return &p->toks[p->pos];
+}
+
+static const Token *peek_n(Parser *p, size_t offset) {
+    if (p->pos + offset >= p->count) return &p->toks[p->count - 1];
+    return &p->toks[p->pos + offset];
+}
+
+static const Token *advance(Parser *p) {
+    const Token *t = peek(p);
+    if (p->pos < p->count - 1) p->pos = p->pos + 1;
+    return t;
+}
+
+static bool check(Parser *p, TokenKind k) {
+    return peek(p)->kind == k;
+}
+
+static bool match(Parser *p, TokenKind k) {
+    if (check(p, k)) {
+        advance(p);
+        return true;
+    }
+    return false;
+}
+
+static void parse_error(Parser *p, const Token *t, const char *msg) {
+    fprintf(stderr, "%s:%d:%d: parse error: %s (got '%s')\n",
+            p->filename, t->line, t->col, msg, t->text);
+    *p->err_count = *p->err_count + 1;
+}
+
+static bool expect(Parser *p, TokenKind k, const char *what) {
+    if (check(p, k)) {
+        advance(p);
+        return true;
+    }
+    fprintf(stderr, "%s:%d:%d: parse error: expected %s (got '%s')\n",
+            p->filename, peek(p)->line, peek(p)->col, what, peek(p)->text);
+    *p->err_count = *p->err_count + 1;
+    return false;
+}
+
+static void register_type(Parser *p, const char *name) {
+    for (size_t i = 0; i < p->type_count; i = i + 1) {
+        if (strcmp(p->type_names[i], name) == 0) return;
+    }
+    p->type_names = (char **)da_grow(p->type_names, p->type_count, &p->type_cap, sizeof(char *));
+    p->type_names[p->type_count] = ce_strdup(name);
+    p->type_count = p->type_count + 1;
+}
+
+static bool is_builtin_type_ident(const char *s) {
+    if (strcmp(s, "char") == 0) return true;
+    if (strcmp(s, "short") == 0) return true;
+    if (strcmp(s, "int") == 0) return true;
+    if (strcmp(s, "long") == 0) return true;
+    if (strcmp(s, "float") == 0) return true;
+    if (strcmp(s, "double") == 0) return true;
+    if (strcmp(s, "signed") == 0) return true;
+    if (strcmp(s, "unsigned") == 0) return true;
+    if (strcmp(s, "bool") == 0) return true;
+    if (strcmp(s, "_Bool") == 0) return true;
+    if (strcmp(s, "size_t") == 0) return true;
+    if (strcmp(s, "ssize_t") == 0) return true;
+    if (strcmp(s, "ptrdiff_t") == 0) return true;
+    if (strcmp(s, "intptr_t") == 0) return true;
+    if (strcmp(s, "uintptr_t") == 0) return true;
+    if (strcmp(s, "int8_t") == 0) return true;
+    if (strcmp(s, "int16_t") == 0) return true;
+    if (strcmp(s, "int32_t") == 0) return true;
+    if (strcmp(s, "int64_t") == 0) return true;
+    if (strcmp(s, "uint8_t") == 0) return true;
+    if (strcmp(s, "uint16_t") == 0) return true;
+    if (strcmp(s, "uint32_t") == 0) return true;
+    if (strcmp(s, "uint64_t") == 0) return true;
+    return false;
+}
+
+static bool is_known_type(Parser *p, const char *s) {
+    if (is_builtin_type_ident(s)) return true;
+    for (size_t i = 0; i < p->type_count; i = i + 1) {
+        if (strcmp(p->type_names[i], s) == 0) return true;
+    }
+    return false;
+}
+
+static bool is_fn_result_type(Parser *p) {
+    return peek(p)->kind == TOK_IDENT &&
+           peek_n(p, 1)->kind == TOK_DOT &&
+           peek_n(p, 2)->kind == TOK_IDENT &&
+           strcmp(peek_n(p, 2)->text, "Result") == 0;
+}
+
+static bool starts_type(Parser *p) {
+    const Token *t = peek(p);
+    if (t->kind == TOK_KW_CONST || t->kind == TOK_KW_VOID || t->kind == TOK_KW_STRUCT) {
+        return true;
+    }
+    if (t->kind == TOK_LBRACKET && peek_n(p, 1)->kind == TOK_RBRACKET) {
+        return true;
+    }
+    if (is_fn_result_type(p) && peek_n(p, 3)->kind != TOK_COLONCOLON) {
+        return true;
+    }
+    if (t->kind == TOK_IDENT && is_known_type(p, t->text)) {
+        if (peek_n(p, 1)->kind == TOK_COLONCOLON) return false;
+        return true;
+    }
+    return false;
+}
+
+static TypeRef *new_typeref(void) {
+    return (TypeRef *)ce_alloc(sizeof(TypeRef));
+}
+
+static Expr *new_expr(ExprKind kind, const Token *t) {
+    Expr *e = (Expr *)ce_alloc(sizeof(Expr));
+    e->kind = kind;
+    e->line = t->line;
+    e->col = t->col;
+    return e;
+}
+
+static Stmt *new_stmt(StmtKind kind, const Token *t) {
+    Stmt *s = (Stmt *)ce_alloc(sizeof(Stmt));
+    s->kind = kind;
+    s->line = t->line;
+    s->col = t->col;
+    return s;
+}
+
+static Decl *new_decl(Parser *p, DeclKind kind, const Token *t) {
+    Decl *d = (Decl *)ce_alloc(sizeof(Decl));
+    d->kind = kind;
+    d->line = t->line;
+    d->col = t->col;
+    d->origin_file = p ? p->filename : NULL;
+    return d;
+}
+
+static Expr *parse_expr(Parser *p);
+static Expr *parse_assign_expr(Parser *p);
+static Expr *parse_unary(Parser *p);
+static Stmt *parse_stmt(Parser *p);
+static Stmt *parse_block(Parser *p);
+Program *ce_parse(const TokenList *tokens, const char *filename, int *err_count);
+
+/* =========================================================================
+ * Type Parsing
+ * ========================================================================= */
+static TypeRef *parse_type(Parser *p) {
+    TypeRef *tr = new_typeref();
+
+    if (match(p, TOK_KW_CONST)) {
+        tr->is_const = true;
+    }
+
+    if (check(p, TOK_LBRACKET) && peek_n(p, 1)->kind == TOK_RBRACKET) {
+        advance(p);
+        advance(p);
+        tr->is_slice = true;
+        if (match(p, TOK_KW_CONST)) {
+            tr->is_const = true;
+        }
+    }
+
+    if (match(p, TOK_KW_VOID)) {
+        tr->base_name = ce_strdup("void");
+    } else if (match(p, TOK_KW_STRUCT)) {
+        tr->is_struct_kw = true;
+        const Token *nm = peek(p);
+        if (!expect(p, TOK_IDENT, "struct name")) {
+            tr->base_name = ce_strdup("int");
+            return tr;
+        }
+        tr->base_name = ce_strdup(nm->text);
+    } else if (is_fn_result_type(p)) {
+        const Token *fn = advance(p);
+        advance(p);
+        advance(p);
+        char buf[256];
+        snprintf(buf, 256, "%s_Result", fn->text);
+        tr->base_name = ce_strdup(buf);
+    } else if (check(p, TOK_IDENT)) {
+        char buf[128];
+        buf[0] = '\0';
+        const Token *first = advance(p);
+        strncpy(buf, first->text, 127);
+        buf[127] = '\0';
+        if (strcmp(first->text, "unsigned") == 0 || strcmp(first->text, "signed") == 0 ||
+            strcmp(first->text, "long") == 0 || strcmp(first->text, "short") == 0) {
+            while (check(p, TOK_IDENT) &&
+                   (strcmp(peek(p)->text, "int") == 0 || strcmp(peek(p)->text, "long") == 0 ||
+                    strcmp(peek(p)->text, "short") == 0 || strcmp(peek(p)->text, "char") == 0 ||
+                    strcmp(peek(p)->text, "double") == 0)) {
+                const Token *next = advance(p);
+                strncat(buf, " ", 127 - strlen(buf));
+                strncat(buf, next->text, 127 - strlen(buf));
+            }
+        }
+        tr->base_name = ce_strdup(buf);
+    } else {
+        parse_error(p, peek(p), "type name");
+        tr->base_name = ce_strdup("int");
+        return tr;
+    }
+
+    if (match(p, TOK_LT)) {
+        tr->has_state_args = true;
+        if (check(p, TOK_IDENT) && strcmp(peek(p)->text, "_") == 0) {
+            advance(p);
+            tr->state_wildcard = true;
+        } else {
+            do {
+                if (match(p, TOK_QUESTION)) {
+                    const Token *st = peek(p);
+                    if (expect(p, TOK_IDENT, "state variable name after '?'")) {
+                        char vbuf[128];
+                        snprintf(vbuf, 128, "?%s", st->text);
+                        tr->state_names = (char **)da_grow(tr->state_names, tr->state_count, &tr->state_cap, sizeof(char *));
+                        tr->state_names[tr->state_count] = ce_strdup(vbuf);
+                        tr->state_count = tr->state_count + 1;
+                    }
+                } else {
+                    const Token *st = peek(p);
+                    if (expect(p, TOK_IDENT, "state name")) {
+                        tr->state_names = (char **)da_grow(tr->state_names, tr->state_count, &tr->state_cap, sizeof(char *));
+                        tr->state_names[tr->state_count] = ce_strdup(st->text);
+                        tr->state_count = tr->state_count + 1;
+                    }
+                }
+            } while (match(p, TOK_PIPE));
+        }
+        expect(p, TOK_GT, "'>' after typestate arguments");
+    }
+
+    while (check(p, TOK_STAR) || check(p, TOK_KW_CONST)) {
+        if (match(p, TOK_STAR)) {
+            tr->pointer_depth = tr->pointer_depth + 1;
+        } else if (match(p, TOK_KW_CONST)) {
+            tr->is_const = true;
+        }
+    }
+
+    return tr;
+}
+
+static bool parse_optional_fn_ptr(Parser *p, TypeRef *tr, char **out_name) {
+    if (!check(p, TOK_LPAREN) || peek_n(p, 1)->kind != TOK_STAR) return false;
+    advance(p);
+    advance(p);
+    if (check(p, TOK_IDENT)) {
+        *out_name = ce_strdup(advance(p)->text);
+    }
+    expect(p, TOK_RPAREN, "')' in function pointer declarator");
+    expect(p, TOK_LPAREN, "'(' for function pointer parameters");
+    char buf[256];
+    buf[0] = '\0';
+    int depth = 1;
+    while (depth > 0 && !check(p, TOK_EOF)) {
+        const Token *tk = advance(p);
+        if (tk->kind == TOK_LPAREN) depth += 1;
+        else if (tk->kind == TOK_RPAREN) {
+            depth -= 1;
+            if (depth == 0) break;
+        }
+        if (buf[0] && tk->kind != TOK_COMMA && tk->kind != TOK_RPAREN && tk->kind != TOK_STAR) {
+            strncat(buf, " ", 255 - strlen(buf));
+        }
+        strncat(buf, tk->text, 255 - strlen(buf));
+    }
+    tr->is_fn_ptr = true;
+    tr->fn_ptr_params = ce_strdup(buf);
+    return true;
+}
+
+static void parse_optional_array_suffix(Parser *p, TypeRef *tr) {
+    if (match(p, TOK_LBRACKET)) {
+        tr->is_array = true;
+        char buf[128];
+        buf[0] = '\0';
+        while (!check(p, TOK_RBRACKET) && !check(p, TOK_EOF)) {
+            const Token *t = advance(p);
+            if (buf[0]) strncat(buf, " ", 127 - strlen(buf));
+            strncat(buf, t->text, 127 - strlen(buf));
+        }
+        expect(p, TOK_RBRACKET, "']'");
+        if (buf[0]) tr->array_size_expr = ce_strdup(buf);
+    }
+}
+
+/* =========================================================================
+ * Expressions
+ * ========================================================================= */
+static void parse_field_inits(Parser *p, Expr *target) {
+    expect(p, TOK_LBRACE, "'{'");
+    while (!check(p, TOK_RBRACE) && !check(p, TOK_EOF)) {
+        FieldInit fi = { .field_name = NULL, .value = NULL };
+        if (match(p, TOK_DOT)) {
+            const Token *fn = peek(p);
+            if (expect(p, TOK_IDENT, "field name")) {
+                fi.field_name = ce_strdup(fn->text);
+            }
+            expect(p, TOK_ASSIGN, "'='");
+        }
+        fi.value = parse_assign_expr(p);
+        target->inits = (FieldInit *)da_grow(target->inits, target->init_count, &target->init_cap, sizeof(FieldInit));
+        target->inits[target->init_count] = fi;
+        target->init_count = target->init_count + 1;
+        if (!match(p, TOK_COMMA)) break;
+    }
+    expect(p, TOK_RBRACE, "'}'");
+}
+
+static Expr *parse_primary(Parser *p) {
+    const Token *t = peek(p);
+
+    if (match(p, TOK_INT_LIT)) {
+        Expr *e = new_expr(EXPR_INT, t);
+        e->lit = ce_strdup(t->text);
+        return e;
+    }
+    if (match(p, TOK_FLOAT_LIT)) {
+        Expr *e = new_expr(EXPR_FLOAT, t);
+        e->lit = ce_strdup(t->text);
+        return e;
+    }
+    if (match(p, TOK_STR_LIT)) {
+        Expr *e = new_expr(EXPR_STR, t);
+        e->lit = ce_strdup(t->text);
+        return e;
+    }
+    if (match(p, TOK_CHAR_LIT)) {
+        Expr *e = new_expr(EXPR_CHAR, t);
+        e->lit = ce_strdup(t->text);
+        return e;
+    }
+
+    if (match(p, TOK_KW_TRANSITION)) {
+        Expr *e = new_expr(EXPR_TRANSITION, t);
+        expect(p, TOK_LPAREN, "'(' after transition");
+        e->lhs = parse_assign_expr(p);
+        expect(p, TOK_COMMA, "',' in transition");
+        e->type = parse_type(p);
+        expect(p, TOK_RPAREN, "')' after transition");
+        return e;
+    }
+
+    if (match(p, TOK_KW_SIZEOF)) {
+        Expr *e = new_expr(EXPR_SIZEOF, t);
+        expect(p, TOK_LPAREN, "'(' after sizeof");
+        if (starts_type(p)) {
+            e->is_type = true;
+            e->type = parse_type(p);
+        } else {
+            e->is_type = false;
+            e->lhs = parse_expr(p);
+        }
+        expect(p, TOK_RPAREN, "')' after sizeof");
+        return e;
+    }
+
+    if (check(p, TOK_LBRACE)) {
+        Expr *e = new_expr(EXPR_STRUCT_LIT, t);
+        parse_field_inits(p, e);
+        return e;
+    }
+
+    if (match(p, TOK_LPAREN)) {
+        if (starts_type(p)) {
+            TypeRef *ty = parse_type(p);
+            expect(p, TOK_RPAREN, "')' after type");
+            if (check(p, TOK_LBRACE)) {
+                Expr *e = new_expr(EXPR_STRUCT_LIT, t);
+                e->type = ty;
+                parse_field_inits(p, e);
+                return e;
+            }
+            Expr *e = new_expr(EXPR_CAST, t);
+            e->type = ty;
+            e->lhs = parse_unary(p);
+            return e;
+        }
+        Expr *inner = parse_expr(p);
+        expect(p, TOK_RPAREN, "')'");
+        return inner;
+    }
+
+    if (is_fn_result_type(p) && peek_n(p, 3)->kind == TOK_COLONCOLON) {
+        const Token *fn = advance(p);
+        advance(p);
+        advance(p);
+        advance(p);
+        const Token *v = peek(p);
+        expect(p, TOK_IDENT, "variant name after '::'");
+        Expr *e = new_expr(EXPR_CHOICE_LIT, t);
+        char buf[256];
+        snprintf(buf, 256, "%s_Result", fn->text);
+        e->name1 = ce_strdup(buf);
+        e->name2 = ce_strdup(v->text);
+        if (check(p, TOK_LBRACE)) {
+            parse_field_inits(p, e);
+        }
+        return e;
+    }
+
+    if (check(p, TOK_IDENT) && is_known_type(p, t->text) &&
+        (peek_n(p, 1)->kind == TOK_LT || peek_n(p, 1)->kind == TOK_LBRACE)) {
+        TypeRef *ty = parse_type(p);
+        Expr *e = new_expr(EXPR_STRUCT_LIT, t);
+        e->type = ty;
+        parse_field_inits(p, e);
+        return e;
+    }
+
+    if (match(p, TOK_IDENT)) {
+        if (match(p, TOK_COLONCOLON)) {
+            const Token *v = peek(p);
+            expect(p, TOK_IDENT, "variant name after '::'");
+            Expr *e = new_expr(EXPR_CHOICE_LIT, t);
+            e->name1 = ce_strdup(t->text);
+            e->name2 = ce_strdup(v->text);
+            if (check(p, TOK_LBRACE)) {
+                parse_field_inits(p, e);
+            }
+            return e;
+        }
+        if (check(p, TOK_LBRACE)) {
+            Expr *e = new_expr(EXPR_CHOICE_LIT, t);
+            e->name1 = NULL;
+            e->name2 = ce_strdup(t->text);
+            parse_field_inits(p, e);
+            return e;
+        }
+        Expr *e = new_expr(EXPR_IDENT, t);
+        e->lit = ce_strdup(t->text);
+        return e;
+    }
+
+    parse_error(p, t, "expression");
+    advance(p);
+    Expr *err_e = new_expr(EXPR_INT, t);
+    err_e->lit = ce_strdup("0");
+    return err_e;
+}
+
+static Expr *parse_postfix(Parser *p) {
+    Expr *e = parse_primary(p);
+    while (1) {
+        const Token *t = peek(p);
+        if (match(p, TOK_LPAREN)) {
+            Expr *c = new_expr(EXPR_CALL, t);
+            c->lhs = e;
+            if (!check(p, TOK_RPAREN)) {
+                do {
+                    Expr *arg = parse_assign_expr(p);
+                    c->args = (Expr **)da_grow(c->args, c->arg_count, &c->arg_cap, sizeof(Expr *));
+                    c->args[c->arg_count] = arg;
+                    c->arg_count = c->arg_count + 1;
+                } while (match(p, TOK_COMMA));
+            }
+            expect(p, TOK_RPAREN, "')' after call arguments");
+            e = c;
+        } else if (match(p, TOK_DOT) || match(p, TOK_ARROW)) {
+            bool is_arrow = (t->kind == TOK_ARROW);
+            const Token *m = peek(p);
+            expect(p, TOK_IDENT, "member name");
+            Expr *mem = new_expr(EXPR_MEMBER, t);
+            mem->lhs = e;
+            mem->name1 = ce_strdup(m->text);
+            mem->is_arrow = is_arrow;
+            e = mem;
+        } else if (match(p, TOK_LBRACKET)) {
+            if (match(p, TOK_DOTDOT)) {
+                Expr *sl = new_expr(EXPR_SLICE_OP, t);
+                sl->lhs = e;
+                sl->rhs = NULL;
+                if (!check(p, TOK_RBRACKET)) {
+                    sl->third = parse_expr(p);
+                }
+                expect(p, TOK_RBRACKET, "']'");
+                e = sl;
+            } else {
+                Expr *first = parse_expr(p);
+                if (match(p, TOK_DOTDOT)) {
+                    Expr *sl = new_expr(EXPR_SLICE_OP, t);
+                    sl->lhs = e;
+                    sl->rhs = first;
+                    if (!check(p, TOK_RBRACKET)) {
+                        sl->third = parse_expr(p);
+                    }
+                    expect(p, TOK_RBRACKET, "']'");
+                    e = sl;
+                } else {
+                    Expr *idx = new_expr(EXPR_INDEX, t);
+                    idx->lhs = e;
+                    idx->rhs = first;
+                    expect(p, TOK_RBRACKET, "']'");
+                    e = idx;
+                }
+            }
+        } else if (match(p, TOK_PLUSPLUS) || match(p, TOK_MINUSMINUS)) {
+            Expr *u = new_expr(EXPR_UNARY, t);
+            u->op = t->kind;
+            u->is_postfix = true;
+            u->lhs = e;
+            e = u;
+        } else {
+            break;
+        }
+    }
+    return e;
+}
+
+static Expr *parse_unary(Parser *p) {
+    const Token *t = peek(p);
+    if (t->kind == TOK_MINUS || t->kind == TOK_PLUS || t->kind == TOK_NOT ||
+        t->kind == TOK_TILDE || t->kind == TOK_AMP || t->kind == TOK_STAR ||
+        t->kind == TOK_PLUSPLUS || t->kind == TOK_MINUSMINUS) {
+        advance(p);
+        Expr *u = new_expr(EXPR_UNARY, t);
+        u->op = t->kind;
+        u->is_postfix = false;
+        u->lhs = parse_unary(p);
+        return u;
+    }
+    return parse_postfix(p);
+}
+
+static int bin_prec(TokenKind k) {
+    switch (k) {
+        case TOK_OR:      return 1;
+        case TOK_AND:     return 2;
+        case TOK_PIPE:    return 3;
+        case TOK_CARET:   return 4;
+        case TOK_AMP:     return 5;
+        case TOK_EQ:
+        case TOK_NEQ:     return 6;
+        case TOK_LT:
+        case TOK_GT:
+        case TOK_LE:
+        case TOK_GE:      return 7;
+        case TOK_SHL:
+        case TOK_SHR:     return 8;
+        case TOK_PLUS:
+        case TOK_MINUS:   return 9;
+        case TOK_STAR:
+        case TOK_SLASH:
+        case TOK_PERCENT: return 10;
+        default:          return 0;
+    }
+}
+
+static Expr *parse_binary(Parser *p, int min_prec) {
+    Expr *lhs = parse_unary(p);
+    while (1) {
+        const Token *op = peek(p);
+        int prec = bin_prec(op->kind);
+        if (prec == 0 || prec < min_prec) break;
+        advance(p);
+        Expr *rhs = parse_binary(p, prec + 1);
+        Expr *b = new_expr(EXPR_BINARY, op);
+        b->op = op->kind;
+        b->lhs = lhs;
+        b->rhs = rhs;
+        lhs = b;
+    }
+    return lhs;
+}
+
+static Expr *parse_ternary(Parser *p) {
+    Expr *cond = parse_binary(p, 1);
+    if (match(p, TOK_QUESTION)) {
+        Expr *e = new_expr(EXPR_TERNARY, peek(p));
+        e->lhs = cond;
+        e->rhs = parse_expr(p);
+        expect(p, TOK_COLON, "':' in ternary");
+        e->third = parse_ternary(p);
+        return e;
+    }
+    return cond;
+}
+
+static Expr *parse_assign_expr(Parser *p) {
+    Expr *lhs = parse_ternary(p);
+    const Token *op = peek(p);
+    if (op->kind == TOK_ASSIGN || op->kind == TOK_PLUS_EQ || op->kind == TOK_MINUS_EQ ||
+        op->kind == TOK_STAR_EQ || op->kind == TOK_SLASH_EQ || op->kind == TOK_PERCENT_EQ ||
+        op->kind == TOK_PIPE_EQ || op->kind == TOK_AMP_EQ || op->kind == TOK_CARET_EQ ||
+        op->kind == TOK_SHL_EQ || op->kind == TOK_SHR_EQ) {
+        advance(p);
+        Expr *rhs = parse_assign_expr(p);
+        Expr *a = new_expr(EXPR_ASSIGN, op);
+        a->op = op->kind;
+        a->lhs = lhs;
+        a->rhs = rhs;
+        return a;
+    }
+    return lhs;
+}
+
+static Expr *parse_expr(Parser *p) {
+    return parse_assign_expr(p);
+}
+
+/* =========================================================================
+ * Statements
+ * ========================================================================= */
+static Stmt *parse_var_decl(Parser *p, bool consume_semi) {
+    const Token *start = peek(p);
+    TypeRef *base_ty = parse_type(p);
+
+    TypeRef *ty = typeref_clone(base_ty);
+    char *vname = NULL;
+    if (!parse_optional_fn_ptr(p, ty, &vname)) {
+        const Token *nm = peek(p);
+        expect(p, TOK_IDENT, "variable name");
+        vname = ce_strdup(nm->text);
+        parse_optional_array_suffix(p, ty);
+    }
+
+    Stmt *first = new_stmt(STMT_VAR_DECL, start);
+    first->type = ty;
+    first->name = vname;
+    if (match(p, TOK_ASSIGN)) {
+        first->expr1 = parse_expr(p);
+    }
+
+    if (check(p, TOK_COMMA)) {
+        Stmt *multi = new_stmt(STMT_MULTI_DECL, start);
+        multi->stmts = (Stmt **)da_grow(multi->stmts, multi->count, &multi->cap, sizeof(Stmt *));
+        multi->stmts[multi->count] = first;
+        multi->count = multi->count + 1;
+        while (match(p, TOK_COMMA)) {
+            TypeRef *nty = typeref_clone(base_ty);
+            nty->pointer_depth = 0;
+            while (match(p, TOK_STAR)) nty->pointer_depth = nty->pointer_depth + 1;
+            const Token *nm2 = peek(p);
+            expect(p, TOK_IDENT, "variable name");
+            parse_optional_array_suffix(p, nty);
+            Stmt *d2 = new_stmt(STMT_VAR_DECL, nm2);
+            d2->type = nty;
+            d2->name = ce_strdup(nm2->text);
+            if (match(p, TOK_ASSIGN)) {
+                d2->expr1 = parse_expr(p);
+            }
+            multi->stmts = (Stmt **)da_grow(multi->stmts, multi->count, &multi->cap, sizeof(Stmt *));
+            multi->stmts[multi->count] = d2;
+            multi->count = multi->count + 1;
+        }
+        if (consume_semi) expect(p, TOK_SEMI, "';' after variable declaration");
+        return multi;
+    }
+
+    if (consume_semi) expect(p, TOK_SEMI, "';' after variable declaration");
+    return first;
+}
+
+static Stmt *parse_switch(Parser *p) {
+    const Token *start = advance(p);
+    Stmt *s = new_stmt(STMT_SWITCH, start);
+    expect(p, TOK_LPAREN, "'(' after switch");
+    s->expr1 = parse_expr(p);
+    expect(p, TOK_RPAREN, "')' after switch expression");
+    expect(p, TOK_LBRACE, "'{' after switch");
+
+    while (!check(p, TOK_RBRACE) && !check(p, TOK_EOF)) {
+        const Token *ct = peek(p);
+        SwitchCase sc = { .is_default = false, .line = ct->line, .col = ct->col };
+
+        if (match(p, TOK_KW_DEFAULT)) {
+            sc.is_default = true;
+            expect(p, TOK_COLON, "':' after default");
+        } else if (match(p, TOK_KW_CASE)) {
+            if (is_fn_result_type(p) && peek_n(p, 3)->kind == TOK_COLONCOLON) {
+                sc.is_choice_case = true;
+                const Token *fn = advance(p);
+                advance(p);
+                advance(p);
+                advance(p);
+                char buf[256];
+                snprintf(buf, 256, "%s_Result", fn->text);
+                sc.choice_name = ce_strdup(buf);
+                const Token *v = peek(p);
+                if (expect(p, TOK_IDENT, "variant name")) {
+                    sc.variant_name = ce_strdup(v->text);
+                }
+                if (match(p, TOK_LPAREN)) {
+                    if (!check(p, TOK_RPAREN)) {
+                        do {
+                            const Token *b = peek(p);
+                            if (expect(p, TOK_IDENT, "binding name")) {
+                                sc.bindings = (char **)da_grow(sc.bindings, sc.binding_count, &sc.binding_cap, sizeof(char *));
+                                sc.bindings[sc.binding_count] = ce_strdup(b->text);
+                                sc.binding_count = sc.binding_count + 1;
+                            }
+                        } while (match(p, TOK_COMMA));
+                    }
+                    expect(p, TOK_RPAREN, "')' after variant bindings");
+                }
+                expect(p, TOK_COLON, "':' after case");
+            } else if (check(p, TOK_IDENT) && peek_n(p, 1)->kind == TOK_COLONCOLON) {
+                sc.is_choice_case = true;
+                sc.choice_name = ce_strdup(advance(p)->text);
+                advance(p);
+                const Token *v = peek(p);
+                if (expect(p, TOK_IDENT, "variant name")) {
+                    sc.variant_name = ce_strdup(v->text);
+                }
+                if (match(p, TOK_LPAREN)) {
+                    if (!check(p, TOK_RPAREN)) {
+                        do {
+                            const Token *b = peek(p);
+                            if (expect(p, TOK_IDENT, "binding name")) {
+                                sc.bindings = (char **)da_grow(sc.bindings, sc.binding_count, &sc.binding_cap, sizeof(char *));
+                                sc.bindings[sc.binding_count] = ce_strdup(b->text);
+                                sc.binding_count = sc.binding_count + 1;
+                            }
+                        } while (match(p, TOK_COMMA));
+                    }
+                    expect(p, TOK_RPAREN, "')' after variant bindings");
+                }
+                expect(p, TOK_COLON, "':' after case");
+            } else if (check(p, TOK_IDENT) && peek_n(p, 1)->kind == TOK_LPAREN) {
+                sc.is_choice_case = true;
+                sc.variant_name = ce_strdup(advance(p)->text);
+                advance(p);
+                if (!check(p, TOK_RPAREN)) {
+                    do {
+                        const Token *b = peek(p);
+                        if (expect(p, TOK_IDENT, "binding name")) {
+                            sc.bindings = (char **)da_grow(sc.bindings, sc.binding_count, &sc.binding_cap, sizeof(char *));
+                            sc.bindings[sc.binding_count] = ce_strdup(b->text);
+                            sc.binding_count = sc.binding_count + 1;
+                        }
+                    } while (match(p, TOK_COMMA));
+                }
+                expect(p, TOK_RPAREN, "')' after variant bindings");
+                expect(p, TOK_COLON, "':' after case");
+            } else {
+                sc.case_expr = parse_expr(p);
+                expect(p, TOK_COLON, "':' after case expression");
+            }
+        } else {
+            parse_error(p, ct, "'case' or 'default'");
+            advance(p);
+            continue;
+        }
+
+        while (!check(p, TOK_KW_CASE) && !check(p, TOK_KW_DEFAULT) &&
+               !check(p, TOK_RBRACE) && !check(p, TOK_EOF)) {
+            Stmt *st = parse_stmt(p);
+            sc.stmts = (Stmt **)da_grow(sc.stmts, sc.stmt_count, &sc.stmt_cap, sizeof(Stmt *));
+            sc.stmts[sc.stmt_count] = st;
+            sc.stmt_count = sc.stmt_count + 1;
+        }
+
+        s->cases = (SwitchCase *)da_grow(s->cases, s->case_count, &s->case_cap, sizeof(SwitchCase));
+        s->cases[s->case_count] = sc;
+        s->case_count = s->case_count + 1;
+    }
+
+    expect(p, TOK_RBRACE, "'}' after switch");
+    return s;
+}
+
+static Stmt *parse_stmt(Parser *p) {
+    const Token *t = peek(p);
+
+    if (check(p, TOK_LBRACE)) return parse_block(p);
+    if (match(p, TOK_SEMI)) return new_stmt(STMT_EMPTY, t);
+    if (match(p, TOK_KW_IF)) {
+        Stmt *s = new_stmt(STMT_IF, t);
+        expect(p, TOK_LPAREN, "'(' after if");
+        s->expr1 = parse_expr(p);
+        expect(p, TOK_RPAREN, "')' after if condition");
+        s->stmt1 = parse_stmt(p);
+        if (match(p, TOK_KW_ELSE)) {
+            s->stmt2 = parse_stmt(p);
+        }
+        return s;
+    }
+    if (match(p, TOK_KW_WHILE)) {
+        Stmt *s = new_stmt(STMT_WHILE, t);
+        expect(p, TOK_LPAREN, "'(' after while");
+        s->expr1 = parse_expr(p);
+        expect(p, TOK_RPAREN, "')' after while condition");
+        s->stmt1 = parse_stmt(p);
+        return s;
+    }
+    if (match(p, TOK_KW_DO)) {
+        Stmt *s = new_stmt(STMT_DO_WHILE, t);
+        s->stmt1 = parse_stmt(p);
+        expect(p, TOK_KW_WHILE, "'while' after do body");
+        expect(p, TOK_LPAREN, "'(' after while");
+        s->expr1 = parse_expr(p);
+        expect(p, TOK_RPAREN, "')' after do-while condition");
+        expect(p, TOK_SEMI, "';' after do-while");
+        return s;
+    }
+    if (match(p, TOK_KW_FOR)) {
+        Stmt *s = new_stmt(STMT_FOR, t);
+        expect(p, TOK_LPAREN, "'(' after for");
+        if (!match(p, TOK_SEMI)) {
+            if (starts_type(p)) {
+                s->stmt1 = parse_var_decl(p, true);
+            } else {
+                Stmt *es = new_stmt(STMT_EXPR, peek(p));
+                es->expr1 = parse_expr(p);
+                expect(p, TOK_SEMI, "';' after for-init");
+                s->stmt1 = es;
+            }
+        }
+        if (!check(p, TOK_SEMI)) s->expr1 = parse_expr(p);
+        expect(p, TOK_SEMI, "';' after for-condition");
+        if (!check(p, TOK_RPAREN)) s->expr2 = parse_expr(p);
+        expect(p, TOK_RPAREN, "')' after for");
+        s->stmt2 = parse_stmt(p);
+        return s;
+    }
+    if (check(p, TOK_KW_SWITCH)) return parse_switch(p);
+    if (match(p, TOK_KW_RETURN)) {
+        Stmt *s = new_stmt(STMT_RETURN, t);
+        if (!check(p, TOK_SEMI)) s->expr1 = parse_expr(p);
+        expect(p, TOK_SEMI, "';' after return");
+        return s;
+    }
+    if (match(p, TOK_KW_BREAK)) {
+        expect(p, TOK_SEMI, "';' after break");
+        return new_stmt(STMT_BREAK, t);
+    }
+    if (match(p, TOK_KW_CONTINUE)) {
+        expect(p, TOK_SEMI, "';' after continue");
+        return new_stmt(STMT_CONTINUE, t);
+    }
+    if (match(p, TOK_KW_GOTO)) {
+        Stmt *s = new_stmt(STMT_GOTO, t);
+        const Token *lbl = peek(p);
+        if (expect(p, TOK_IDENT, "label name")) s->name = ce_strdup(lbl->text);
+        expect(p, TOK_SEMI, "';' after goto");
+        return s;
+    }
+    if (match(p, TOK_KW_DEFER)) {
+        Stmt *s = new_stmt(STMT_DEFER, t);
+        if (match(p, TOK_LPAREN)) {
+            const Token *nm = peek(p);
+            if (expect(p, TOK_IDENT, "defer name")) s->name = ce_strdup(nm->text);
+            expect(p, TOK_RPAREN, "')' after defer name");
+        }
+        s->stmt1 = parse_stmt(p);
+        return s;
+    }
+    if (match(p, TOK_KW_CANCEL)) {
+        Stmt *s = new_stmt(STMT_CANCEL, t);
+        expect(p, TOK_LPAREN, "'(' after cancel");
+        const Token *nm = peek(p);
+        if (expect(p, TOK_IDENT, "defer name")) s->name = ce_strdup(nm->text);
+        expect(p, TOK_RPAREN, "')' after cancel");
+        expect(p, TOK_SEMI, "';' after cancel");
+        return s;
+    }
+    if (match(p, TOK_KW_FORGET)) {
+        Stmt *s = new_stmt(STMT_FORGET, t);
+        expect(p, TOK_LPAREN, "'(' after forget");
+        s->expr1 = parse_expr(p);
+        expect(p, TOK_RPAREN, "')' after forget");
+        expect(p, TOK_SEMI, "';' after forget");
+        return s;
+    }
+
+    if (check(p, TOK_IDENT) && peek_n(p, 1)->kind == TOK_COLON) {
+        const Token *lbl = advance(p);
+        advance(p);
+        Stmt *s = new_stmt(STMT_LABEL, lbl);
+        s->name = ce_strdup(lbl->text);
+        if (!check(p, TOK_RBRACE)) s->stmt1 = parse_stmt(p);
+        return s;
+    }
+
+    if (starts_type(p)) return parse_var_decl(p, true);
+
+    Stmt *s = new_stmt(STMT_EXPR, t);
+    s->expr1 = parse_expr(p);
+    expect(p, TOK_SEMI, "';' after expression");
+    return s;
+}
+
+static Stmt *parse_block(Parser *p) {
+    const Token *start = peek(p);
+    expect(p, TOK_LBRACE, "'{'");
+    Stmt *b = new_stmt(STMT_BLOCK, start);
+    while (!check(p, TOK_RBRACE) && !check(p, TOK_EOF)) {
+        Stmt *st = parse_stmt(p);
+        b->stmts = (Stmt **)da_grow(b->stmts, b->count, &b->cap, sizeof(Stmt *));
+        b->stmts[b->count] = st;
+        b->count = b->count + 1;
+    }
+    expect(p, TOK_RBRACE, "'}'");
+    return b;
+}
+
+/* =========================================================================
+ * Top-Level Declarations & Imports
+ * ========================================================================= */
+static void parse_state_list(Parser *p, Decl *d) {
+    if (match(p, TOK_LT)) {
+        do {
+            const Token *st = peek(p);
+            if (expect(p, TOK_IDENT, "state name")) {
+                d->states = (char **)da_grow(d->states, d->state_count, &d->state_cap, sizeof(char *));
+                d->states[d->state_count] = ce_strdup(st->text);
+                d->state_count = d->state_count + 1;
+            }
+        } while (match(p, TOK_COMMA));
+        expect(p, TOK_GT, "'>' after state list");
+    }
+}
+
+static Decl *parse_struct_decl(Parser *p, bool is_linear, bool is_typedef, const Token *start) {
+    expect(p, TOK_KW_STRUCT, "'struct'");
+    Decl *d = new_decl(p, DECL_STRUCT, start);
+    d->is_linear = is_linear;
+    d->is_typedef = is_typedef;
+
+    if (check(p, TOK_IDENT)) {
+        d->name = ce_strdup(advance(p)->text);
+        register_type(p, d->name);
+    }
+    parse_state_list(p, d);
+
+    expect(p, TOK_LBRACE, "'{' in struct");
+    while (!check(p, TOK_RBRACE) && !check(p, TOK_EOF)) {
+        FieldDecl fd = { .type = NULL, .name = NULL, .line = peek(p)->line };
+        fd.type = parse_type(p);
+        if (!parse_optional_fn_ptr(p, fd.type, &fd.name)) {
+            const Token *fn = peek(p);
+            if (expect(p, TOK_IDENT, "field name")) fd.name = ce_strdup(fn->text);
+            parse_optional_array_suffix(p, fd.type);
+        }
+        expect(p, TOK_SEMI, "';' after struct field");
+        d->fields = (FieldDecl *)da_grow(d->fields, d->field_count, &d->field_cap, sizeof(FieldDecl));
+        d->fields[d->field_count] = fd;
+        d->field_count = d->field_count + 1;
+    }
+    expect(p, TOK_RBRACE, "'}' after struct");
+
+    if (is_typedef && check(p, TOK_IDENT)) {
+        const Token *alias = advance(p);
+        if (!d->name) d->name = ce_strdup(alias->text);
+        register_type(p, alias->text);
+    }
+    expect(p, TOK_SEMI, "';' after struct declaration");
+    return d;
+}
+
+static void parse_choice_variants(Parser *p, Decl *d) {
+    expect(p, TOK_LBRACE, "'{' in choice");
+    while (!check(p, TOK_RBRACE) && !check(p, TOK_EOF)) {
+        VariantDecl vd = { .name = NULL, .line = peek(p)->line };
+        const Token *vn = peek(p);
+        if (expect(p, TOK_IDENT, "variant name")) vd.name = ce_strdup(vn->text);
+        if (match(p, TOK_LBRACE)) {
+            while (!check(p, TOK_RBRACE) && !check(p, TOK_EOF)) {
+                FieldDecl fd = { .type = NULL, .name = NULL, .line = peek(p)->line };
+                fd.type = parse_type(p);
+                const Token *fn = peek(p);
+                if (expect(p, TOK_IDENT, "variant field name")) fd.name = ce_strdup(fn->text);
+                parse_optional_array_suffix(p, fd.type);
+                expect(p, TOK_SEMI, "';' after variant field");
+                vd.fields = (FieldDecl *)da_grow(vd.fields, vd.field_count, &vd.field_cap, sizeof(FieldDecl));
+                vd.fields[vd.field_count] = fd;
+                vd.field_count = vd.field_count + 1;
+            }
+            expect(p, TOK_RBRACE, "'}' after variant fields");
+        }
+        match(p, TOK_SEMI);
+        d->variants = (VariantDecl *)da_grow(d->variants, d->variant_count, &d->variant_cap, sizeof(VariantDecl));
+        d->variants[d->variant_count] = vd;
+        d->variant_count = d->variant_count + 1;
+    }
+    expect(p, TOK_RBRACE, "'}' after choice");
+}
+
+static Decl *parse_func_tail(Parser *p, const Token *start, bool is_extern, bool is_static,
+                             bool returns_linear, TypeRef *ret_ty, const char *name) {
+    Decl *d = new_decl(p, DECL_FUNC, start);
+    d->is_extern = is_extern;
+    d->is_static = is_static;
+    d->returns_linear = returns_linear;
+    d->type = ret_ty;
+    d->name = ce_strdup(name);
+
+    if (!check(p, TOK_RPAREN)) {
+        if (check(p, TOK_KW_VOID) && peek_n(p, 1)->kind == TOK_RPAREN) {
+            advance(p);
+        } else {
+            do {
+                if (match(p, TOK_ELLIPSIS)) {
+                    d->is_variadic = true;
+                    break;
+                }
+                ParamDecl pd = { .type = NULL, .name = NULL, .line = peek(p)->line };
+                pd.type = parse_type(p);
+                if (!parse_optional_fn_ptr(p, pd.type, &pd.name)) {
+                    if (check(p, TOK_IDENT)) pd.name = ce_strdup(advance(p)->text);
+                    parse_optional_array_suffix(p, pd.type);
+                }
+                d->params = (ParamDecl *)da_grow(d->params, d->param_count, &d->param_cap, sizeof(ParamDecl));
+                d->params[d->param_count] = pd;
+                d->param_count = d->param_count + 1;
+            } while (match(p, TOK_COMMA));
+        }
+    }
+    expect(p, TOK_RPAREN, "')' after parameter list");
+
+    if (check(p, TOK_LBRACE)) {
+        d->body = parse_block(p);
+    } else {
+        expect(p, TOK_SEMI, "';' or function body");
+    }
+    return d;
+}
+
+static void push_decl(Program *prog, Decl *d) {
+    prog->decls = (Decl **)da_grow(prog->decls, prog->count, &prog->cap, sizeof(Decl *));
+    prog->decls[prog->count] = d;
+    prog->count = prog->count + 1;
+}
+
+static void parse_choice_or_fn_result(Parser *p, Program *prog, bool is_linear, bool is_extern,
+                                      bool is_static, const Token *start) {
+    expect(p, TOK_KW_CHOICE, "'choice'");
+
+    if (check(p, TOK_LBRACE)) {
+        Decl *cd = new_decl(p, DECL_CHOICE, start);
+        cd->is_linear = is_linear;
+        parse_choice_variants(p, cd);
+
+        const Token *fn_tok = peek(p);
+        if (!expect(p, TOK_IDENT, "function name after inline choice")) return;
+        char cname[256];
+        snprintf(cname, 256, "%s_Result", fn_tok->text);
+        cd->name = ce_strdup(cname);
+        register_type(p, cd->name);
+        push_decl(prog, cd);
+
+        TypeRef *ret_ty = new_typeref();
+        ret_ty->base_name = ce_strdup(cname);
+
+        expect(p, TOK_LPAREN, "'(' after function name");
+        Decl *fd = parse_func_tail(p, fn_tok, is_extern, is_static, is_linear, ret_ty, fn_tok->text);
+        push_decl(prog, fd);
+        return;
+    }
+
+    Decl *d = new_decl(p, DECL_CHOICE, start);
+    d->is_linear = is_linear;
+    const Token *nm = peek(p);
+    if (expect(p, TOK_IDENT, "choice name")) {
+        d->name = ce_strdup(nm->text);
+        register_type(p, d->name);
+    }
+    parse_choice_variants(p, d);
+    expect(p, TOK_SEMI, "';' after choice declaration");
+    push_decl(prog, d);
+}
+
+static Decl *parse_enum_decl(Parser *p, bool is_typedef, const Token *start) {
+    expect(p, TOK_KW_ENUM, "'enum'");
+    Decl *d = new_decl(p, DECL_ENUM, start);
+    if (check(p, TOK_IDENT)) {
+        d->name = ce_strdup(advance(p)->text);
+        register_type(p, d->name);
+    }
+    expect(p, TOK_LBRACE, "'{' in enum");
+    while (!check(p, TOK_RBRACE) && !check(p, TOK_EOF)) {
+        const Token *it = peek(p);
+        if (expect(p, TOK_IDENT, "enum item")) {
+            Expr *val = NULL;
+            if (match(p, TOK_ASSIGN)) val = parse_assign_expr(p);
+            size_t old_cap = d->enum_cap;
+            d->enum_items = (char **)da_grow(d->enum_items, d->enum_count, &d->enum_cap, sizeof(char *));
+            if (d->enum_cap != old_cap) {
+                d->enum_values = (Expr **)realloc(d->enum_values, d->enum_cap * sizeof(Expr *));
+            }
+            d->enum_items[d->enum_count] = ce_strdup(it->text);
+            d->enum_values[d->enum_count] = val;
+            d->enum_count = d->enum_count + 1;
+        }
+        if (!match(p, TOK_COMMA)) break;
+    }
+    expect(p, TOK_RBRACE, "'}' after enum");
+    if (is_typedef && check(p, TOK_IDENT)) {
+        const Token *alias = advance(p);
+        if (!d->name) d->name = ce_strdup(alias->text);
+        register_type(p, alias->text);
+    }
+    expect(p, TOK_SEMI, "';' after enum");
+    return d;
+}
+
+static void resolve_relative_path(const char *base_file, const char *rel, char *out, size_t outsz) {
+    if (rel[0] == '/' || rel[0] == '\\' || (rel[0] && rel[1] == ':')) {
+        snprintf(out, outsz, "%s", rel);
+        return;
+    }
+    const char *s1 = strrchr(base_file, '/');
+    const char *s2 = strrchr(base_file, '\\');
+    const char *slash = s1 > s2 ? s1 : s2;
+    if (!slash) {
+        snprintf(out, outsz, "%s", rel);
+        return;
+    }
+    size_t dirlen = (size_t)(slash - base_file + 1);
+    if (dirlen >= outsz) dirlen = outsz - 1;
+    memcpy(out, base_file, dirlen);
+    out[dirlen] = '\0';
+    strncat(out, rel, outsz - strlen(out) - 1);
+}
+
+static bool already_imported(Parser *p, const char *path) {
+    for (size_t i = 0; i < p->imported_count; i = i + 1) {
+        if (strcmp(p->imported_files[i], path) == 0) return true;
+    }
+    return false;
+}
+
+static void add_imported_path(Program *prog, const char *path) {
+    for (size_t i = 0; i < prog->imported_count; i = i + 1) {
+        if (strcmp(prog->imported_paths[i], path) == 0) return;
+    }
+    prog->imported_paths = (char **)da_grow(prog->imported_paths, prog->imported_count, &prog->imported_cap, sizeof(char *));
+    prog->imported_paths[prog->imported_count] = ce_strdup(path);
+    prog->imported_count = prog->imported_count + 1;
+}
+
+static void handle_import(Parser *p, Program *prog, const Token *start) {
+    const Token *ptok = peek(p);
+    if (!expect(p, TOK_STR_LIT, "string path after 'import'")) return;
+    expect(p, TOK_SEMI, "';' after import");
+
+    size_t slen = strlen(ptok->text);
+    char *rel = (slen >= 2) ? ce_strndup(ptok->text + 1, slen - 2) : ce_strdup("");
+
+    Decl *imp = new_decl(p, DECL_IMPORT, start);
+    imp->name = rel;
+    push_decl(prog, imp);
+
+    char full_path[512];
+    resolve_relative_path(p->filename, rel, full_path, 512);
+    if (already_imported(p, full_path)) return;
+    p->imported_files = (char **)da_grow(p->imported_files, p->imported_count, &p->imported_cap, sizeof(char *));
+    p->imported_files[p->imported_count] = ce_strdup(full_path);
+    p->imported_count = p->imported_count + 1;
+
+    char *src = ce_read_file(full_path);
+    if (!src) {
+        fprintf(stderr, "%s:%d:%d: error: cannot open imported module '%s' (resolved '%s')\n",
+                p->filename, ptok->line, ptok->col, rel, full_path);
+        *p->err_count = *p->err_count + 1;
+        return;
+    }
+
+    TokenList itoks = ce_lex(src, full_path, p->err_count);
+    Program *iprog = ce_parse(&itoks, ce_strdup(full_path), p->err_count);
+    free(src);
+
+    for (size_t i = 0; i < iprog->imported_count; i = i + 1) {
+        add_imported_path(prog, iprog->imported_paths[i]);
+    }
+    add_imported_path(prog, full_path);
+
+    for (size_t i = 0; i < iprog->count; i = i + 1) {
+        Decl *d = iprog->decls[i];
+        if (d->kind == DECL_PREPROC || d->kind == DECL_IMPORT) continue;
+        if (d->kind == DECL_FUNC && d->is_static) continue;
+        if (d->kind == DECL_GLOBAL_VAR && d->is_static) continue;
+
+        d->is_imported = true;
+        if (d->kind == DECL_FUNC) d->body = NULL;
+        if ((d->kind == DECL_STRUCT || d->kind == DECL_CHOICE || d->kind == DECL_EXTERN_TYPE ||
+             d->kind == DECL_TYPEDEF || d->kind == DECL_ENUM) && d->name) {
+            register_type(p, d->name);
+        }
+        push_decl(prog, d);
+    }
+}
+
+static void parse_decl(Parser *p, Program *prog) {
+    const Token *t = peek(p);
+
+    if (match(p, TOK_PREPROC)) {
+        Decl *d = new_decl(p, DECL_PREPROC, t);
+        d->name = ce_strdup(t->text);
+        push_decl(prog, d);
+        return;
+    }
+
+    if (match(p, TOK_KW_IMPORT)) {
+        handle_import(p, prog, t);
+        return;
+    }
+
+    if (match(p, TOK_KW_TYPEDEF)) {
+        if (check(p, TOK_KW_STRUCT) &&
+            (peek_n(p, 1)->kind == TOK_LBRACE || peek_n(p, 2)->kind == TOK_LBRACE || peek_n(p, 2)->kind == TOK_LT)) {
+            push_decl(prog, parse_struct_decl(p, false, true, t));
+            return;
+        }
+        if (check(p, TOK_KW_ENUM) &&
+            (peek_n(p, 1)->kind == TOK_LBRACE || peek_n(p, 2)->kind == TOK_LBRACE)) {
+            push_decl(prog, parse_enum_decl(p, true, t));
+            return;
+        }
+        Decl *d = new_decl(p, DECL_TYPEDEF, t);
+        d->type = parse_type(p);
+        if (parse_optional_fn_ptr(p, d->type, &d->name)) {
+            if (d->name) register_type(p, d->name);
+        } else {
+            const Token *al = peek(p);
+            if (expect(p, TOK_IDENT, "typedef alias")) {
+                d->name = ce_strdup(al->text);
+                register_type(p, al->text);
+            }
+        }
+        expect(p, TOK_SEMI, "';' after typedef");
+        push_decl(prog, d);
+        return;
+    }
+
+    if (check(p, TOK_KW_LINEAR)) {
+        advance(p);
+        if (check(p, TOK_KW_STRUCT)) {
+            push_decl(prog, parse_struct_decl(p, true, false, t));
+            return;
+        }
+        if (check(p, TOK_KW_CHOICE)) {
+            parse_choice_or_fn_result(p, prog, true, false, false, t);
+            return;
+        }
+        parse_error(p, peek(p), "'struct' or 'choice' after 'linear'");
+        return;
+    }
+
+    if (check(p, TOK_KW_STRUCT) &&
+        (peek_n(p, 2)->kind == TOK_LBRACE || peek_n(p, 2)->kind == TOK_LT || peek_n(p, 1)->kind == TOK_LBRACE)) {
+        push_decl(prog, parse_struct_decl(p, false, false, t));
+        return;
+    }
+
+    if (check(p, TOK_KW_CHOICE)) {
+        parse_choice_or_fn_result(p, prog, false, false, false, t);
+        return;
+    }
+
+    if (check(p, TOK_KW_ENUM) && (peek_n(p, 1)->kind == TOK_LBRACE || peek_n(p, 2)->kind == TOK_LBRACE)) {
+        push_decl(prog, parse_enum_decl(p, false, t));
+        return;
+    }
+
+    bool is_extern = false;
+    bool is_static = false;
+    bool is_boundary = false;
+    bool returns_linear = false;
+
+    if (match(p, TOK_KW_BOUNDARY)) is_boundary = true;
+
+    if (match(p, TOK_KW_EXTERN)) {
+        is_extern = true;
+        bool ext_linear = match(p, TOK_KW_LINEAR);
+        if (check(p, TOK_IDENT) && strcmp(peek(p)->text, "type") == 0) {
+            advance(p);
+            Decl *d = new_decl(p, DECL_EXTERN_TYPE, t);
+            d->is_linear = ext_linear;
+            const Token *nm = peek(p);
+            if (expect(p, TOK_IDENT, "extern type name")) {
+                d->name = ce_strdup(nm->text);
+                register_type(p, d->name);
+            }
+            parse_state_list(p, d);
+            expect(p, TOK_SEMI, "';' after extern type");
+            push_decl(prog, d);
+            return;
+        }
+        if (check(p, TOK_KW_CHOICE)) {
+            parse_choice_or_fn_result(p, prog, ext_linear, true, false, t);
+            return;
+        }
+        returns_linear = ext_linear;
+    } else if (match(p, TOK_KW_STATIC)) {
+        is_static = true;
+        if (match(p, TOK_KW_BOUNDARY)) is_boundary = true;
+        bool st_linear = match(p, TOK_KW_LINEAR);
+        if (check(p, TOK_KW_CHOICE)) {
+            parse_choice_or_fn_result(p, prog, st_linear, false, true, t);
+            return;
+        }
+        returns_linear = st_linear;
+    }
+
+    TypeRef *ty = parse_type(p);
+    const Token *nm = peek(p);
+    if (!expect(p, TOK_IDENT, "declaration name")) {
+        while (!check(p, TOK_SEMI) && !check(p, TOK_RBRACE) && !check(p, TOK_EOF)) advance(p);
+        match(p, TOK_SEMI);
+        return;
+    }
+
+    if (match(p, TOK_LPAREN)) {
+        Decl *d = parse_func_tail(p, t, is_extern, is_static, returns_linear, ty, nm->text);
+        d->is_boundary = is_boundary;
+        push_decl(prog, d);
+        return;
+    }
+
+    parse_optional_array_suffix(p, ty);
+    Decl *d = new_decl(p, DECL_GLOBAL_VAR, t);
+    d->is_extern = is_extern;
+    d->is_static = is_static;
+    d->type = ty;
+    d->name = ce_strdup(nm->text);
+    if (match(p, TOK_ASSIGN)) d->init = parse_expr(p);
+    expect(p, TOK_SEMI, "';' after global variable");
+    push_decl(prog, d);
+}
+
+Program *ce_parse(const TokenList *tokens, const char *filename, int *err_count) {
+    Parser p = { .toks = tokens->items, .count = tokens->count, .pos = 0, .filename = filename, .err_count = err_count };
+    Program *prog = (Program *)ce_alloc(sizeof(Program));
+    prog->filename = filename;
+
+    while (!check(&p, TOK_EOF)) {
+        parse_decl(&p, prog);
+    }
+    return prog;
+}
