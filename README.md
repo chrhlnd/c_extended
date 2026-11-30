@@ -220,3 +220,4 @@ powershell -ExecutionPolicy Bypass -File .\profile_bench.ps1
 - `profile_bench.ps1` & `profile_report.md` — C11 vs self-hosted CE benchmark harness and latest performance/memory/binary-size report
 - `editors/vscode/` — VS Code TextMate syntax highlighting extension for `.ce`/`.ceh` + `build_vsix.ps1`
 - `Tasks.md` — Roadmap and design notes
+- `LICENSE` — zlib License

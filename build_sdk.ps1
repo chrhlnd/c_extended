@@ -22,8 +22,9 @@ Copy-Item "ce.exe" "$OutDir/bin/ce.exe" -Force
 & strip "$OutDir/bin/ce.exe"
 if ($LASTEXITCODE -ne 0) { throw "strip failed" }
 
-# 2. Copy SDK README, examples, tests, and test runner
+# 2. Copy SDK README, LICENSE, examples, tests, and test runner
 Copy-Item "sdk/README.md" "$OutDir/README.md" -Force
+Copy-Item "LICENSE" "$OutDir/LICENSE" -Force
 Copy-Item "examples/*" "$OutDir/examples/" -Recurse -Force
 Copy-Item "tests/*" "$OutDir/tests/" -Recurse -Force
 Copy-Item "run_tests.ps1" "$OutDir/run_tests.ps1" -Force

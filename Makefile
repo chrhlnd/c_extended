@@ -22,7 +22,7 @@ $(STAGE1): $(STAGE0) $(SELFHOST_SRCS)
 $(TARGET): $(STAGE1) $(SELFHOST_SRCS)
 	$(STAGE1) build selfhost/main.ce -o $(TARGET) -O2
 
-sdk: $(TARGET) sdk/README.md build_sdk.ps1
+sdk: $(TARGET) sdk/README.md LICENSE build_sdk.ps1
 	powershell -ExecutionPolicy Bypass -File ./build_sdk.ps1
 
 clean:
