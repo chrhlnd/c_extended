@@ -1008,6 +1008,24 @@ static Stmt *parse_stmt(Parser *p) {
         expect(p, TOK_SEMI, "';' after forget");
         return s;
     }
+    if (match(p, TOK_KW_BORROW)) {
+        expect(p, TOK_LPAREN, "'(' after borrow");
+        const Token *own = peek(p);
+        char *owner_name = NULL;
+        if (expect(p, TOK_IDENT, "owner variable name in borrow(owner)")) {
+            owner_name = ce_strdup(own->text);
+        }
+        expect(p, TOK_RPAREN, "')' after borrow owner");
+        Stmt *s = parse_var_decl(p, true);
+        if (s->kind == STMT_VAR_DECL) {
+            s->u.var_decl.borrow_owner = owner_name;
+            if (!s->u.var_decl.init) {
+                parse_error(p, t, "borrow(%s) variable '%s' must be initialized",
+                            owner_name ? owner_name : "?", s->u.var_decl.name);
+            }
+        }
+        return s;
+    }
 
     /* Label: ident ':' stmt */
     if (check(p, TOK_IDENT) && peek_n(p, 1)->kind == TOK_COLON) {
@@ -1155,6 +1173,9 @@ static Decl *parse_func_tail(Parser *p, const Token *start, bool is_extern, bool
                 }
                 ParamDecl pd = {0};
                 pd.line = peek(p)->line;
+                if (match(p, TOK_KW_BORROW)) {
+                    pd.is_borrow = true;
+                }
                 pd.type = parse_type(p);
                 if (!parse_optional_fn_ptr(p, pd.type, &pd.name)) {
                     if (check(p, TOK_IDENT)) {

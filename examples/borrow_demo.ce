@@ -1,0 +1,71 @@
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+extern int printf(const char *fmt, ...);
+extern void *malloc(size_t size);
+extern void free(void *ptr);
+extern void *memcpy(void *dst, const void *src, size_t n);
+
+/* Linear owner with typestate: Open -> Closed */
+linear struct Buf<Open> {
+    char *data;
+    size_t cap;
+};
+
+linear choice {
+    Ok    { Buf<Open> buf; };
+    Error {};
+}
+buf_create(size_t cap) {
+    char *mem = (char *)malloc(cap);
+    if (!mem) {
+        return Error {};
+    }
+    return Ok { .buf = Buf<Open>{ .data = mem, .cap = cap } };
+}
+
+/* Non-consuming borrow accessor: caller keeps ownership of Buf<Open> */
+char *buf_ptr(borrow Buf<Open> b) {
+    return b.data;
+}
+
+size_t buf_cap(borrow Buf<Open> b) {
+    return b.cap;
+}
+
+void buf_destroy(Buf<Open> b) {
+    printf("Destroying buffer (%zu bytes)\n", b.cap);
+    free(b.data);
+    forget(b);
+}
+
+/* Legacy C-style helper taking a plain raw pointer */
+static void print_slice(const char *s) {
+    printf("Buffer says: '%s'\n", s);
+}
+
+boundary int main(void) {
+    Ok(owner) = buf_create(64) else {
+        case Error:
+            printf("OOM\n");
+            return 1;
+    };
+    defer buf_destroy(owner);
+
+    /* Scoped borrow alias tied to 'owner':
+     * - cannot appear on RHS of '=', in initializers, '&p', or 'return p'
+     * - cannot be used after 'owner' is consumed
+     * - CAN be passed downward to legacy C functions & dereferenced */
+    borrow(owner) char *p = buf_ptr(owner);
+    size_t cap = buf_cap(owner);
+
+    if (p != NULL && cap >= 16) {
+        memcpy(p, "Hello, borrow!", 15);
+        p[0] = 'h';
+        print_slice(p);
+        print_slice(p + 7);
+    }
+
+    return 0;
+}

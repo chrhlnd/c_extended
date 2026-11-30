@@ -1,0 +1,12 @@
+linear struct Buf { char *data; };
+char *buf_ptr(borrow Buf b) { return b.data; }
+void buf_close(Buf b) { forget(b); }
+void use_ptr(char *p) { (void)p; }
+
+int main(void) {
+    Buf b = Buf { .data = (char *)0 };
+    borrow(b) char *p = buf_ptr(b);
+    buf_close(b);
+    use_ptr(p);
+    return 0;
+}

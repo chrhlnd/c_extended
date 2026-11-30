@@ -76,6 +76,7 @@ typedef enum {
     TOK_KW_FORGET,
     TOK_KW_TRANSITION,
     TOK_KW_TYPE,
+    TOK_KW_BORROW,
 
     /* Punctuation & Operators */
     TOK_LPAREN,    /* ( */
@@ -351,6 +352,7 @@ struct Stmt {
             TypeRef *type;
             char *name;
             Expr *init; /* may be NULL */
+            char *borrow_owner; /* non-NULL for: borrow(owner) T x = expr; */
         } var_decl;
         struct {
             Stmt **decls;
@@ -435,6 +437,7 @@ typedef struct {
 typedef struct {
     TypeRef *type;
     char *name; /* may be NULL in extern prototypes */
+    bool is_borrow;
     int line;
 } ParamDecl;
 

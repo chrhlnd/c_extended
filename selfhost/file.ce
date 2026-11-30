@@ -29,7 +29,7 @@ file_open_read(const char *path) {
 }
 
 linear choice {
-    Ok    { FileHandle<Write> file; FILE *fp; };
+    Ok    { FileHandle<Write> file; };
     Error {};
 }
 file_open_write(const char *path) {
@@ -37,7 +37,11 @@ file_open_write(const char *path) {
     if (!f) {
         return Error {};
     }
-    return Ok { .file = FileHandle<Write>{ .fp = f }, .fp = f };
+    return Ok { .file = FileHandle<Write>{ .fp = f } };
+}
+
+FILE *file_fp(borrow FileHandle<_> f) {
+    return f.fp;
 }
 
 void file_close(FileHandle<_> f) {

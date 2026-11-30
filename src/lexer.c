@@ -87,6 +87,7 @@ static TokenKind lookup_keyword(const char *s, size_t len) {
         {"cancel",     TOK_KW_CANCEL},
         {"forget",     TOK_KW_FORGET},
         {"transition", TOK_KW_TRANSITION},
+        {"borrow",     TOK_KW_BORROW},
     };
     for (size_t i = 0; i < sizeof(table) / sizeof(table[0]); i++) {
         if (strlen(table[i].kw) == len && memcmp(s, table[i].kw, len) == 0) {

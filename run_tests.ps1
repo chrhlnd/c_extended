@@ -18,7 +18,8 @@ $examples = @(
     @{ File = "examples/defer_demo.ce";      Libs = @() },
     @{ File = "examples/slice_demo.ce";       Libs = @() },
     @{ File = "examples/cfg_stress_demo.ce";  Libs = @() },
-    @{ File = "examples/choice_bind_demo.ce"; Libs = @() }
+    @{ File = "examples/choice_bind_demo.ce"; Libs = @() },
+    @{ File = "examples/borrow_demo.ce";      Libs = @() }
 )
 foreach ($ex in $examples) {
     $path = $ex.File
@@ -120,7 +121,14 @@ $negTests = @(
     @{ File = "tests/err_choice_bind_omit_else_multi.ce";  Expect = "non-exhaustive choice destructuring on 'acquire_Result': missing case 'acquire_Result::Error'" },
     @{ File = "tests/err_choice_bind_overwrite_live.ce";   Expect = "cannot overwrite live linear variable 'r' without consuming it first" },
     @{ File = "tests/err_defer_wrong_order.ce";            Expect = "double consume of linear variable 'dev'" },
-    @{ File = "tests/err_defer_return_consumed.ce";        Expect = "double consume of linear variable 'd'" }
+    @{ File = "tests/err_defer_return_consumed.ce";        Expect = "double consume of linear variable 'd'" },
+    @{ File = "tests/err_borrow_assign.ce";                Expect = "cannot assign borrowed variable 'p'" },
+    @{ File = "tests/err_borrow_copy_init.ce";             Expect = "cannot copy borrowed variable 'p' into 'copy'" },
+    @{ File = "tests/err_borrow_addr_of.ce";               Expect = "cannot take address of borrowed variable 'p'" },
+    @{ File = "tests/err_borrow_return.ce";                Expect = "cannot return borrowed variable 'p'" },
+    @{ File = "tests/err_borrow_cast_escape.ce";           Expect = "cannot assign borrowed variable 'p'" },
+    @{ File = "tests/err_borrow_use_after_consume.ce";     Expect = "use of borrowed variable 'p' after owner 'b' was consumed" },
+    @{ File = "tests/err_borrow_param_consume.ce";         Expect = "cannot consume borrowed parameter 'b'" }
 )
 
 $ErrorActionPreference = "Continue"

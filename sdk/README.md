@@ -193,10 +193,18 @@ Distilled from wrapping real C APIs (such as SDL3 GPU/audio/windowing in `ce_sdl
 10. **Contagiously Linear State Bundles & `enum` Module Constants:**
     - Group loop-threaded linear handles (`dev`, `audio`, `win`, `depth_owner`) into one contagiously linear `struct FrameState` so loop/render functions pass and return one value while `ce` tracks each field independently via per-field move-out and put-back.
     - `#define` stays in the emitted `.c` file; declare cross-module integer constants and array capacities with `enum { MAX_ENEMIES = 128 };` so `ce` exports them into the generated `.h` header.
+11. **Scoped `borrow(owner)` Aliases & `borrow` Accessor Parameters:** Keep return structs minimal (`Ok { FileHandle<Write> file; }`) and expose non-consuming raw-pointer accessors via `borrow` parameters (`FILE *file_fp(borrow FileHandle<_> f) { return f.fp; }`). Callers bind a non-escaping local alias tied to the owner:
+    ```c
+    Ok(fh) = file_open_write(path) else { case Error: return 1; };
+    defer file_close(fh);
+    borrow(fh) FILE *fp = file_fp(fh);
+    fprintf(fp, "hello\n"); // OK: downward calls & dereference allowed
+    ```
+    The checker rejects `fp` on the RHS of `=`, in variable/struct/choice initializers, in `return`, under `&`, through casts/pointer arithmetic/ternaries, or after `fh` is consumed (see `examples/borrow_demo.ce`).
 
 ---
 
 ### Keywords & Built-ins Summary
-- **Keywords:** `linear`, `choice`, `boundary`, `import`, `defer`, `cancel`, `forget`, `transition`, contextual `extern [linear] type`
+- **Keywords:** `linear`, `choice`, `boundary`, `import`, `defer`, `cancel`, `forget`, `transition`, `borrow`, contextual `extern [linear] type`
 - **Built-ins:** `span_str`, `span_array`, `span_from`
-- **Syntax:** `[]T`, `const []T`, `s[a..b]`, `<S1 | S2>`, `<?var>`, `<_>`, `<fn>.Result`, `Variant(x) = expr [else { case ... }];`, `defer return <expr>;`
+- **Syntax:** `[]T`, `const []T`, `s[a..b]`, `<S1 | S2>`, `<?var>`, `<_>`, `<fn>.Result`, `Variant(x) = expr [else { case ... }];`, `defer return <expr>;`, `borrow(owner) T x = expr;`

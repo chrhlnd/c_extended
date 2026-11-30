@@ -169,6 +169,25 @@ Raw C arrays (`Handle arr[4];`) and slices (`[]Handle`) of linear types are reje
 ### 8. C-Like File Modules (`import`) & Encapsulation
 Each `.ce` file is a module (`import "arena.ce";`) that auto-emits its sibling `.h` header. Primitive `linear struct` fields, construction (`Arena<Owned>{ ... }`), `transition()`, and `forget()` are **private to the defining `.ce` file**, while composite `struct` types (like `ClientSession`) stay public and support per-field linear move-out/put-back (`sess.reader`).
 
+### 9. Scoped `borrow(owner)` Aliases & `borrow` Accessor Parameters
+When interoperating with legacy C APIs (`FILE *`, `CeArena *`, SDL3 handles), keep return choices clean (`Ok { FileHandle<Write> file; }`) and expose non-consuming accessor functions using `borrow` parameters, then bind a non-escaping local alias with `borrow(owner)` (see `examples/borrow_demo.ce` and `selfhost/`):
+
+```c
+FILE *file_fp(borrow FileHandle<_> f) { return f.fp; } // cannot consume/forget/modify f
+
+Ok(fh) = file_open_write(path) else { case Error: return 1; };
+defer file_close(fh);
+
+borrow(fh) FILE *fp = file_fp(fh);
+fprintf(fp, "hello\n"); // OK: passed downward to C/CE functions or dereferenced
+// global = fp;          // ERROR: cannot assign borrowed variable (cannot escape)
+// FILE *copy = fp;      // ERROR: cannot copy borrowed variable
+// FILE **pp = &fp;      // ERROR: cannot take address of borrowed variable
+// return fp;            // ERROR: cannot return borrowed variable
+```
+
+Taint propagates through casts (`(void *)fp`), pointer arithmetic (`fp + n`), and ternaries (`?:`), and any use of `fp` after `fh` is consumed is rejected at compile time — all with zero runtime overhead.
+
 ---
 
 ## Real-World Architectural Patterns
@@ -190,7 +209,7 @@ Distilled from wrapping real C APIs (such as SDL3 GPU/audio/windowing in `ce_sdl
 
 ## Language Reference (Additions Over C99)
 
-- **Keywords:** `linear`, `choice`, `boundary`, `import`, `defer`, `cancel`, `forget`, `transition` (plus contextual `extern [linear] type Name[<S1, S2>];`)
+- **Keywords:** `linear`, `choice`, `boundary`, `import`, `defer`, `cancel`, `forget`, `transition`, `borrow` (plus contextual `extern [linear] type Name[<S1, S2>];`)
 - **Span Built-ins:** `span_str(lit)`, `span_array(arr)`, `span_from(ptr, len)`, types `[]T` / `const []T`, sub-slice `s[a..b]` / `s[a..]`
 - **Typestate Syntax:** `<S1, S2>` on decls, `<S1 | S2>` union states, `<?var>` state-preserving polymorphism, `<_>` wildcard sink, `<fn>.Result` for inline function-scoped choices
 - **C99 Interop:** `#include` / `#define` / `#ifdef` passthrough, `extern` prototypes for C stdlib/OS APIs, `do/while`, bitwise/modulo assignments, multi-variable declarations, function pointers, forward `typedef struct Foo Foo;`
@@ -219,7 +238,7 @@ mingw32-make stage0
 # Transpile-only to inspect generated C99 (+ sibling .h header)
 .\ce.exe examples/winsock_demo.ce -o build/winsock_demo.c
 
-# Run the full 38-test suite (9 end-to-end runnable demos + 29 negative checker tests)
+# Run the full 54-test suite (12 end-to-end runnable demos + 42 negative checker tests)
 powershell -ExecutionPolicy Bypass -File .\run_tests.ps1
 # (Optional: test a specific binary via -CeExe .\build\ce_stage0.exe)
 

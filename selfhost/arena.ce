@@ -34,7 +34,7 @@ linear struct ArenaOwner {
 };
 
 linear choice {
-    Ok    { ArenaOwner owner; CeArena *arena; };
+    Ok    { ArenaOwner owner; };
     Error {};
 }
 arena_create(void) {
@@ -43,7 +43,11 @@ arena_create(void) {
         return Error {};
     }
     a->head = NULL;
-    return Ok { .owner = ArenaOwner{ .arena = a }, .arena = a };
+    return Ok { .owner = ArenaOwner{ .arena = a } };
+}
+
+CeArena *arena_ptr(borrow ArenaOwner o) {
+    return o.arena;
 }
 
 void arena_destroy(ArenaOwner o) {

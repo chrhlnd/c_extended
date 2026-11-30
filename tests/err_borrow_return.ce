@@ -1,0 +1,10 @@
+linear struct Buf { char *data; };
+char *buf_ptr(borrow Buf b) { return b.data; }
+void buf_close(Buf b) { forget(b); }
+
+char *leak_ptr(void) {
+    Buf b = Buf { .data = (char *)0 };
+    defer buf_close(b);
+    borrow(b) char *p = buf_ptr(b);
+    return p;
+}

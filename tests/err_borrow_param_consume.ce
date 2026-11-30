@@ -1,0 +1,5 @@
+linear struct Buf { char *data; };
+
+void bad_borrow(borrow Buf b) {
+    forget(b);
+}
