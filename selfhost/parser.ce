@@ -4,6 +4,7 @@
 #include <stdbool.h>
 
 import "arena.ce";
+import "file.ce";
 import "ast.ce";
 import "lexer.ce";
 

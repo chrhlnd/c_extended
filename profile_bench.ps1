@@ -161,6 +161,7 @@ Write-Host "=== 4. Benchmark A: Frontend Check+Transpile of selfhost/main.ce (al
 # Warmup
 & .\build\bench\ce_c.exe selfhost/main.ce -o build/bench/warm.c | Out-Null
 & .\build\bench\ce_ce.exe selfhost/main.ce -o build/bench/warm.c | Out-Null
+& .\build\bench\ce_ce_unchecked.exe selfhost/main.ce -o build/bench/warm.c | Out-Null
 
 $tC   = Measure-CommandStats -ExePath "build/bench/ce_c.exe"            -Arguments @("selfhost/main.ce", "-o", "build/bench/out_c.c")  -Runs $TranspileRuns
 $tCE  = Measure-CommandStats -ExePath "build/bench/ce_ce.exe"           -Arguments @("selfhost/main.ce", "-o", "build/bench/out_ce.c") -Runs $TranspileRuns
@@ -174,7 +175,7 @@ $transpileTable = @(
 $transpileTable | Format-Table -AutoSize
 
 Write-Host "=== 5. Benchmark B: Transpile ALL 7 selfhost/*.ce modules individually ($TranspileRuns runs) ===" -ForegroundColor Cyan
-$mods = @("arena", "ast", "lexer", "parser", "checker", "codegen", "main")
+$mods = @("arena", "file", "ast", "lexer", "parser", "checker", "codegen", "main")
 $allC_ms = 0.0; $allCE_ms = 0.0; $allCEU_ms = 0.0
 $maxC_rss = 0; $maxCE_rss = 0; $maxCEU_rss = 0
 foreach ($m in $mods) {

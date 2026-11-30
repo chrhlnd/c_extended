@@ -15,6 +15,7 @@
 #endif
 
 import "arena.ce";
+import "file.ce";
 import "ast.ce";
 import "lexer.ce";
 import "parser.ce";

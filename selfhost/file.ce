@@ -1,0 +1,65 @@
+#include <stdio.h>
+#include <stddef.h>
+
+import "arena.ce";
+
+extern FILE *fopen(const char *path, const char *mode);
+extern int fclose(FILE *f);
+extern int fseek(FILE *f, long off, int whence);
+extern long ftell(FILE *f);
+extern size_t fread(void *ptr, size_t size, size_t count, FILE *f);
+
+/* =========================================================================
+ * Linear FileHandle (cannot leak FILE* on any path)
+ * ========================================================================= */
+linear struct FileHandle<Read, Write> {
+    FILE *fp;
+};
+
+linear choice {
+    Ok    { FileHandle<Read> file; };
+    Error {};
+}
+file_open_read(const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        return Error {};
+    }
+    return Ok { .file = FileHandle<Read>{ .fp = f } };
+}
+
+linear choice {
+    Ok    { FileHandle<Write> file; FILE *fp; };
+    Error {};
+}
+file_open_write(const char *path) {
+    FILE *f = fopen(path, "wb");
+    if (!f) {
+        return Error {};
+    }
+    return Ok { .file = FileHandle<Write>{ .fp = f }, .fp = f };
+}
+
+void file_close(FileHandle<_> f) {
+    fclose(f.fp);
+    forget(f);
+}
+
+boundary char *ce_read_file(CeArena *a, const char *path) {
+    file_open_read.Result r = file_open_read(path);
+    switch (r) {
+        case Error:
+            return NULL;
+        case Ok(fh): {
+            defer file_close(fh);
+            fseek(fh.fp, 0, SEEK_END);
+            long sz = ftell(fh.fp);
+            fseek(fh.fp, 0, SEEK_SET);
+            if (sz < 0) return NULL;
+            char *buf = (char *)arena_alloc(a, (size_t)sz + 1);
+            size_t nread = fread(buf, 1, (size_t)sz, fh.fp);
+            buf[nread] = '\0';
+            return buf;
+        }
+    }
+}
