@@ -98,14 +98,18 @@ Requires a C11 compiler (tested with WinLibs GCC 15.2.0 on Windows).
 # Build the transpiler
 mingw32-make
 
-# Check + transpile a .ce file to C99 (auto-emits sibling .h header)
-.\ce.exe examples/winsock_demo.ce -o build/winsock_demo.c
+# Build & run in one step (auto-discovers imported .ce modules and invokes gcc)
+.\ce.exe build examples/mod_demo/main.ce -o build/mod_app.exe
+.\build\mod_app.exe
 
-# Compile and run the generated C99
-gcc -std=c99 -Wall -Wextra -Werror build/winsock_demo.c -o build/winsock_demo.exe -lws2_32
+# Forward linker/compiler flags (e.g., -lws2_32, -O2, --cc clang, --keep-c)
+.\ce.exe build examples/winsock_demo.ce -o build/winsock_demo.exe -lws2_32
 .\build\winsock_demo.exe
 
-# Run the full test suite (6 end-to-end runnable demos + 22 negative checker tests)
+# Or transpile-only to inspect generated C99 (+ sibling .h header)
+.\ce.exe examples/winsock_demo.ce -o build/winsock_demo.c
+
+# Run the full test suite (6 end-to-end runnable demos + 23 negative checker tests)
 powershell -ExecutionPolicy Bypass -File .\run_tests.ps1
 ```
 

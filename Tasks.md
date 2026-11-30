@@ -30,7 +30,7 @@
 ## 3. High-Leverage Next Features
 - [x] **Real Winsock2 / POSIX socket demo**: Built [winsock_demo.ce](file:///e:/projects/c_extended/examples/winsock_demo.ce) wrapping real `ws2_32` TCP loopback sockets with a user-preallocated 4 KB static `Arena<External>`, split `Readable`/`Writeable` streams, and linear `WsaCtx`.
 - [ ] **Parameterized `defer`**: Support `defer arena_free(a, blk);` lowering to C before `return`/`break`/`goto` and satisfying the linear checker.
-- [ ] **Driver mode (`ce build`)**: Invoke `gcc`/`clang` directly and clean up intermediate `.c` files unless `-o` / `--emit-c` is passed.
+- [x] **Driver mode (`ce build`)**: Automatically discovers transitive `import`ed `.ce` modules, transpiles and checks each unit, invokes `gcc` (or `--cc <compiler>`), forwards linker/compiler flags (e.g., `-lws2_32`), and cleans up `.ce_tmp/` unless `--keep-c` is passed.
 - [ ] **Optional slices (`T[]`)**: Fat pointers `{ T *ptr; size_t len; }` with opt-in bounds checks for debug/audit builds.
 
 ## 4. Compiler Internals & C99 Coverage

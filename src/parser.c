@@ -1087,6 +1087,33 @@ static void handle_import(Parser *p, Program *prog, const Token *start) {
     Program *iprog = ce_parse(&itoks, ce_strdup(full_path), p->err_count);
     free(src);
 
+    /* Record transitive imports first, then this module */
+    for (size_t i = 0; i < iprog->imported_count; i++) {
+        bool seen = false;
+        for (size_t j = 0; j < prog->imported_count; j++) {
+            if (strcmp(prog->imported_paths[j], iprog->imported_paths[i]) == 0) {
+                seen = true;
+                break;
+            }
+        }
+        if (!seen) {
+            DA_PUSH(prog->imported_paths, prog->imported_count, prog->imported_cap,
+                    ce_strdup(iprog->imported_paths[i]));
+        }
+    }
+    {
+        bool seen = false;
+        for (size_t j = 0; j < prog->imported_count; j++) {
+            if (strcmp(prog->imported_paths[j], full_path) == 0) {
+                seen = true;
+                break;
+            }
+        }
+        if (!seen) {
+            DA_PUSH(prog->imported_paths, prog->imported_count, prog->imported_cap, ce_strdup(full_path));
+        }
+    }
+
     /* Pull public declarations from imported module into current program & type table */
     for (size_t i = 0; i < iprog->count; i++) {
         Decl *d = iprog->decls[i];

@@ -45,29 +45,19 @@ foreach ($ex in $examples) {
     $passed++
 }
 
-# Multi-file module test (examples/mod_demo: arena.ce + main.ce)
-New-Item -ItemType Directory -Force -Path build/mod_demo | Out-Null
-.\ce.exe examples/mod_demo/arena.ce -o build/mod_demo/arena.c
-$c1 = $LASTEXITCODE
-.\ce.exe examples/mod_demo/main.ce -o build/mod_demo/main.c
-$c2 = $LASTEXITCODE
-if ($c1 -eq 0 -and $c2 -eq 0) {
-    gcc -std=c99 -Wall -Wextra -Werror -Ibuild/mod_demo build/mod_demo/arena.c build/mod_demo/main.c -o build/mod_demo/app.exe
+# Multi-file module test via 'ce build' (examples/mod_demo: arena.ce + main.ce)
+.\ce.exe build examples/mod_demo/main.ce -o build/mod_demo_app.exe
+if ($LASTEXITCODE -eq 0) {
+    & ".\build\mod_demo_app.exe"
     if ($LASTEXITCODE -eq 0) {
-        & ".\build\mod_demo\app.exe"
-        if ($LASTEXITCODE -eq 0) {
-            Write-Host "[PASS] examples/mod_demo (arena.ce + main.ce)" -ForegroundColor Green
-            $passed++
-        } else {
-            Write-Host "[FAIL] examples/mod_demo (runtime exit $LASTEXITCODE)" -ForegroundColor Red
-            $failed++
-        }
+        Write-Host "[PASS] examples/mod_demo (ce build)" -ForegroundColor Green
+        $passed++
     } else {
-        Write-Host "[FAIL] examples/mod_demo (gcc failed)" -ForegroundColor Red
+        Write-Host "[FAIL] examples/mod_demo (runtime exit $LASTEXITCODE)" -ForegroundColor Red
         $failed++
     }
 } else {
-    Write-Host "[FAIL] examples/mod_demo (ce failed)" -ForegroundColor Red
+    Write-Host "[FAIL] examples/mod_demo (ce build failed)" -ForegroundColor Red
     $failed++
 }
 

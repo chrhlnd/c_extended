@@ -468,6 +468,10 @@ typedef struct {
     Decl **decls;
     size_t count;
     size_t cap;
+
+    char **imported_paths;
+    size_t imported_count;
+    size_t imported_cap;
 } Program;
 
 /* =========================================================================

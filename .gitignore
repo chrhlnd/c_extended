@@ -1,4 +1,5 @@
 build/
+.ce_tmp/
 *.exe
 *.o
 *.obj
