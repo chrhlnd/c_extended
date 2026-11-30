@@ -1,3 +1,6 @@
+param(
+    [string]$CeExe = ".\ce.exe"
+)
 $ErrorActionPreference = "Stop"
 
 New-Item -ItemType Directory -Force -Path build | Out-Null
@@ -23,7 +26,7 @@ foreach ($ex in $examples) {
     $outC = "build/$name.c"
     $outExe = "build/$name.exe"
 
-    .\ce.exe $path -o $outC
+    & $CeExe $path -o $outC
     if ($LASTEXITCODE -ne 0) {
         Write-Host "[FAIL] $path (ce failed)" -ForegroundColor Red
         $failed++
@@ -49,7 +52,7 @@ foreach ($ex in $examples) {
 }
 
 # Multi-file module test via 'ce build' (examples/mod_demo: arena.ce + main.ce)
-.\ce.exe build examples/mod_demo/main.ce -o build/mod_demo_app.exe
+& $CeExe build examples/mod_demo/main.ce -o build/mod_demo_app.exe
 if ($LASTEXITCODE -eq 0) {
     & ".\build\mod_demo_app.exe"
     if ($LASTEXITCODE -eq 0) {
@@ -99,7 +102,7 @@ $negTests = @(
 
 $ErrorActionPreference = "Continue"
 foreach ($t in $negTests) {
-    $output = (& .\ce.exe $t.File --check-only 2>&1 | Out-String -Width 4096)
+    $output = (& $CeExe $t.File --check-only 2>&1 | Out-String -Width 4096)
     $code = $LASTEXITCODE
     if ($code -ne 0 -and $output -match [regex]::Escape($t.Expect)) {
         Write-Host "[PASS] $($t.File) -> $($output.Trim().Split("`n")[0])" -ForegroundColor Green

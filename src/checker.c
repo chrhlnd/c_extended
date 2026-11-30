@@ -206,7 +206,8 @@ static TypeSym *find_type(Checker *c, const char *name) {
     if (!name) return NULL;
     for (size_t i = 0; i < c->type_count; i++) {
         if (strcmp(c->types[i].name, name) == 0) {
-            if (c->types[i].kind == TSYM_TYPEDEF && c->types[i].decl) {
+            if (c->types[i].kind == TSYM_TYPEDEF && c->types[i].decl &&
+                strcmp(c->types[i].decl->u.typedef_d.target->base_name, name) != 0) {
                 TypeSym *inner = find_type(c, c->types[i].decl->u.typedef_d.target->base_name);
                 if (inner) return inner;
             }
@@ -1913,6 +1914,19 @@ int ce_check(Program *prog) {
             }
             case DECL_STRUCT: {
                 if (!d->u.struct_d.name) break;
+                TypeSym *existing = find_type(&c, d->u.struct_d.name);
+                if (existing) {
+                    if (existing->kind == TSYM_TYPEDEF) {
+                        /* Forward 'typedef struct Foo Foo;' resolved by full definition */
+                        existing->kind = TSYM_STRUCT;
+                        existing->is_linear = d->u.struct_d.is_linear;
+                        existing->is_explicit_linear = d->u.struct_d.is_linear;
+                        existing->states = d->u.struct_d.states;
+                        existing->state_count = d->u.struct_d.state_count;
+                        existing->decl = d;
+                    }
+                    break;
+                }
                 TypeSym ts = {0};
                 ts.name = d->u.struct_d.name;
                 ts.kind = TSYM_STRUCT;
@@ -1925,6 +1939,7 @@ int ce_check(Program *prog) {
                 break;
             }
             case DECL_CHOICE: {
+                if (find_type(&c, d->u.choice_d.name)) break;
                 TypeSym ts = {0};
                 ts.name = d->u.choice_d.name;
                 ts.kind = TSYM_CHOICE;
@@ -1934,6 +1949,7 @@ int ce_check(Program *prog) {
                 break;
             }
             case DECL_TYPEDEF: {
+                if (find_type(&c, d->u.typedef_d.alias)) break;
                 TypeSym ts = {0};
                 ts.name = d->u.typedef_d.alias;
                 ts.kind = TSYM_TYPEDEF;
@@ -1942,7 +1958,7 @@ int ce_check(Program *prog) {
                 break;
             }
             case DECL_ENUM: {
-                if (d->u.enum_d.name) {
+                if (d->u.enum_d.name && !find_type(&c, d->u.enum_d.name)) {
                     TypeSym ts = {0};
                     ts.name = d->u.enum_d.name;
                     ts.kind = TSYM_ENUM;

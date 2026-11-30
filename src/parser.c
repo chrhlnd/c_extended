@@ -1290,12 +1290,14 @@ static void parse_decl(Parser *p, Program *prog) {
 
     /* typedef struct / typedef enum / typedef T Alias; */
     if (match(p, TOK_KW_TYPEDEF)) {
-        if (check(p, TOK_KW_STRUCT)) {
+        if (check(p, TOK_KW_STRUCT) &&
+            (peek_n(p, 1)->kind == TOK_LBRACE || peek_n(p, 2)->kind == TOK_LBRACE || peek_n(p, 2)->kind == TOK_LT)) {
             Decl *d = parse_struct_decl(p, false, true, t);
             DA_PUSH(prog->decls, prog->count, prog->cap, d);
             return;
         }
-        if (check(p, TOK_KW_ENUM)) {
+        if (check(p, TOK_KW_ENUM) &&
+            (peek_n(p, 1)->kind == TOK_LBRACE || peek_n(p, 2)->kind == TOK_LBRACE)) {
             Decl *d = parse_enum_decl(p, true, t);
             DA_PUSH(prog->decls, prog->count, prog->cap, d);
             return;

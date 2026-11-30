@@ -28,6 +28,11 @@ typedef struct {
     CgCtrl *ctrls;
     size_t ctrl_count;
     size_t ctrl_cap;
+
+    /* Track forward-typedef'd struct names to avoid C99 duplicate typedef errors */
+    const char **fwd_typedefs;
+    size_t fwd_count;
+    size_t fwd_cap;
 } Codegen;
 
 static void emit_indent(Codegen *cg) {
@@ -709,9 +714,22 @@ static void emit_decl(Codegen *cg, const Decl *d) {
             /* Checked by frontend only; already provided by #include */
             break;
 
-        case DECL_STRUCT:
+        case DECL_STRUCT: {
+            bool already_td = false;
+            if (d->u.struct_d.name) {
+                for (size_t k = 0; k < cg->fwd_count; k++) {
+                    if (strcmp(cg->fwd_typedefs[k], d->u.struct_d.name) == 0) {
+                        already_td = true;
+                        break;
+                    }
+                }
+            }
             emit_line_directive(cg, d->line);
-            fprintf(cg->out, "typedef struct %s {\n", d->u.struct_d.name ? d->u.struct_d.name : "");
+            if (already_td) {
+                fprintf(cg->out, "struct %s {\n", d->u.struct_d.name);
+            } else {
+                fprintf(cg->out, "typedef struct %s {\n", d->u.struct_d.name ? d->u.struct_d.name : "");
+            }
             cg->indent = 1;
             for (size_t i = 0; i < d->u.struct_d.field_count; i++) {
                 emit_indent(cg);
@@ -719,8 +737,13 @@ static void emit_decl(Codegen *cg, const Decl *d) {
                 fputs(";\n", cg->out);
             }
             cg->indent = 0;
-            fprintf(cg->out, "} %s;\n\n", d->u.struct_d.name ? d->u.struct_d.name : "");
+            if (already_td) {
+                fputs("};\n\n", cg->out);
+            } else {
+                fprintf(cg->out, "} %s;\n\n", d->u.struct_d.name ? d->u.struct_d.name : "");
+            }
             break;
+        }
 
         case DECL_CHOICE: {
             const char *cname = d->u.choice_d.name;
@@ -764,6 +787,9 @@ static void emit_decl(Codegen *cg, const Decl *d) {
         }
 
         case DECL_TYPEDEF:
+            if (d->u.typedef_d.alias && d->u.typedef_d.target->is_struct_kw) {
+                DA_PUSH(cg->fwd_typedefs, cg->fwd_count, cg->fwd_cap, d->u.typedef_d.alias);
+            }
             emit_line_directive(cg, d->line);
             fputs("typedef ", cg->out);
             emit_type_and_name(cg, d->u.typedef_d.target, d->u.typedef_d.alias);
