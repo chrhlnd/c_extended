@@ -362,23 +362,23 @@ struct Program {
 /* =========================================================================
  * Shared AST Utilities
  * ========================================================================= */
-TypeRef *typeref_clone(const TypeRef *t) {
+TypeRef *typeref_clone(CeArena *a, const TypeRef *t) {
     if (!t) return NULL;
-    TypeRef *c = (TypeRef *)ce_alloc(sizeof(TypeRef));
-    c->base_name = t->base_name ? ce_strdup(t->base_name) : NULL;
+    TypeRef *c = (TypeRef *)arena_alloc(a, sizeof(TypeRef));
+    c->base_name = t->base_name ? arena_strdup(a, t->base_name) : NULL;
     c->is_const = t->is_const;
     c->is_struct_kw = t->is_struct_kw;
     c->is_slice = t->is_slice;
     c->pointer_depth = t->pointer_depth;
     c->is_array = t->is_array;
-    c->array_size_expr = t->array_size_expr ? ce_strdup(t->array_size_expr) : NULL;
+    c->array_size_expr = t->array_size_expr ? arena_strdup(a, t->array_size_expr) : NULL;
     c->is_fn_ptr = t->is_fn_ptr;
-    c->fn_ptr_params = t->fn_ptr_params ? ce_strdup(t->fn_ptr_params) : NULL;
+    c->fn_ptr_params = t->fn_ptr_params ? arena_strdup(a, t->fn_ptr_params) : NULL;
     c->has_state_args = t->has_state_args;
     c->state_wildcard = t->state_wildcard;
     for (size_t i = 0; i < t->state_count; i = i + 1) {
         c->state_names = (char **)da_grow(c->state_names, c->state_count, &c->state_cap, sizeof(char *));
-        c->state_names[c->state_count] = ce_strdup(t->state_names[i]);
+        c->state_names[c->state_count] = arena_strdup(a, t->state_names[i]);
         c->state_count = c->state_count + 1;
     }
     return c;

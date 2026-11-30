@@ -24,7 +24,6 @@ import "codegen.ce";
 extern int CE_MKDIR(const char *p);
 extern int system(const char *cmd);
 extern int remove(const char *path);
-extern int atexit(void (*fn)(void));
 extern char *strrchr(const char *s, int c);
 extern char *strncat(char *dst, const char *src, size_t n);
 extern char *strcpy(char *dst, const char *src);
@@ -41,7 +40,7 @@ static void extract_stem(const char *path, char *out, size_t outsz) {
     out[len] = '\0';
 }
 
-boundary static int compile_unit(const char *in_path, const char *c_out, const char *h_out, Program **out_prog) {
+boundary static int compile_unit(CeArena *arena, const char *in_path, const char *c_out, const char *h_out, Program **out_prog) {
     char *src = ce_read_file(in_path);
     if (!src) {
         fprintf(stderr, "ce: cannot open '%s'\n", in_path);
@@ -49,14 +48,14 @@ boundary static int compile_unit(const char *in_path, const char *c_out, const c
     }
 
     int err_count = 0;
-    TokenList toks = ce_lex(src, in_path, &err_count);
+    TokenList toks = ce_lex(arena, src, in_path, &err_count);
     if (err_count > 0) {
         fprintf(stderr, "ce: %d lex error(s)\n", err_count);
         free(src);
         return 1;
     }
 
-    Program *prog = ce_parse(&toks, in_path, &err_count);
+    Program *prog = ce_parse(arena, &toks, in_path, &err_count);
     if (err_count > 0) {
         fprintf(stderr, "ce: %d parse error(s)\n", err_count);
         free(src);
@@ -64,7 +63,7 @@ boundary static int compile_unit(const char *in_path, const char *c_out, const c
     }
     prog->source = src;
 
-    int check_errs = ce_check(prog);
+    int check_errs = ce_check(arena, prog);
     if (check_errs > 0) {
         fprintf(stderr, "ce: %d check error(s)\n", check_errs);
         free(src);
@@ -121,7 +120,7 @@ static void usage(void) {
     fprintf(stderr, "  --keep-c               Keep intermediate .ce_tmp/*.c and .h files after 'ce build'\n");
 }
 
-static int run_build_mode(int argc, char **argv) {
+static int run_build_mode(CeArena *arena, int argc, char **argv) {
     const char *entry_path = NULL;
     const char *out_exe = NULL;
     const char *cc = "gcc";
@@ -190,7 +189,7 @@ static int run_build_mode(int argc, char **argv) {
     snprintf(entry_h, 512, "%s/%s.h", tmp_dir, entry_stem);
 
     Program *entry_prog = NULL;
-    if (compile_unit(entry_path, entry_c, entry_h, &entry_prog) != 0) {
+    if (compile_unit(arena, entry_path, entry_c, entry_h, &entry_prog) != 0) {
         free(extra_flags);
         return 1;
     }
@@ -211,25 +210,25 @@ static int run_build_mode(int argc, char **argv) {
         snprintf(mc, 512, "%s/%s.c", tmp_dir, mstem);
         snprintf(mh, 512, "%s/%s.h", tmp_dir, mstem);
 
-        if (compile_unit(mpath, mc, mh, NULL) != 0) {
+        if (compile_unit(arena, mpath, mc, mh, NULL) != 0) {
             free(extra_flags);
             free(gen_c_files);
             free(gen_h_files);
             return 1;
         }
         gen_c_files = (char **)da_grow(gen_c_files, gen_c_count, &gen_c_cap, sizeof(char *));
-        gen_c_files[gen_c_count] = ce_strdup(mc);
+        gen_c_files[gen_c_count] = arena_strdup(arena, mc);
         gen_c_count = gen_c_count + 1;
         gen_h_files = (char **)da_grow(gen_h_files, gen_h_count, &gen_h_cap, sizeof(char *));
-        gen_h_files[gen_h_count] = ce_strdup(mh);
+        gen_h_files[gen_h_count] = arena_strdup(arena, mh);
         gen_h_count = gen_h_count + 1;
     }
 
     gen_c_files = (char **)da_grow(gen_c_files, gen_c_count, &gen_c_cap, sizeof(char *));
-    gen_c_files[gen_c_count] = ce_strdup(entry_c);
+    gen_c_files[gen_c_count] = arena_strdup(arena, entry_c);
     gen_c_count = gen_c_count + 1;
     gen_h_files = (char **)da_grow(gen_h_files, gen_h_count, &gen_h_cap, sizeof(char *));
-    gen_h_files[gen_h_count] = ce_strdup(entry_h);
+    gen_h_files[gen_h_count] = arena_strdup(arena, entry_h);
     gen_h_count = gen_h_count + 1;
 
     char cmd[4096];
@@ -261,64 +260,73 @@ static int run_build_mode(int argc, char **argv) {
     return rc == 0 ? 0 : 1;
 }
 
-int main(int argc, char **argv) {
-    atexit(ce_arena_free_all);
-    if (argc >= 2 && strcmp(argv[1], "build") == 0) {
-        return run_build_mode(argc, argv);
-    }
-
-    const char *in_path = NULL;
-    const char *out_path = NULL;
-    const char *hdr_path = NULL;
-    bool check_only = false;
-
-    for (int i = 1; i < argc; i = i + 1) {
-        if (strcmp(argv[i], "-o") == 0 && i + 1 < argc) {
-            i = i + 1;
-            out_path = argv[i];
-        } else if (strcmp(argv[i], "--emit-header") == 0 && i + 1 < argc) {
-            i = i + 1;
-            hdr_path = argv[i];
-        } else if (strcmp(argv[i], "--check-only") == 0) {
-            check_only = true;
-        } else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
-            usage();
-            return 0;
-        } else if (!in_path) {
-            in_path = argv[i];
-        } else {
-            fprintf(stderr, "ce: unexpected argument '%s'\n", argv[i]);
-            usage();
+boundary int main(int argc, char **argv) {
+    arena_create.Result ar = arena_create();
+    switch (ar) {
+        case Error:
+            fprintf(stderr, "ce: out of memory\n");
             return 1;
+        case Ok(arena_owner, arena): {
+            defer arena_destroy(arena_owner);
+
+            if (argc >= 2 && strcmp(argv[1], "build") == 0) {
+                return run_build_mode(arena, argc, argv);
+            }
+
+            const char *in_path = NULL;
+            const char *out_path = NULL;
+            const char *hdr_path = NULL;
+            bool check_only = false;
+
+            for (int i = 1; i < argc; i = i + 1) {
+                if (strcmp(argv[i], "-o") == 0 && i + 1 < argc) {
+                    i = i + 1;
+                    out_path = argv[i];
+                } else if (strcmp(argv[i], "--emit-header") == 0 && i + 1 < argc) {
+                    i = i + 1;
+                    hdr_path = argv[i];
+                } else if (strcmp(argv[i], "--check-only") == 0) {
+                    check_only = true;
+                } else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
+                    usage();
+                    return 0;
+                } else if (!in_path) {
+                    in_path = argv[i];
+                } else {
+                    fprintf(stderr, "ce: unexpected argument '%s'\n", argv[i]);
+                    usage();
+                    return 1;
+                }
+            }
+
+            if (!in_path) {
+                usage();
+                return 1;
+            }
+
+            if (check_only) {
+                return compile_unit(arena, in_path, NULL, NULL, NULL);
+            }
+
+            if (!out_path) {
+                Program *prog = NULL;
+                if (compile_unit(arena, in_path, NULL, hdr_path, &prog) != 0) return 1;
+                ce_codegen(prog, stdout);
+                return 0;
+            }
+
+            char auto_hdr[512];
+            const char *target_hdr = hdr_path;
+            if (!target_hdr) {
+                size_t olen = strlen(out_path);
+                if (olen > 2 && strcmp(out_path + olen - 2, ".c") == 0 && olen < 512) {
+                    memcpy(auto_hdr, out_path, olen - 2);
+                    strcpy(auto_hdr + olen - 2, ".h");
+                    target_hdr = auto_hdr;
+                }
+            }
+
+            return compile_unit(arena, in_path, out_path, target_hdr, NULL);
         }
     }
-
-    if (!in_path) {
-        usage();
-        return 1;
-    }
-
-    if (check_only) {
-        return compile_unit(in_path, NULL, NULL, NULL);
-    }
-
-    if (!out_path) {
-        Program *prog = NULL;
-        if (compile_unit(in_path, NULL, hdr_path, &prog) != 0) return 1;
-        ce_codegen(prog, stdout);
-        return 0;
-    }
-
-    char auto_hdr[512];
-    const char *target_hdr = hdr_path;
-    if (!target_hdr) {
-        size_t olen = strlen(out_path);
-        if (olen > 2 && strcmp(out_path + olen - 2, ".c") == 0 && olen < 512) {
-            memcpy(auto_hdr, out_path, olen - 2);
-            strcpy(auto_hdr + olen - 2, ".h");
-            target_hdr = auto_hdr;
-        }
-    }
-
-    return compile_unit(in_path, out_path, target_hdr, NULL);
 }

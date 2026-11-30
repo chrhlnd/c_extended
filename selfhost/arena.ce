@@ -77,7 +77,7 @@ boundary char *ce_read_file(const char *path) {
 }
 
 /* =========================================================================
- * Chained 64 KB Bump Arena
+ * Chained 64 KB Bump Arena (Linear ArenaOwner + non-linear CeArena* handle)
  * ========================================================================= */
 typedef struct CeArenaBlock CeArenaBlock;
 struct CeArenaBlock {
@@ -87,49 +87,69 @@ struct CeArenaBlock {
     unsigned char *data;
 };
 
-static CeArenaBlock *g_arena_head = NULL;
+struct CeArena {
+    CeArenaBlock *head;
+};
 
-void *ce_alloc(size_t size) {
+linear struct ArenaOwner {
+    CeArena *arena;
+};
+
+linear choice {
+    Ok    { ArenaOwner owner; CeArena *arena; };
+    Error {};
+}
+arena_create(void) {
+    CeArena *a = (CeArena *)malloc(sizeof(CeArena));
+    if (!a) {
+        return Error {};
+    }
+    a->head = NULL;
+    return Ok { .owner = ArenaOwner{ .arena = a }, .arena = a };
+}
+
+void arena_destroy(ArenaOwner o) {
+    CeArenaBlock *b = o.arena->head;
+    while (b) {
+        CeArenaBlock *next = b->next;
+        free(b);
+        b = next;
+    }
+    free(o.arena);
+    forget(o);
+}
+
+void *arena_alloc(CeArena *a, size_t size) {
     if (size == 0) size = 1;
     size_t aligned = (size + 7) & ~((size_t)7);
-    if (!g_arena_head || g_arena_head->used + aligned > g_arena_head->cap) {
+    if (!a->head || a->head->used + aligned > a->head->cap) {
         size_t bcap = aligned > 65536 ? aligned : 65536;
         CeArenaBlock *b = (CeArenaBlock *)malloc(sizeof(CeArenaBlock) + bcap);
         if (!b) {
             fprintf(stderr, "ce: out of memory\n");
             exit(1);
         }
-        b->next = g_arena_head;
+        b->next = a->head;
         b->cap = bcap;
         b->used = 0;
         b->data = (unsigned char *)(b + 1);
-        g_arena_head = b;
+        a->head = b;
     }
-    void *ptr = (void *)(g_arena_head->data + g_arena_head->used);
-    g_arena_head->used += aligned;
+    void *ptr = (void *)(a->head->data + a->head->used);
+    a->head->used += aligned;
     memset(ptr, 0, size);
     return ptr;
 }
 
-void ce_arena_free_all(void) {
-    CeArenaBlock *b = g_arena_head;
-    while (b) {
-        CeArenaBlock *next = b->next;
-        free(b);
-        b = next;
-    }
-    g_arena_head = NULL;
-}
-
-char *ce_strndup(const char *s, size_t n) {
-    char *p = (char *)ce_alloc(n + 1);
+char *arena_strndup(CeArena *a, const char *s, size_t n) {
+    char *p = (char *)arena_alloc(a, n + 1);
     memcpy(p, s, n);
     p[n] = '\0';
     return p;
 }
 
-char *ce_strdup(const char *s) {
-    return ce_strndup(s, strlen(s));
+char *arena_strdup(CeArena *a, const char *s) {
+    return arena_strndup(a, s, strlen(s));
 }
 
 void *da_grow(void *arr, size_t count, size_t *cap, size_t elem_size) {

@@ -47,14 +47,14 @@ static TokenKind lookup_keyword(const char *s, size_t len) {
     return TOK_IDENT;
 }
 
-static void push_tok(TokenList *list, TokenKind kind, const char *start, size_t len, int line, int col) {
+static void push_tok(CeArena *arena, TokenList *list, TokenKind kind, const char *start, size_t len, int line, int col) {
     list->items = (Token *)da_grow(list->items, list->count, &list->cap, sizeof(Token));
-    Token t = Token { .kind = kind, .text = ce_strndup(start, len), .line = line, .col = col };
+    Token t = Token { .kind = kind, .text = arena_strndup(arena, start, len), .line = line, .col = col };
     list->items[list->count] = t;
     list->count = list->count + 1;
 }
 
-TokenList ce_lex(const char *src_ptr, const char *filename, int *err_count) {
+TokenList ce_lex(CeArena *arena, const char *src_ptr, const char *filename, int *err_count) {
     TokenList list = { .items = NULL, .count = 0, .cap = 0 };
     const []char src = span_from(src_ptr, strlen(src_ptr));
     size_t i = 0;
@@ -138,7 +138,7 @@ TokenList ce_lex(const char *src_ptr, const char *filename, int *err_count) {
             }
             size_t plen = i - start;
             while (plen > 0 && src[start + plen - 1] == '\r') plen -= 1;
-            push_tok(&list, TOK_PREPROC, src.ptr + start, plen, start_line, start_col);
+            push_tok(arena, &list, TOK_PREPROC, src.ptr + start, plen, start_line, start_col);
             continue;
         }
 
@@ -153,7 +153,7 @@ TokenList ce_lex(const char *src_ptr, const char *filename, int *err_count) {
                 col += 1;
             }
             TokenKind kind = lookup_keyword(src.ptr + start, i - start);
-            push_tok(&list, kind, src.ptr + start, i - start, start_line, start_col);
+            push_tok(arena, &list, kind, src.ptr + start, i - start, start_line, start_col);
             continue;
         }
 
@@ -188,7 +188,7 @@ TokenList ce_lex(const char *src_ptr, const char *filename, int *err_count) {
                 i += 1;
                 col += 1;
             }
-            push_tok(&list, is_float ? TOK_FLOAT_LIT : TOK_INT_LIT, src.ptr + start, i - start, start_line, start_col);
+            push_tok(arena, &list, is_float ? TOK_FLOAT_LIT : TOK_INT_LIT, src.ptr + start, i - start, start_line, start_col);
             continue;
         }
 
@@ -215,7 +215,7 @@ TokenList ce_lex(const char *src_ptr, const char *filename, int *err_count) {
                 i += 1;
                 col += 1;
             }
-            push_tok(&list, TOK_STR_LIT, src.ptr + start, i - start, start_line, start_col);
+            push_tok(arena, &list, TOK_STR_LIT, src.ptr + start, i - start, start_line, start_col);
             continue;
         }
 
@@ -237,25 +237,25 @@ TokenList ce_lex(const char *src_ptr, const char *filename, int *err_count) {
                 i += 1;
                 col += 1;
             }
-            push_tok(&list, TOK_CHAR_LIT, src.ptr + start, i - start, start_line, start_col);
+            push_tok(arena, &list, TOK_CHAR_LIT, src.ptr + start, i - start, start_line, start_col);
             continue;
         }
 
         /* 3-char operators */
         if (c == '.' && i + 2 < src.len && src[i + 1] == '.' && src[i + 2] == '.') {
-            push_tok(&list, TOK_ELLIPSIS, "...", 3, start_line, start_col);
+            push_tok(arena, &list, TOK_ELLIPSIS, "...", 3, start_line, start_col);
             i += 3;
             col += 3;
             continue;
         }
         if (c == '<' && i + 2 < src.len && src[i + 1] == '<' && src[i + 2] == '=') {
-            push_tok(&list, TOK_SHL_EQ, "<<=", 3, start_line, start_col);
+            push_tok(arena, &list, TOK_SHL_EQ, "<<=", 3, start_line, start_col);
             i += 3;
             col += 3;
             continue;
         }
         if (c == '>' && i + 2 < src.len && src[i + 1] == '>' && src[i + 2] == '=') {
-            push_tok(&list, TOK_SHR_EQ, ">>=", 3, start_line, start_col);
+            push_tok(arena, &list, TOK_SHR_EQ, ">>=", 3, start_line, start_col);
             i += 3;
             col += 3;
             continue;
@@ -288,7 +288,7 @@ TokenList ce_lex(const char *src_ptr, const char *filename, int *err_count) {
             else if (c == '>' && n == '>') k2 = TOK_SHR;
 
             if (k2 != TOK_EOF) {
-                push_tok(&list, k2, src.ptr + i, 2, start_line, start_col);
+                push_tok(arena, &list, k2, src.ptr + i, 2, start_line, start_col);
                 i += 2;
                 col += 2;
                 continue;
@@ -325,7 +325,7 @@ TokenList ce_lex(const char *src_ptr, const char *filename, int *err_count) {
             default: break;
         }
         if (k1 != TOK_EOF) {
-            push_tok(&list, k1, src.ptr + i, 1, start_line, start_col);
+            push_tok(arena, &list, k1, src.ptr + i, 1, start_line, start_col);
             i += 1;
             col += 1;
             continue;
@@ -337,6 +337,6 @@ TokenList ce_lex(const char *src_ptr, const char *filename, int *err_count) {
         col += 1;
     }
 
-    push_tok(&list, TOK_EOF, "", 0, line, col);
+    push_tok(arena, &list, TOK_EOF, "", 0, line, col);
     return list;
 }
