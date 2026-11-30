@@ -65,6 +65,7 @@ typedef enum {
     TOK_KW_CHOICE,
     TOK_KW_BOUNDARY,
     TOK_KW_IMPORT,
+    TOK_KW_DEFER,
     TOK_KW_FORGET,
     TOK_KW_TRANSITION,
     TOK_KW_TYPE,
@@ -272,6 +273,7 @@ typedef enum {
     STMT_CONTINUE,
     STMT_GOTO,
     STMT_LABEL,
+    STMT_DEFER,
     STMT_FORGET,
     STMT_EMPTY
 } StmtKind;
@@ -353,6 +355,9 @@ struct Stmt {
             char *label;
             Stmt *stmt; /* may be NULL */
         } label_s;
+        struct {
+            Stmt *body;
+        } defer_s;
         struct {
             Expr *target;
         } forget_s;

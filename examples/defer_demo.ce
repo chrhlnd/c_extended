@@ -1,0 +1,67 @@
+#include <stdio.h>
+
+extern int printf(const char *fmt, ...);
+
+linear struct Handle {
+    int id;
+};
+
+static int g_closed_count = 0;
+
+Handle open_handle(int id) {
+    printf("  open #%d\n", id);
+    return Handle { .id = id };
+}
+
+void close_handle(Handle h) {
+    printf("  close #%d\n", h.id);
+    g_closed_count = g_closed_count + 1;
+    forget(h);
+}
+
+int test_early_return(int fail_at) {
+    Handle h1 = open_handle(1);
+    defer close_handle(h1);
+
+    if (fail_at == 1) {
+        return -1; /* automatically closes #1 */
+    }
+
+    Handle h2 = open_handle(2);
+    defer close_handle(h2);
+
+    /* Inner block-scoped defer: runs BEFORE h2/h1! */
+    {
+        Handle inner = open_handle(99);
+        defer close_handle(inner);
+        printf("  inside inner block\n");
+    }
+
+    if (fail_at == 2) {
+        return -2; /* automatically closes #2 then #1 (LIFO) */
+    }
+
+    return 0; /* closes #2 then #1 */
+}
+
+int test_loop_defer(void) {
+    for (int i = 0; i < 3; i = i + 1) {
+        Handle h = open_handle(10 + i);
+        defer close_handle(h);
+        if (i == 1) {
+            break; /* closes #11 cleanly before breaking */
+        }
+    }
+    return 0;
+}
+
+boundary int main(void) {
+    printf("--- Early return (fail_at=2) ---\n");
+    int r1 = test_early_return(2);
+
+    printf("\n--- Loop break with block-scoped defer ---\n");
+    int r2 = test_loop_defer();
+
+    printf("\nClosed handles: %d (expected 5)\n", g_closed_count);
+    return (r1 == -2 && r2 == 0 && g_closed_count == 5) ? 0 : 1;
+}

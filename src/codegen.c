@@ -1,10 +1,31 @@
 #include "ce.h"
 
 typedef struct {
+    const Stmt *stmt;
+    int scope_depth;
+} CgDefer;
+
+typedef struct {
+    int scope_depth;
+    bool is_switch;
+} CgCtrl;
+
+typedef struct {
     FILE *out;
     const char *filename;
     int indent;
     int temp_id;
+
+    const TypeRef *cur_ret_type;
+    int scope_depth;
+
+    CgDefer *defers;
+    size_t defer_count;
+    size_t defer_cap;
+
+    CgCtrl *ctrls;
+    size_t ctrl_count;
+    size_t ctrl_cap;
 } Codegen;
 
 static void emit_indent(Codegen *cg) {
@@ -205,6 +226,28 @@ static void emit_expr(Codegen *cg, const Expr *e) {
     }
 }
 
+static bool stmt_terminates(const Stmt *s) {
+    if (!s) return false;
+    return s->kind == STMT_RETURN || s->kind == STMT_BREAK ||
+           s->kind == STMT_CONTINUE || s->kind == STMT_GOTO;
+}
+
+static void cg_emit_defers(Codegen *cg, int min_depth) {
+    size_t saved = cg->defer_count;
+    for (int i = (int)saved - 1; i >= 0; i--) {
+        if (cg->defers[i].scope_depth < min_depth) break;
+        emit_stmt(cg, cg->defers[i].stmt);
+    }
+}
+
+static bool cg_has_defers(const Codegen *cg, int min_depth) {
+    for (int i = (int)cg->defer_count - 1; i >= 0; i--) {
+        if (cg->defers[i].scope_depth < min_depth) break;
+        return true;
+    }
+    return false;
+}
+
 static void emit_stmt(Codegen *cg, const Stmt *s) {
     if (!s) return;
     switch (s->kind) {
@@ -213,17 +256,28 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
             fputs(";\n", cg->out);
             break;
 
-        case STMT_BLOCK:
+        case STMT_BLOCK: {
             emit_indent(cg);
             fputs("{\n", cg->out);
             cg->indent++;
+            cg->scope_depth++;
+            bool terminated = false;
             for (size_t i = 0; i < s->u.block.count; i++) {
                 emit_stmt(cg, s->u.block.stmts[i]);
+                if (stmt_terminates(s->u.block.stmts[i])) terminated = true;
             }
+            if (!terminated) {
+                cg_emit_defers(cg, cg->scope_depth);
+            }
+            while (cg->defer_count > 0 && cg->defers[cg->defer_count - 1].scope_depth == cg->scope_depth) {
+                cg->defer_count--;
+            }
+            cg->scope_depth--;
             cg->indent--;
             emit_indent(cg);
             fputs("}\n", cg->out);
             break;
+        }
 
         case STMT_VAR_DECL:
             emit_indent(cg);
@@ -240,6 +294,12 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
             emit_expr(cg, s->u.expr_s.expr);
             fputs(";\n", cg->out);
             break;
+
+        case STMT_DEFER: {
+            CgDefer d = { s->u.defer_s.body, cg->scope_depth };
+            DA_PUSH(cg->defers, cg->defer_count, cg->defer_cap, d);
+            break;
+        }
 
         case STMT_FORGET:
             emit_indent(cg);
@@ -261,15 +321,19 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
             }
             break;
 
-        case STMT_WHILE:
+        case STMT_WHILE: {
             emit_indent(cg);
             fputs("while (", cg->out);
             emit_expr(cg, s->u.while_s.cond);
             fputs(")\n", cg->out);
+            CgCtrl ctrl = { cg->scope_depth + 1, false };
+            DA_PUSH(cg->ctrls, cg->ctrl_count, cg->ctrl_cap, ctrl);
             emit_stmt(cg, s->u.while_s.body);
+            cg->ctrl_count--;
             break;
+        }
 
-        case STMT_FOR:
+        case STMT_FOR: {
             emit_indent(cg);
             fputs("for (", cg->out);
             if (s->u.for_s.init) {
@@ -288,8 +352,12 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
             fputs("; ", cg->out);
             if (s->u.for_s.post) emit_expr(cg, s->u.for_s.post);
             fputs(")\n", cg->out);
+            CgCtrl ctrl = { cg->scope_depth + 1, false };
+            DA_PUSH(cg->ctrls, cg->ctrl_count, cg->ctrl_cap, ctrl);
             emit_stmt(cg, s->u.for_s.body);
+            cg->ctrl_count--;
             break;
+        }
 
         case STMT_SWITCH: {
             if (s->u.switch_s.is_choice_switch) {
@@ -318,6 +386,9 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
                         fprintf(cg->out, "case %s_%s: {\n", sc->resolved_choice_name, sc->variant_name);
                     }
                     cg->indent++;
+                    cg->scope_depth++;
+                    CgCtrl ctrl = { cg->scope_depth, true };
+                    DA_PUSH(cg->ctrls, cg->ctrl_count, cg->ctrl_cap, ctrl);
 
                     for (size_t b = 0; b < sc->binding_count; b++) {
                         emit_indent(cg);
@@ -327,9 +398,19 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
                         emit_indent(cg);
                         fprintf(cg->out, "(void)%s;\n", sc->bindings[b]);
                     }
+                    bool case_term = false;
                     for (size_t j = 0; j < sc->stmt_count; j++) {
                         emit_stmt(cg, sc->stmts[j]);
+                        if (stmt_terminates(sc->stmts[j])) case_term = true;
                     }
+                    if (!case_term) {
+                        cg_emit_defers(cg, cg->scope_depth);
+                    }
+                    while (cg->defer_count > 0 && cg->defers[cg->defer_count - 1].scope_depth == cg->scope_depth) {
+                        cg->defer_count--;
+                    }
+                    cg->ctrl_count--;
+                    cg->scope_depth--;
 
                     cg->indent--;
                     emit_indent(cg);
@@ -377,21 +458,57 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
         }
 
         case STMT_RETURN:
-            emit_indent(cg);
-            fputs("return", cg->out);
-            if (s->u.ret_s.expr) {
-                fputc(' ', cg->out);
-                emit_expr(cg, s->u.ret_s.expr);
+            if (cg_has_defers(cg, 0)) {
+                emit_indent(cg);
+                fputs("{\n", cg->out);
+                cg->indent++;
+                if (s->u.ret_s.expr && cg->cur_ret_type) {
+                    int tid = ++cg->temp_id;
+                    char rname[32];
+                    snprintf(rname, sizeof(rname), "__ce_ret_%d", tid);
+                    emit_indent(cg);
+                    emit_type_and_name(cg, cg->cur_ret_type, rname);
+                    fputs(" = ", cg->out);
+                    emit_expr(cg, s->u.ret_s.expr);
+                    fputs(";\n", cg->out);
+                    cg_emit_defers(cg, 0);
+                    emit_indent(cg);
+                    fprintf(cg->out, "return %s;\n", rname);
+                } else {
+                    cg_emit_defers(cg, 0);
+                    emit_indent(cg);
+                    fputs("return;\n", cg->out);
+                }
+                cg->indent--;
+                emit_indent(cg);
+                fputs("}\n", cg->out);
+            } else {
+                emit_indent(cg);
+                fputs("return", cg->out);
+                if (s->u.ret_s.expr) {
+                    fputc(' ', cg->out);
+                    emit_expr(cg, s->u.ret_s.expr);
+                }
+                fputs(";\n", cg->out);
             }
-            fputs(";\n", cg->out);
             break;
 
         case STMT_BREAK:
+            if (cg->ctrl_count > 0) {
+                int min_d = cg->ctrls[cg->ctrl_count - 1].scope_depth;
+                cg_emit_defers(cg, min_d);
+            }
             emit_indent(cg);
             fputs("break;\n", cg->out);
             break;
 
         case STMT_CONTINUE:
+            for (int k = (int)cg->ctrl_count - 1; k >= 0; k--) {
+                if (!cg->ctrls[k].is_switch) {
+                    cg_emit_defers(cg, cg->ctrls[k].scope_depth);
+                    break;
+                }
+            }
             emit_indent(cg);
             fputs("continue;\n", cg->out);
             break;
@@ -547,7 +664,12 @@ static void emit_decl(Codegen *cg, const Decl *d) {
             if (d->u.func_d.body) {
                 fputc('\n', cg->out);
                 cg->indent = 0;
+                cg->cur_ret_type = d->u.func_d.ret_type;
+                cg->scope_depth = 0;
+                cg->defer_count = 0;
+                cg->ctrl_count = 0;
                 emit_stmt(cg, d->u.func_d.body);
+                cg->cur_ret_type = NULL;
                 fputc('\n', cg->out);
             } else {
                 fputs(";\n\n", cg->out);

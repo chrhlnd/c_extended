@@ -11,7 +11,8 @@ $examples = @(
     @{ File = "examples/arena_demo.ce";   Libs = @() },
     @{ File = "examples/winsock_demo.ce"; Libs = @("-lws2_32") },
     @{ File = "examples/session_demo.ce"; Libs = @() },
-    @{ File = "examples/vec_demo.ce";     Libs = @() }
+    @{ File = "examples/vec_demo.ce";     Libs = @() },
+    @{ File = "examples/defer_demo.ce";   Libs = @() }
 )
 foreach ($ex in $examples) {
     $path = $ex.File
@@ -85,7 +86,8 @@ $negTests = @(
     @{ File = "tests/err_mod_forge_struct.ce";     Expect = "cannot construct linear struct 'Arena' outside its defining module" },
     @{ File = "tests/err_mod_forget.ce";           Expect = "cannot call forget() on linear struct 'Arena' outside its defining module" },
     @{ File = "tests/err_mod_transition.ce";       Expect = "cannot call transition() on linear struct 'Arena' outside its defining module" },
-    @{ File = "tests/err_short_circuit.ce";        Expect = "short-circuit '&&'" }
+    @{ File = "tests/err_short_circuit.ce";        Expect = "short-circuit '&&'" },
+    @{ File = "tests/err_defer_double_consume.ce"; Expect = "double consume of linear variable 'h'" }
 )
 
 $ErrorActionPreference = "Continue"

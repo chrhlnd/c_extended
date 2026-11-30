@@ -95,6 +95,11 @@ typedef struct {
 } LabelRecord;
 
 typedef struct {
+    Stmt *stmt;
+    int scope_depth;
+} DeferEntry;
+
+typedef struct {
     const char *filename;
     const char *source;
     int err_count;
@@ -129,6 +134,10 @@ typedef struct {
     LabelRecord *labels;
     size_t label_count;
     size_t label_cap;
+
+    DeferEntry *defers;
+    size_t defer_count;
+    size_t defer_cap;
 
     /* Interned '?name' state variables (up to 26) */
     char *state_var_names[26];
@@ -441,9 +450,23 @@ static void check_scope_leaks(Checker *c, const FlowState *fs, int min_depth, in
     }
 }
 
-static void pop_scope(Checker *c, const FlowState *fs, int line, const char *reason) {
+static void check_stmt(Checker *c, Stmt *s, FlowState *fs);
+
+static void run_defers_down_to(Checker *c, FlowState *fs, int min_depth) {
+    size_t saved_count = c->defer_count;
+    for (int i = (int)saved_count - 1; i >= 0; i--) {
+        if (c->defers[i].scope_depth < min_depth) break;
+        check_stmt(c, c->defers[i].stmt, fs);
+    }
+}
+
+static void pop_scope(Checker *c, FlowState *fs, int line, const char *reason) {
     if (!fs->terminated) {
+        run_defers_down_to(c, fs, c->scope_depth);
         check_scope_leaks(c, fs, c->scope_depth, line, reason);
+    }
+    while (c->defer_count > 0 && c->defers[c->defer_count - 1].scope_depth == c->scope_depth) {
+        c->defer_count--;
     }
     for (size_t i = 0; i < c->var_count; i++) {
         if (c->vars[i].scope_depth == c->scope_depth) {
@@ -1258,6 +1281,12 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
             return;
         }
 
+        case STMT_DEFER: {
+            DeferEntry de = { s->u.defer_s.body, c->scope_depth };
+            DA_PUSH(c->defers, c->defer_count, c->defer_cap, de);
+            return;
+        }
+
         case STMT_FORGET: {
             Expr *tgt = s->u.forget_s.target;
             if (tgt->kind != EXPR_IDENT) {
@@ -1504,6 +1533,7 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
                     consume_val(c, &rv, fs, ret_mask, ret_ts, s->line, "return");
                 }
             }
+            run_defers_down_to(c, fs, 0);
             check_scope_leaks(c, fs, 0, s->line, "return");
             fs->terminated = true;
             return;
@@ -1515,6 +1545,7 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
                 return;
             }
             ControlCtx *ctx = &c->ctx_stack[c->ctx_count - 1];
+            run_defers_down_to(c, fs, ctx->loop_scope_depth);
             check_scope_leaks(c, fs, ctx->loop_scope_depth, s->line, "break");
             FlowState snap = flow_clone(fs);
             DA_PUSH(ctx->break_states, ctx->break_count, ctx->break_cap, snap);
@@ -1531,6 +1562,7 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
                 return;
             }
             ControlCtx *ctx = &c->ctx_stack[k];
+            run_defers_down_to(c, fs, ctx->loop_scope_depth);
             check_scope_leaks(c, fs, ctx->loop_scope_depth, s->line, "continue");
             FlowState snap = flow_clone(fs);
             DA_PUSH(ctx->cont_states, ctx->cont_count, ctx->cont_cap, snap);
@@ -1595,6 +1627,7 @@ static void check_function(Checker *c, Decl *fd) {
     c->ctx_count = 0;
     c->goto_count = 0;
     c->label_count = 0;
+    c->defer_count = 0;
     c->called_choice_fn = false;
 
     FlowState fs = {0};

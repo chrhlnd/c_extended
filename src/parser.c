@@ -781,6 +781,11 @@ static Stmt *parse_stmt(Parser *p) {
         expect(p, TOK_SEMI, "';' after goto");
         return s;
     }
+    if (match(p, TOK_KW_DEFER)) {
+        Stmt *s = new_stmt(STMT_DEFER, t);
+        s->u.defer_s.body = parse_stmt(p);
+        return s;
+    }
     if (match(p, TOK_KW_FORGET)) {
         Stmt *s = new_stmt(STMT_FORGET, t);
         expect(p, TOK_LPAREN, "'(' after forget");
