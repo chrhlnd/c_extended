@@ -1,0 +1,16 @@
+linear struct GpuDevice { int id; };
+linear struct GpuPipeline { int id; };
+
+GpuDevice gpu_open(void) { return GpuDevice{ .id = 1 }; }
+void gpu_destroy(GpuDevice dev) { forget(dev); }
+GpuPipeline pipe_open(void) { return GpuPipeline{ .id = 2 }; }
+GpuDevice pipe_release(GpuDevice dev, GpuPipeline p) { forget(p); return dev; }
+
+int main(void) {
+    GpuDevice dev = gpu_open();
+    GpuPipeline p = pipe_open();
+    /* WRONG LIFO ORDER: gpu_destroy runs before pipe_release! */
+    defer dev = pipe_release(dev, p);
+    defer gpu_destroy(dev);
+    return 0;
+}

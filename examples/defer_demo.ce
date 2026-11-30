@@ -124,6 +124,85 @@ boundary int test_nested_choice_defer(int fail_b) {
     }
 }
 
+/* =========================================================================
+ * Issue #5: LIFO defer with parent-child re-binding & typestate transitions
+ * ========================================================================= */
+linear struct SdlWin<Unclaimed, Claimed> { int id; };
+linear struct GpuDev { int id; };
+linear struct GpuPipe { int id; };
+
+SdlWin<Unclaimed> win_create(int id) { return SdlWin<Unclaimed>{ .id = id }; }
+SdlWin<Claimed> win_claim_plain(SdlWin<Unclaimed> w) { return transition(w, SdlWin<Claimed>); }
+SdlWin<Unclaimed> win_release_plain(SdlWin<Claimed> w) { return transition(w, SdlWin<Unclaimed>); }
+void win_destroy(SdlWin<Unclaimed> w) {
+    printf("  win_destroy #%d\n", w.id);
+    g_closed_count = g_closed_count + 1;
+    forget(w);
+}
+
+GpuDev dev_create(int id) { return GpuDev{ .id = id }; }
+void dev_destroy(GpuDev d) {
+    printf("  dev_destroy #%d\n", d.id);
+    g_closed_count = g_closed_count + 1;
+    forget(d);
+}
+
+linear choice {
+    Ok { GpuDev dev; SdlWin<Claimed> win; };
+}
+dev_claim_win(GpuDev dev, SdlWin<Unclaimed> win) {
+    return Ok { .dev = dev, .win = transition(win, SdlWin<Claimed>) };
+}
+
+linear choice {
+    Ok { GpuDev dev; SdlWin<Unclaimed> win; };
+}
+dev_release_win(GpuDev dev, SdlWin<Claimed> win) {
+    printf("  dev_release_win #%d\n", win.id);
+    return Ok { .dev = dev, .win = transition(win, SdlWin<Unclaimed>) };
+}
+
+linear choice {
+    Ok    { GpuDev dev; GpuPipe pipe; };
+    Error { GpuDev dev; };
+}
+dev_make_pipe(GpuDev dev, int id, int fail) {
+    if (fail) return Error { .dev = dev };
+    return Ok { .dev = dev, .pipe = GpuPipe{ .id = id } };
+}
+GpuDev dev_drop_pipe(GpuDev dev, GpuPipe p) {
+    printf("  dev_drop_pipe #%d\n", p.id);
+    g_closed_count = g_closed_count + 1;
+    forget(p);
+    return dev;
+}
+
+boundary int test_lifo_parent_child_defer(int fail_pipe) {
+    /* Also verify plain-assignment typestate transition + defer */
+    SdlWin<Unclaimed> w0 = win_create(300);
+    defer win_destroy(w0);
+    w0 = win_claim_plain(w0);
+    defer w0 = win_release_plain(w0);
+
+    /* Zero-aliasing parent/child LIFO teardown via multi-bind + single-bind defer */
+    SdlWin<Unclaimed> win = win_create(301);
+    defer win_destroy(win);
+
+    GpuDev dev = dev_create(302);
+    defer dev_destroy(dev);
+
+    Ok(dev, win) = dev_claim_win(dev, win);
+    defer Ok(dev, win) = dev_release_win(dev, win);
+
+    Ok(dev, pipe) = dev_make_pipe(dev, 303, fail_pipe) else {
+        case Error(dev):
+            return 2;
+    };
+    defer dev = dev_drop_pipe(dev, pipe);
+
+    return 0;
+}
+
 boundary int main(void) {
     printf("--- Early return (fail_at=2) ---\n");
     int r1 = test_early_return(2);
@@ -139,8 +218,12 @@ boundary int main(void) {
     int n1 = test_nested_choice_defer(0);
     int n2 = test_nested_choice_defer(1);
 
-    printf("\nClosed handles: %d (expected 8), commits=%d, rollbacks=%d\n",
+    printf("\n--- LIFO parent-child defer + typestate re-bind (Issue #5) ---\n");
+    int l1 = test_lifo_parent_child_defer(0);
+    int l2 = test_lifo_parent_child_defer(1);
+
+    printf("\nClosed handles: %d (expected 15), commits=%d, rollbacks=%d\n",
            g_closed_count, g_commits, g_rollbacks);
     return (r1 == -2 && r2 == 0 && t1 == -1 && t2 == 0 && n1 == 0 && n2 == 2 &&
-            g_closed_count == 8 && g_commits == 1 && g_rollbacks == 1) ? 0 : 1;
+            l1 == 0 && l2 == 2 && g_closed_count == 15 && g_commits == 1 && g_rollbacks == 1) ? 0 : 1;
 }

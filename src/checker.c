@@ -755,7 +755,7 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                                 "cannot overwrite live linear variable '%s' without consuming it first",
                                 v->name);
                 }
-                consume_val(c, &rv, fs, v->declared_mask, v->tsym, e->line, "assignment");
+                consume_val(c, &rv, fs, 0, v->tsym, e->line, "assignment");
                 fs->slots[lhs_idx].status = VSTATE_LIVE;
                 fs->slots[lhs_idx].state_mask = rv.state_mask ? rv.state_mask : v->declared_mask;
                 fs->slots[lhs_idx].field_live_mask = struct_linear_fields_mask(c, v->tsym);
