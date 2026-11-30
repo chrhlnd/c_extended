@@ -1,0 +1,9 @@
+linear struct Handle { int fd; };
+struct Pair { Handle a; Handle b; };
+extern void close_h(Handle h);
+extern void take_pair(Pair p);
+
+void bad(Pair p) {
+    close_h(p.a);
+    take_pair(p); /* ERROR: p is partially moved (missing p.a) */
+}

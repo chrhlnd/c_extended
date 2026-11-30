@@ -57,7 +57,8 @@ typedef struct {
 
 typedef struct {
     VarStatus status;
-    uint64_t state_mask; /* current typestate bitmask when LIVE */
+    uint64_t state_mask;      /* current typestate bitmask when LIVE */
+    uint64_t field_live_mask; /* bitmask of currently live linear fields for structs */
     int consumed_line;
 } SlotState;
 
@@ -140,7 +141,8 @@ typedef struct {
     bool is_linear;
     uint64_t state_mask;
     StateSubst subst;
-    int var_idx; /* >= 0 if direct reference to a local VarSlot, else -1 */
+    int var_idx;   /* >= 0 if direct reference to a local VarSlot, else -1 */
+    int field_idx; /* >= 0 if direct linear field access var.field, else -1 */
 } ExprVal;
 
 /* =========================================================================
@@ -293,6 +295,29 @@ static bool is_type_linear(Checker *c, const TypeRef *tr, bool explicit_linear_r
     return tr->pointer_depth == 0;
 }
 
+static uint64_t struct_linear_fields_mask(Checker *c, const TypeSym *ts) {
+    if (!ts || ts->kind != TSYM_STRUCT || !ts->decl) return 0;
+    uint64_t mask = 0;
+    size_t n = ts->decl->u.struct_d.field_count;
+    if (n > 64) n = 64;
+    for (size_t i = 0; i < n; i++) {
+        if (is_type_linear(c, ts->decl->u.struct_d.fields[i].type, false)) {
+            mask |= (1ULL << i);
+        }
+    }
+    return mask;
+}
+
+static int struct_find_field(const TypeSym *ts, const char *fname) {
+    if (!ts || ts->kind != TSYM_STRUCT || !ts->decl || !fname) return -1;
+    for (size_t i = 0; i < ts->decl->u.struct_d.field_count; i++) {
+        if (strcmp(ts->decl->u.struct_d.fields[i].name, fname) == 0) {
+            return (int)i;
+        }
+    }
+    return -1;
+}
+
 /* =========================================================================
  * FlowState Helpers
  * ========================================================================= */
@@ -319,6 +344,7 @@ static void flow_grow(FlowState *fs, size_t new_count) {
     for (size_t i = fs->count; i < new_count; i++) {
         fs->slots[i].status = VSTATE_UNINIT;
         fs->slots[i].state_mask = 0;
+        fs->slots[i].field_live_mask = 0;
         fs->slots[i].consumed_line = 0;
     }
     fs->count = new_count;
@@ -341,6 +367,7 @@ static int add_var_slot(Checker *c, FlowState *fs, const char *name, TypeRef *ty
     flow_grow(fs, c->var_count);
     fs->slots[idx].status = init_status;
     fs->slots[idx].state_mask = init_mask;
+    fs->slots[idx].field_live_mask = (init_status == VSTATE_LIVE) ? struct_linear_fields_mask(c, vs.tsym) : 0;
     fs->slots[idx].consumed_line = 0;
     return idx;
 }
@@ -360,7 +387,16 @@ static void check_scope_leaks(Checker *c, const FlowState *fs, int min_depth, in
         if (v->scope_depth < min_depth) continue;
         if (!v->is_linear || v->is_borrowed) continue;
         if (fs->slots[i].status == VSTATE_LIVE) {
-            if (v->tsym && v->tsym->state_count > 0) {
+            uint64_t full = struct_linear_fields_mask(c, v->tsym);
+            if (full != 0 && fs->slots[i].field_live_mask != full) {
+                /* Report each still-live linear field of partially-consumed struct */
+                for (size_t f = 0; f < v->tsym->decl->u.struct_d.field_count && f < 64; f++) {
+                    if (fs->slots[i].field_live_mask & (1ULL << f)) {
+                        check_error(c, line, "linear field '%s.%s' leaked at %s",
+                                    v->name, v->tsym->decl->u.struct_d.fields[f].name, reason);
+                    }
+                }
+            } else if (v->tsym && v->tsym->state_count > 0) {
                 char sbuf[128];
                 format_state_mask(c, v->tsym, fs->slots[i].state_mask, sbuf, sizeof(sbuf));
                 check_error(c, line, "linear variable '%s' (state %s<%s>) leaked at %s",
@@ -398,6 +434,10 @@ static void verify_states_match(Checker *c, const FlowState *a, const FlowState 
             check_error(c, line,
                         "inconsistent linear state for '%s' at %s (live on one path, consumed/uninit on another)",
                         v->name, context);
+        } else if (sa.status == VSTATE_LIVE && sa.field_live_mask != sb.field_live_mask) {
+            check_error(c, line,
+                        "inconsistent linear field state for '%s' at %s (field consumed on one path but not another)",
+                        v->name, context);
         } else if (sa.status == VSTATE_LIVE && sa.state_mask != sb.state_mask) {
             char ba[128], bb[128];
             format_state_mask(c, v->tsym, sa.state_mask, ba, sizeof(ba));
@@ -423,6 +463,34 @@ static void consume_val(Checker *c, const ExprVal *val, FlowState *fs,
                     what, expected_tsym->name, val->tsym->name);
         return;
     }
+    if (val->var_idx >= 0 && val->field_idx >= 0) {
+        /* Consuming a single linear field of a struct: var.field */
+        VarSlot *v = &c->vars[val->var_idx];
+        SlotState *st = &fs->slots[val->var_idx];
+        const char *fname = v->tsym->decl->u.struct_d.fields[val->field_idx].name;
+        uint64_t fbit = 1ULL << val->field_idx;
+        if (st->status == VSTATE_CONSUMED || (st->field_live_mask & fbit) == 0) {
+            check_error(c, line, "double consume of linear field '%s.%s'", v->name, fname);
+            return;
+        }
+        if (st->status == VSTATE_UNINIT) {
+            check_error(c, line, "cannot consume field '%s.%s' of uninitialized variable", v->name, fname);
+            return;
+        }
+        if (expected_mask != 0 && (val->state_mask & ~expected_mask) != 0) {
+            char got[128], exp[128];
+            format_state_mask(c, val->tsym, val->state_mask, got, sizeof(got));
+            format_state_mask(c, val->tsym, expected_mask, exp, sizeof(exp));
+            check_error(c, line, "wrong typestate for '%s.%s' in %s: expected %s<%s>, got %s<%s>",
+                        v->name, fname, what, val->tsym->name, exp, val->tsym->name, got);
+        }
+        st->field_live_mask &= ~fbit;
+        if (st->field_live_mask == 0) {
+            st->status = VSTATE_CONSUMED;
+            st->consumed_line = line;
+        }
+        return;
+    }
     if (val->var_idx >= 0) {
         VarSlot *v = &c->vars[val->var_idx];
         SlotState *st = &fs->slots[val->var_idx];
@@ -435,6 +503,18 @@ static void consume_val(Checker *c, const ExprVal *val, FlowState *fs,
             check_error(c, line, "cannot consume uninitialized linear variable '%s'", v->name);
             return;
         }
+        uint64_t full = struct_linear_fields_mask(c, v->tsym);
+        if (full != 0 && st->field_live_mask != full) {
+            uint64_t missing = full & ~st->field_live_mask;
+            for (size_t f = 0; f < v->tsym->decl->u.struct_d.field_count && f < 64; f++) {
+                if (missing & (1ULL << f)) {
+                    check_error(c, line, "cannot consume partially-moved struct '%s' (missing field '%s.%s')",
+                                v->name, v->name, v->tsym->decl->u.struct_d.fields[f].name);
+                    break;
+                }
+            }
+            return;
+        }
         if (expected_mask != 0 && (st->state_mask & ~expected_mask) != 0) {
             char got[128], exp[128];
             format_state_mask(c, v->tsym, st->state_mask, got, sizeof(got));
@@ -443,6 +523,7 @@ static void consume_val(Checker *c, const ExprVal *val, FlowState *fs,
                         v->name, what, v->tsym->name, exp, v->tsym->name, got);
         }
         st->status = VSTATE_CONSUMED;
+        st->field_live_mask = 0;
         st->consumed_line = line;
     } else if (expected_mask != 0 && (val->state_mask & ~expected_mask) != 0) {
         char got[128], exp[128];
@@ -456,6 +537,7 @@ static void consume_val(Checker *c, const ExprVal *val, FlowState *fs,
 static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
     ExprVal res = {0};
     res.var_idx = -1;
+    res.field_idx = -1;
     if (!e) return res;
 
     switch (e->kind) {
@@ -519,7 +601,37 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
         }
 
         case EXPR_ASSIGN: {
-            /* Do NOT trigger use-of-consumed error on LHS identifier before checking overwrite! */
+            /* Case 1: Assigning to a linear struct field: sess.reader = r; */
+            if (e->u.assign.lhs->kind == EXPR_MEMBER &&
+                !e->u.assign.lhs->u.member.is_arrow &&
+                e->u.assign.lhs->u.member.obj->kind == EXPR_IDENT) {
+                int lhs_idx = find_var_slot(c, e->u.assign.lhs->u.member.obj->u.lit);
+                if (lhs_idx >= 0 && c->vars[lhs_idx].tsym && c->vars[lhs_idx].tsym->kind == TSYM_STRUCT) {
+                    VarSlot *v = &c->vars[lhs_idx];
+                    int fidx = struct_find_field(v->tsym, e->u.assign.lhs->u.member.member);
+                    if (fidx >= 0) {
+                        FieldDecl *fd = &v->tsym->decl->u.struct_d.fields[fidx];
+                        if (is_type_linear(c, fd->type, false)) {
+                            ExprVal rv = check_expr(c, e->u.assign.rhs, fs);
+                            uint64_t fbit = 1ULL << fidx;
+                            if (fs->slots[lhs_idx].status == VSTATE_LIVE &&
+                                (fs->slots[lhs_idx].field_live_mask & fbit) != 0) {
+                                check_error(c, e->line,
+                                            "cannot overwrite live linear field '%s.%s' without consuming it first",
+                                            v->name, fd->name);
+                            }
+                            TypeSym *fts = find_type(c, fd->type->base_name);
+                            uint64_t fmask = resolve_state_mask(c, fd->type, fts, fd->line);
+                            consume_val(c, &rv, fs, fmask, fts, e->line, "field assignment");
+                            fs->slots[lhs_idx].field_live_mask |= fbit;
+                            fs->slots[lhs_idx].status = VSTATE_LIVE;
+                            return res;
+                        }
+                    }
+                }
+            }
+
+            /* Case 2: Assigning to a whole variable (or non-linear lvalue) */
             int lhs_idx = -1;
             if (e->u.assign.lhs->kind == EXPR_IDENT) {
                 lhs_idx = find_var_slot(c, e->u.assign.lhs->u.lit);
@@ -543,6 +655,7 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                 consume_val(c, &rv, fs, v->declared_mask, v->tsym, e->line, "assignment");
                 fs->slots[lhs_idx].status = VSTATE_LIVE;
                 fs->slots[lhs_idx].state_mask = rv.state_mask ? rv.state_mask : v->declared_mask;
+                fs->slots[lhs_idx].field_live_mask = struct_linear_fields_mask(c, v->tsym);
             }
             return res;
         }
@@ -585,6 +698,7 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                 /* Don't pre-error on ident if we'll report double-consume with param context */
                 ExprVal av = {0};
                 av.var_idx = -1;
+                av.field_idx = -1;
                 if (arg->kind == EXPR_IDENT) {
                     int idx = find_var_slot(c, arg->u.lit);
                     if (idx >= 0) {
@@ -646,6 +760,26 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
         }
 
         case EXPR_MEMBER: {
+            if (!e->u.member.is_arrow && e->u.member.obj->kind == EXPR_IDENT) {
+                int idx = find_var_slot(c, e->u.member.obj->u.lit);
+                if (idx >= 0 && c->vars[idx].tsym && c->vars[idx].tsym->kind == TSYM_STRUCT) {
+                    VarSlot *v = &c->vars[idx];
+                    int fidx = struct_find_field(v->tsym, e->u.member.member);
+                    if (fidx >= 0) {
+                        FieldDecl *fd = &v->tsym->decl->u.struct_d.fields[fidx];
+                        if (is_type_linear(c, fd->type, false)) {
+                            TypeSym *fts = find_type(c, fd->type->base_name);
+                            res.type = fd->type;
+                            res.tsym = fts;
+                            res.is_linear = true;
+                            res.state_mask = resolve_state_mask(c, fd->type, fts, fd->line);
+                            res.var_idx = idx;
+                            res.field_idx = fidx;
+                            return res;
+                        }
+                    }
+                }
+            }
             check_expr(c, e->u.member.obj, fs);
             return res;
         }
@@ -733,6 +867,7 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
 
                 ExprVal fv = {0};
                 fv.var_idx = -1;
+                fv.field_idx = -1;
                 if (fi->value->kind == EXPR_IDENT) {
                     int idx = find_var_slot(c, fi->value->u.lit);
                     if (idx >= 0) {
@@ -773,6 +908,7 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
 
             ExprVal tv = {0};
             tv.var_idx = -1;
+            tv.field_idx = -1;
             if (e->u.transition.target->kind == EXPR_IDENT) {
                 int idx = find_var_slot(c, e->u.transition.target->u.lit);
                 if (idx >= 0) {
@@ -1007,6 +1143,7 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
                 Expr *init = s->u.var_decl.init;
                 ExprVal iv = {0};
                 iv.var_idx = -1;
+                iv.field_idx = -1;
                 if (init->kind == EXPR_IDENT) {
                     int idx = find_var_slot(c, init->u.lit);
                     if (idx >= 0) {
@@ -1060,6 +1197,7 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
             }
             ExprVal ev = {0};
             ev.var_idx = idx;
+            ev.field_idx = -1;
             ev.is_linear = true;
             ev.tsym = c->vars[idx].tsym;
             consume_val(c, &ev, fs, 0, NULL, s->line, "forget()");
@@ -1189,6 +1327,7 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
             Expr *scr = s->u.switch_s.scrutinee;
             ExprVal sv = {0};
             sv.var_idx = -1;
+            sv.field_idx = -1;
             if (scr->kind == EXPR_IDENT) {
                 int idx = find_var_slot(c, scr->u.lit);
                 if (idx >= 0) {
@@ -1264,6 +1403,7 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
                 Expr *re = s->u.ret_s.expr;
                 ExprVal rv = {0};
                 rv.var_idx = -1;
+                rv.field_idx = -1;
                 if (re->kind == EXPR_IDENT) {
                     int idx = find_var_slot(c, re->u.lit);
                     if (idx >= 0) {

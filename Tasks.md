@@ -13,16 +13,19 @@
 - [x] **Choice-propagation enforcement + `boundary` keyword**: Any function calling a `choice`-returning function must return a `choice` itself unless explicitly marked `boundary` (for entry points like `main`/`WinMain`, C ABI callbacks, or error sinks). Discarding any `choice` return value is also a compile error.
 - [x] **Split handles backed by a caller-provided `Arena`**: When one underlying OS resource must be split into independent linear handles (e.g., `Socket<Readable>` + `Socket<Writeable>` that can finish in separate contexts/threads):
   > **Pattern Callout (Arena-Backed Shared Control Block):** Uncommon in general, but when two linear handles share one OS handle and close independently, have the caller pass an explicit `Arena<?own>` (e.g., a pre-allocated static buffer `Arena<External>`, or a freelist `Pool` for long-lived servers) to allocate a tiny shared control block (`{ fd, open_halves }`). Higher RAII statically proves each linear half decrements `open_halves` (`2 → 1 → 0`) **exactly once**, so the final close runs once with zero leaks, zero double-close, zero hidden globals, and zero `malloc`. (See [winsock_demo.ce](file:///e:/projects/c_extended/examples/winsock_demo.ce).)
+- [x] **Per-field linear struct tracking (`field_live_mask`)**: Structs holding linear fields are automatically contagiously linear and track liveness per field—supporting direct move-out/put-back (`socket_read(sess.reader); sess.reader = r;`) and full teardown (`close(sess.reader); close(sess.writer);`) with zero new keywords. (See [session_demo.ce](file:///e:/projects/c_extended/examples/session_demo.ce).)
 
 ## 1. Language & Syntax Decisions to Review
-- [ ] **Struct unpacking / partial field consumption**: Define clean syntax for taking apart a `linear struct` that owns multiple linear fields so fields can be consumed individually.
+- [ ] **Linear containers & raw arrays of linear types**:
+  - Currently, a raw C array `Handle arr[4];` is tracked as one unindexed variable and `arr[i]` isn't element-tracked—so `arr[0] = open_h();` / `close_h(arr[i]);` bypasses per-element checking.
+  - Decide on forbidding raw arrays of linear types (`T arr[N]`) in normal code and establishing a clean linear container pattern (`linear struct Vec<Owned, External>` with `push`, O(1) swap-remove `take(i)`, and `destroy`/`release`), plus whether container internals need an explicit trusted/raw move primitive to move linear values in/out of `T *items`.
 - [ ] **Scoping `transition()` and `forget()`**: Decide whether `transition()` / `forget()` should be allowed anywhere or restricted to the module/file that defines the `linear struct`.
 
 ## 2. Checker Hardening & Edge Cases
 - [ ] **Short-circuiting boolean expressions (`&&`, `||`)**: Flag conditional linear consumption inside the RHS of `a && consume_it(x)`.
 - [ ] **Multi-file / shared interface story**: Add a `.ceh` (or `#import "socket.ceh"`) mechanism so `linear struct`, inline `<fn>.Result` prototypes, and `extern` signatures can be shared across `.ce` files.
 - [ ] **Richer diagnostics**: Show the offending source line + caret (`^`) and, for branch-merge mismatches, print both the consumed line and the merge line.
-- [ ] **Contagious linearity tests**: Add explicit tests for structs containing linear structs/choices by value.
+- [x] **Contagious linearity tests**: Covered by [session_demo.ce](file:///e:/projects/c_extended/examples/session_demo.ce) and `tests/err_field_*.ce`.
 
 ## 3. High-Leverage Next Features
 - [x] **Real Winsock2 / POSIX socket demo**: Built [winsock_demo.ce](file:///e:/projects/c_extended/examples/winsock_demo.ce) wrapping real `ws2_32` TCP loopback sockets with a user-preallocated 4 KB static `Arena<External>`, split `Readable`/`Writeable` streams, and linear `WsaCtx`.

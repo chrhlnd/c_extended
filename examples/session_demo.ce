@@ -1,0 +1,98 @@
+#include <stdio.h>
+#include <stddef.h>
+
+extern int printf(const char *fmt, ...);
+
+linear struct Socket<Readable, Writeable, Errored> {
+    int fd;
+    int reads_left;
+};
+
+/* Contagiously linear struct: holds two linear handles + a plain C field */
+struct ClientSession {
+    int id;
+    Socket<Readable>  reader;
+    Socket<Writeable> writer;
+};
+
+linear choice {
+    Data    { Socket<Readable> sock; int bytes; };
+    Errored { Socket<Errored>  sock; int err; };
+}
+socket_read(Socket<Readable> s) {
+    if (s.reads_left <= 0) {
+        return Errored { .sock = transition(s, Socket<Errored>), .err = 104 };
+    }
+    s.reads_left = s.reads_left - 1;
+    return Data { .sock = s, .bytes = 32 };
+}
+
+void socket_close_read(Socket<Readable> s) {
+    printf("[fd %d] read closed\n", s.fd);
+    forget(s);
+}
+
+void socket_close_write(Socket<Writeable> s) {
+    printf("[fd %d] write closed\n", s.fd);
+    forget(s);
+}
+
+void socket_close_err(Socket<Errored> s) {
+    printf("[fd %d] errored handle closed\n", s.fd);
+    forget(s);
+}
+
+/* Teardown consumes both linear fields -> sess is automatically CONSUMED */
+void close_session(ClientSession sess) {
+    printf("Closing session #%d\n", sess.id);
+    socket_close_read(sess.reader);
+    socket_close_write(sess.writer);
+}
+
+/* Partial move-out + put-back on sess.reader */
+linear choice {
+    Ok     { ClientSession sess; int bytes; };
+    Closed { int err; };
+}
+session_read_once(ClientSession sess) {
+    socket_read.Result res = socket_read(sess.reader);
+    switch (res) {
+        case Data(r, n):
+            sess.reader = r; /* put reader back -> sess is whole again! */
+            return Ok { .sess = sess, .bytes = n };
+        case Errored(es, err):
+            socket_close_err(es);
+            socket_close_write(sess.writer); /* consume remaining field */
+            return Closed { .err = err };
+    }
+}
+
+boundary int main(void) {
+    ClientSession s = ClientSession {
+        .id = 7,
+        .reader = Socket<Readable> { .fd = 42, .reads_left = 1 },
+        .writer = Socket<Writeable>{ .fd = 42, .reads_left = 0 }
+    };
+
+    /* First read succeeds -> sess is returned whole */
+    session_read_once.Result r1 = session_read_once(s);
+    switch (r1) {
+        case Closed(err):
+            printf("unexpected close: %d\n", err);
+            return 1;
+        case Ok(s1, n): {
+            printf("Session #%d read %d bytes\n", s1.id, n);
+            /* Second read triggers Errored -> closes both halves cleanly */
+            session_read_once.Result r2 = session_read_once(s1);
+            switch (r2) {
+                case Ok(s2, n2):
+                    (void)n2;
+                    close_session(s2);
+                    return 1;
+                case Closed(err):
+                    printf("Session cleanly closed on error=%d\n", err);
+                    return 0;
+            }
+        }
+    }
+}

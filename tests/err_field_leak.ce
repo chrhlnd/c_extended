@@ -1,0 +1,8 @@
+linear struct Handle { int fd; };
+struct Pair { Handle a; Handle b; };
+extern void close_h(Handle h);
+
+void bad(Pair p) {
+    close_h(p.a);
+    return; /* ERROR: p.b leaked */
+}

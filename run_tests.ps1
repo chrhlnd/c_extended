@@ -9,7 +9,8 @@ Write-Host "=== Positive End-to-End Tests (transpile -> gcc -Wall -Wextra -Werro
 $examples = @(
     @{ File = "examples/socket_demo.ce";  Libs = @() },
     @{ File = "examples/arena_demo.ce";   Libs = @() },
-    @{ File = "examples/winsock_demo.ce"; Libs = @("-lws2_32") }
+    @{ File = "examples/winsock_demo.ce"; Libs = @("-lws2_32") },
+    @{ File = "examples/session_demo.ce"; Libs = @() }
 )
 foreach ($ex in $examples) {
     $path = $ex.File
@@ -57,7 +58,11 @@ $negTests = @(
     @{ File = "tests/err_goto_leak.ce";            Expect = "inconsistent linear state" },
     @{ File = "tests/err_unknown_fn.ce";           Expect = "undeclared function" },
     @{ File = "tests/err_free_external_arena.ce";  Expect = "wrong typestate" },
-    @{ File = "tests/err_missing_boundary.ce";     Expect = "must return a choice or be marked 'boundary'" }
+    @{ File = "tests/err_missing_boundary.ce";     Expect = "must return a choice or be marked 'boundary'" },
+    @{ File = "tests/err_field_leak.ce";           Expect = "linear field 'p.b' leaked" },
+    @{ File = "tests/err_field_double_consume.ce"; Expect = "double consume of linear field 'p.a'" },
+    @{ File = "tests/err_field_partial_move.ce";   Expect = "cannot consume partially-moved struct 'p'" },
+    @{ File = "tests/err_field_overwrite.ce";      Expect = "cannot overwrite live linear field 'p.a'" }
 )
 
 $ErrorActionPreference = "Continue"

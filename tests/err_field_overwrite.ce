@@ -1,0 +1,10 @@
+linear struct Handle { int fd; };
+struct Pair { Handle a; Handle b; };
+extern Handle open_h(void);
+extern void close_h(Handle h);
+
+void bad(Pair p) {
+    p.a = open_h(); /* ERROR: overwrite live linear field p.a */
+    close_h(p.a);
+    close_h(p.b);
+}

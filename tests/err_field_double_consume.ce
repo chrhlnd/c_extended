@@ -1,0 +1,9 @@
+linear struct Handle { int fd; };
+struct Pair { Handle a; Handle b; };
+extern void close_h(Handle h);
+
+void bad(Pair p) {
+    close_h(p.a);
+    close_h(p.a); /* ERROR: double consume of p.a */
+    close_h(p.b);
+}
