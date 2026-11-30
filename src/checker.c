@@ -965,7 +965,15 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                     }
                 }
             }
-            check_expr(c, e->u.member.obj, fs);
+            ExprVal ov = check_expr(c, e->u.member.obj, fs);
+            if (ov.tsym && ov.tsym->kind == TSYM_STRUCT) {
+                int fidx = struct_find_field(ov.tsym, e->u.member.member);
+                if (fidx >= 0) {
+                    FieldDecl *fd = &ov.tsym->decl->u.struct_d.fields[fidx];
+                    res.type = fd->type;
+                    res.tsym = find_type(c, fd->type->base_name);
+                }
+            }
             return res;
         }
 
@@ -1939,7 +1947,15 @@ int ce_check(Program *prog) {
                 break;
             }
             case DECL_CHOICE: {
-                if (find_type(&c, d->u.choice_d.name)) break;
+                TypeSym *existing = find_type(&c, d->u.choice_d.name);
+                if (existing) {
+                    if (existing->kind == TSYM_TYPEDEF) {
+                        existing->kind = TSYM_CHOICE;
+                        existing->is_linear = d->u.choice_d.is_linear;
+                        existing->decl = d;
+                    }
+                    break;
+                }
                 TypeSym ts = {0};
                 ts.name = d->u.choice_d.name;
                 ts.kind = TSYM_CHOICE;

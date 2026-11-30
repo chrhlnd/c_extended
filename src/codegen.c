@@ -747,6 +747,15 @@ static void emit_decl(Codegen *cg, const Decl *d) {
 
         case DECL_CHOICE: {
             const char *cname = d->u.choice_d.name;
+            bool already_td = false;
+            if (cname) {
+                for (size_t k = 0; k < cg->fwd_count; k++) {
+                    if (strcmp(cg->fwd_typedefs[k], cname) == 0) {
+                        already_td = true;
+                        break;
+                    }
+                }
+            }
             emit_line_directive(cg, d->line);
             fprintf(cg->out, "typedef enum {\n");
             for (size_t i = 0; i < d->u.choice_d.variant_count; i++) {
@@ -763,7 +772,11 @@ static void emit_decl(Codegen *cg, const Decl *d) {
                 }
             }
 
-            fprintf(cg->out, "typedef struct %s {\n", cname);
+            if (already_td) {
+                fprintf(cg->out, "struct %s {\n", cname);
+            } else {
+                fprintf(cg->out, "typedef struct %s {\n", cname);
+            }
             fprintf(cg->out, "    %s_Tag tag;\n", cname);
             if (any_fields) {
                 fprintf(cg->out, "    union {\n");
@@ -782,7 +795,11 @@ static void emit_decl(Codegen *cg, const Decl *d) {
                 }
                 fprintf(cg->out, "    } as;\n");
             }
-            fprintf(cg->out, "} %s;\n\n", cname);
+            if (already_td) {
+                fputs("};\n\n", cg->out);
+            } else {
+                fprintf(cg->out, "} %s;\n\n", cname);
+            }
             break;
         }
 
