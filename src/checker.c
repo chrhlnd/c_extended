@@ -1134,6 +1134,11 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
             TypeSym *ts = find_type(c, ty->base_name);
             uint64_t dmask = resolve_state_mask(c, ty, ts, s->line);
             bool lin = is_type_linear(c, ty, false);
+            if (ty->is_array && lin) {
+                check_error(c, s->line,
+                            "raw array of linear type '%s' is not allowed (use a linear container backed by '%s *')",
+                            ty->base_name, ty->base_name);
+            }
 
             VarStatus init_st = lin ? VSTATE_UNINIT : VSTATE_LIVE;
             uint64_t init_mask = dmask;
@@ -1680,6 +1685,27 @@ int ce_check(Program *prog) {
                     }
                     if (ts->is_linear) break;
                 }
+            }
+        }
+    }
+
+    /* Pass 2b: Reject raw arrays of linear types in structs, choices, and globals */
+    for (size_t i = 0; i < prog->count; i++) {
+        Decl *d = prog->decls[i];
+        if (d->kind == DECL_STRUCT) {
+            for (size_t f = 0; f < d->u.struct_d.field_count; f++) {
+                FieldDecl *fd = &d->u.struct_d.fields[f];
+                if (fd->type->is_array && is_type_linear(&c, fd->type, false)) {
+                    check_error(&c, fd->line,
+                                "raw array of linear type '%s' is not allowed in struct '%s'",
+                                fd->type->base_name, d->u.struct_d.name ? d->u.struct_d.name : "<anon>");
+                }
+            }
+        } else if (d->kind == DECL_GLOBAL_VAR) {
+            if (d->u.var_d.type->is_array && is_type_linear(&c, d->u.var_d.type, false)) {
+                check_error(&c, d->line,
+                            "raw array of linear type '%s' is not allowed",
+                            d->u.var_d.type->base_name);
             }
         }
     }

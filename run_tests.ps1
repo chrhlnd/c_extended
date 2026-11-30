@@ -10,7 +10,8 @@ $examples = @(
     @{ File = "examples/socket_demo.ce";  Libs = @() },
     @{ File = "examples/arena_demo.ce";   Libs = @() },
     @{ File = "examples/winsock_demo.ce"; Libs = @("-lws2_32") },
-    @{ File = "examples/session_demo.ce"; Libs = @() }
+    @{ File = "examples/session_demo.ce"; Libs = @() },
+    @{ File = "examples/vec_demo.ce";     Libs = @() }
 )
 foreach ($ex in $examples) {
     $path = $ex.File
@@ -62,7 +63,8 @@ $negTests = @(
     @{ File = "tests/err_field_leak.ce";           Expect = "linear field 'p.b' leaked" },
     @{ File = "tests/err_field_double_consume.ce"; Expect = "double consume of linear field 'p.a'" },
     @{ File = "tests/err_field_partial_move.ce";   Expect = "cannot consume partially-moved struct 'p'" },
-    @{ File = "tests/err_field_overwrite.ce";      Expect = "cannot overwrite live linear field 'p.a'" }
+    @{ File = "tests/err_field_overwrite.ce";      Expect = "cannot overwrite live linear field 'p.a'" },
+    @{ File = "tests/err_linear_array.ce";         Expect = "raw array of linear type 'Handle' is not allowed" }
 )
 
 $ErrorActionPreference = "Continue"

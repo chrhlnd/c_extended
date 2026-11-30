@@ -1,0 +1,6 @@
+linear struct Handle { int fd; };
+
+void bad(void) {
+    Handle arr[4]; /* ERROR: raw array of linear type */
+    (void)arr;
+}

@@ -1,0 +1,207 @@
+#include <stdio.h>
+#include <stddef.h>
+#include <stdlib.h>
+
+extern int printf(const char *fmt, ...);
+extern void *malloc(size_t size);
+extern void free(void *ptr);
+
+linear struct Socket<Readable, Writeable, Errored> {
+    int fd;
+    int reads_left;
+};
+
+struct ClientSession {
+    int id;
+    Socket<Readable>  reader;
+    Socket<Writeable> writer;
+};
+
+linear choice {
+    Data    { Socket<Readable> sock; int bytes; };
+    Errored { Socket<Errored>  sock; int err; };
+}
+socket_read(Socket<Readable> s) {
+    if (s.reads_left <= 0) {
+        return Errored { .sock = transition(s, Socket<Errored>), .err = 104 };
+    }
+    s.reads_left = s.reads_left - 1;
+    return Data { .sock = s, .bytes = 16 };
+}
+
+void socket_close_read(Socket<Readable> s) {
+    printf("  [fd %d] read closed\n", s.fd);
+    forget(s);
+}
+
+void socket_close_write(Socket<Writeable> s) {
+    printf("  [fd %d] write closed\n", s.fd);
+    forget(s);
+}
+
+void socket_close_err(Socket<Errored> s) {
+    printf("  [fd %d] errored handle closed\n", s.fd);
+    forget(s);
+}
+
+void close_session(ClientSession sess) {
+    printf("  closing session #%d\n", sess.id);
+    socket_close_read(sess.reader);
+    socket_close_write(sess.writer);
+}
+
+/* =========================================================================
+ * Concrete Linear Container: ClientVec<Owned, External>
+ * Uses the same 3-way ownership pattern as Arena.
+ * Only these container primitives touch raw ClientSession *items.
+ * ========================================================================= */
+linear struct ClientVec<Owned, External> {
+    ClientSession *items;
+    size_t len;
+    size_t cap;
+};
+
+ClientVec<External> client_vec_from_buffer(void *buf, size_t byte_cap) {
+    return ClientVec<External>{
+        .items = (ClientSession *)buf,
+        .len = 0,
+        .cap = byte_cap / sizeof(ClientSession)
+    };
+}
+
+linear choice {
+    Ok   { ClientVec<?own> vec; };
+    Full { ClientVec<?own> vec; ClientSession sess; };
+}
+client_vec_push(ClientVec<?own> v, ClientSession sess) {
+    if (v.len >= v.cap) {
+        return Full { .vec = v, .sess = sess };
+    }
+    v.items[v.len] = sess;
+    v.len = v.len + 1;
+    forget(sess); /* ownership transferred into v.items */
+    return Ok { .vec = v };
+}
+
+/* O(1) swap-remove at idx: hands out a real local linear ClientSession */
+linear choice {
+    Taken { ClientVec<?own> vec; ClientSession sess; };
+    Empty { ClientVec<?own> vec; };
+}
+client_vec_take(ClientVec<?own> v, size_t idx) {
+    if (idx >= v.len) {
+        return Empty { .vec = v };
+    }
+    ClientSession out = v.items[idx];
+    v.len = v.len - 1;
+    if (idx < v.len) {
+        v.items[idx] = v.items[v.len];
+    }
+    return Taken { .vec = v, .sess = out };
+}
+
+/* Drains any remaining sessions before releasing External backing memory */
+void client_vec_release(ClientVec<External> v) {
+    while (v.len > 0) {
+        v.len = v.len - 1;
+        ClientSession s = v.items[v.len];
+        close_session(s);
+    }
+    printf("[ClientVec] released static buffer\n");
+    forget(v);
+}
+
+/* =========================================================================
+ * Event-loop tick: poll every session's reader; remove errored ones cleanly
+ * ========================================================================= */
+linear choice {
+    Done { ClientVec<?own> vec; int active; };
+}
+poll_all_sessions(ClientVec<?own> vec) {
+    size_t remaining = vec.len;
+    size_t processed = 0;
+
+    while (processed < remaining) {
+        client_vec_take.Result tr = client_vec_take(vec, 0);
+        switch (tr) {
+            case Empty(v):
+                vec = v;
+                processed = remaining;
+                break;
+            case Taken(v, sess): {
+                socket_read.Result rr = socket_read(sess.reader);
+                switch (rr) {
+                    case Data(r, n):
+                        printf("Session #%d read %d bytes (keeping active)\n", sess.id, n);
+                        sess.reader = r;
+                        client_vec_push.Result pr = client_vec_push(v, sess);
+                        switch (pr) {
+                            case Ok(v2):
+                                vec = v2;
+                                break;
+                            case Full(v2, dropped):
+                                close_session(dropped);
+                                vec = v2;
+                                break;
+                        }
+                        break;
+                    case Errored(es, err):
+                        printf("Session #%d errored (%d) -> removing & closing\n", sess.id, err);
+                        socket_close_err(es);
+                        socket_close_write(sess.writer);
+                        vec = v;
+                        break;
+                }
+                processed = processed + 1;
+                break;
+            }
+        }
+    }
+
+    int active = (int)vec.len;
+    return Done { .vec = vec, .active = active };
+}
+
+static char g_vec_backing[1024];
+
+boundary int main(void) {
+    ClientVec<External> vec = client_vec_from_buffer(g_vec_backing, sizeof(g_vec_backing));
+
+    /* Push 2 sessions: #1 has 2 reads left, #2 has 0 reads left (will error on tick 1) */
+    ClientSession s1 = ClientSession {
+        .id = 1,
+        .reader = Socket<Readable> { .fd = 101, .reads_left = 2 },
+        .writer = Socket<Writeable>{ .fd = 101, .reads_left = 0 }
+    };
+    client_vec_push.Result p1 = client_vec_push(vec, s1);
+    switch (p1) {
+        case Ok(v): vec = v; break;
+        case Full(v, s): close_session(s); vec = v; break;
+    }
+
+    ClientSession s2 = ClientSession {
+        .id = 2,
+        .reader = Socket<Readable> { .fd = 102, .reads_left = 0 },
+        .writer = Socket<Writeable>{ .fd = 102, .reads_left = 0 }
+    };
+    client_vec_push.Result p2 = client_vec_push(vec, s2);
+    switch (p2) {
+        case Ok(v): vec = v; break;
+        case Full(v, s): close_session(s); vec = v; break;
+    }
+
+    printf("--- Tick 1 ---\n");
+    int active1 = -1;
+    poll_all_sessions.Result t1 = poll_all_sessions(vec);
+    switch (t1) {
+        case Done(v, act):
+            vec = v;
+            active1 = act;
+            break;
+    }
+    printf("Active after tick 1: %d\n", active1);
+
+    printf("\n--- Release remaining ---\n");
+    client_vec_release(vec);
+    return (active1 == 1) ? 0 : 1;
+}
