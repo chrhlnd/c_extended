@@ -1,0 +1,23 @@
+linear struct Token { int id; };
+extern linear choice {
+    Keep { Token tok; };
+    Done { Token tok; };
+}
+poll_tok(Token t);
+extern void drop_tok(Token t);
+
+boundary void bad(Token t) {
+    int run = 1;
+    while (run) {
+        poll_tok.Result r = poll_tok(t);
+        switch (r) {
+            case Keep(tok):
+                t = tok;
+                break;
+            case Done(tok):
+                /* ERROR: tok leaked inside nested switch-in-while */
+                return;
+        }
+    }
+    drop_tok(t);
+}

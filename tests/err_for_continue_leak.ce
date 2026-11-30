@@ -1,0 +1,13 @@
+linear struct Handle { int fd; };
+extern Handle open_h(void);
+extern void close_h(Handle h);
+
+void bad(void) {
+    for (int i = 0; i < 3; i = i + 1) {
+        Handle h = open_h();
+        if (i == 1) {
+            continue; /* ERROR: h leaked at continue */
+        }
+        close_h(h);
+    }
+}

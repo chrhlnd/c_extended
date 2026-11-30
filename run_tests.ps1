@@ -7,13 +7,14 @@ $failed = 0
 
 Write-Host "=== Positive End-to-End Tests (transpile -> gcc -Wall -Wextra -Werror -> run) ===" -ForegroundColor Cyan
 $examples = @(
-    @{ File = "examples/socket_demo.ce";  Libs = @() },
-    @{ File = "examples/arena_demo.ce";   Libs = @() },
-    @{ File = "examples/winsock_demo.ce"; Libs = @("-lws2_32") },
-    @{ File = "examples/session_demo.ce"; Libs = @() },
-    @{ File = "examples/vec_demo.ce";     Libs = @() },
-    @{ File = "examples/defer_demo.ce";   Libs = @() },
-    @{ File = "examples/slice_demo.ce";   Libs = @() }
+    @{ File = "examples/socket_demo.ce";     Libs = @() },
+    @{ File = "examples/arena_demo.ce";      Libs = @() },
+    @{ File = "examples/winsock_demo.ce";    Libs = @("-lws2_32") },
+    @{ File = "examples/session_demo.ce";    Libs = @() },
+    @{ File = "examples/vec_demo.ce";        Libs = @() },
+    @{ File = "examples/defer_demo.ce";      Libs = @() },
+    @{ File = "examples/slice_demo.ce";      Libs = @() },
+    @{ File = "examples/cfg_stress_demo.ce"; Libs = @() }
 )
 foreach ($ex in $examples) {
     $path = $ex.File
@@ -89,8 +90,11 @@ $negTests = @(
     @{ File = "tests/err_mod_transition.ce";       Expect = "cannot call transition() on linear struct 'Arena' outside its defining module" },
     @{ File = "tests/err_short_circuit.ce";        Expect = "short-circuit '&&'" },
     @{ File = "tests/err_defer_double_consume.ce"; Expect = "double consume of linear variable 'h'" },
-    @{ File = "tests/err_cancel_leak.ce";          Expect = "linear variable 'tx' leaked at return" },
-    @{ File = "tests/err_linear_slice.ce";         Expect = "slice of linear type 'Handle' is not allowed" }
+    @{ File = "tests/err_cancel_leak.ce";               Expect = "linear variable 'tx' leaked at return" },
+    @{ File = "tests/err_linear_slice.ce";              Expect = "slice of linear type 'Handle' is not allowed" },
+    @{ File = "tests/err_for_continue_leak.ce";         Expect = "linear variable 'h' leaked at continue" },
+    @{ File = "tests/err_dowhile_consume_mismatch.ce";  Expect = "inconsistent linear state for 'h' at do-while back-edge" },
+    @{ File = "tests/err_nested_switch_while_leak.ce";  Expect = "linear variable 'tok' leaked at return" }
 )
 
 $ErrorActionPreference = "Continue"

@@ -109,7 +109,7 @@ mingw32-make
 # Or transpile-only to inspect generated C99 (+ sibling .h header)
 .\ce.exe examples/winsock_demo.ce -o build/winsock_demo.c
 
-# Run the full test suite (6 end-to-end runnable demos + 23 negative checker tests)
+# Run the full test suite (9 end-to-end runnable demos + 29 negative checker tests)
 powershell -ExecutionPolicy Bypass -File .\run_tests.ps1
 ```
 
@@ -117,14 +117,17 @@ powershell -ExecutionPolicy Bypass -File .\run_tests.ps1
 
 ## Project Layout
 
-- `src/` — Compiler implementation in C11 (`ce.h`, `lexer.c`, `parser.c`, `checker.c`, `codegen.c`, `main.c`)
+- `src/` — Compiler implementation in C11 (`ce.h`, `lexer.c`, `parser.c`, `checker.c`, `codegen.c`, `main.c`) with chained 64 KB bump-arena allocation
 - `examples/`
   - `socket_demo.ce` — Split `Readable`/`Writeable` streams, partial writes, `WouldBlock`, fatal `Errored` transition
   - `arena_demo.ce` — `Arena<Owned, External>` with `Arena<?own>` shared workload (heap + static buffer)
   - `winsock_demo.ce` — Real Winsock2 (`ws2_32`) TCP loopback using a 4 KB static `Arena<External>`, zero `malloc`, linear `WsaCtx`, and split read/write handles
   - `session_demo.ce` — Contagiously linear composite struct (`ClientSession`) with per-field move-out/put-back
   - `vec_demo.ce` — Concrete linear container (`ClientVec<Owned, External>`) with O(1) swap-remove `take` and draining `release`
-  - `mod_demo/` — Multi-file module composition (`arena.ce` + `main.ce`) with automatic `.h` emission and `linear struct` encapsulation
-- `tests/` — 22 negative static-analysis tests (leaks on `return`/`if`/`while`/`goto`, double-consume, use-after-consume, wrong typestate, live overwrite, non-exhaustive `switch`, discarded returns, missing `boundary`, per-field leaks/partial moves, raw linear arrays, module privacy violations, undeclared calls)
+  - `defer_demo.ce` — Block-scoped LIFO `defer` + zero-overhead static `defer(rb)` / `cancel(rb)` transactions
+  - `slice_demo.ce` — `[]T` / `const []T` spans (`span_str`, `span_array`, `span_from`) with bounds-checked indexing and sub-slicing (`s[a..b]`, `s[a..]`)
+  - `cfg_stress_demo.ce` — C99 `do/while`, bitwise/modulo assignments, multi-decl, function pointers, nested `switch`-in-loop, `for`/`continue` + `defer`, backward `goto`
+  - `mod_demo/` — Multi-file module composition (`arena.ce` + `main.ce`) with automatic `.h` emission, `ce build`, and `linear struct` encapsulation
+- `tests/` — 29 negative static-analysis tests covering leaks, double-consume, use-after-consume, typestates, live overwrites, exhaustive `switch`, `boundary`, per-field moves, raw arrays/slices, module privacy, short-circuit `&&`/`||`, `defer`/`cancel`, and nested loop/switch CFGs
 - `editors/vscode/` — VS Code TextMate syntax highlighting extension for `.ce`/`.ceh` + `build_vsix.ps1`
 - `Tasks.md` — Roadmap and design notes

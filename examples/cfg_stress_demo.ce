@@ -1,0 +1,109 @@
+#include <stdio.h>
+#include <stdint.h>
+
+extern int printf(const char *fmt, ...);
+
+typedef void (*EventCb)(int code);
+
+linear struct Token {
+    int id;
+};
+
+static int g_events = 0;
+
+Token token_new(int id) {
+    return Token { .id = id };
+}
+
+void token_drop(Token t) {
+    forget(t);
+}
+
+linear choice {
+    Next { Token tok; int step; };
+    Stop { Token tok; };
+}
+step_token(Token t, int step) {
+    if (step >= 2) {
+        return Stop { .tok = t };
+    }
+    return Next { .tok = t, .step = step + 1 };
+}
+
+void on_event(int code) {
+    g_events += code;
+}
+
+void invoke_cb(EventCb cb, int code) {
+    cb(code);
+}
+
+int test_c99_ops_and_multidecl(void) {
+    int a = 1, b = 2, c = 15;
+    a <<= 3;  /* 8 */
+    a |= 4;   /* 12 */
+    a &= 14;  /* 12 */
+    a ^= 2;   /* 14 */
+    a >>= 1;  /* 7 */
+    c %= 4;   /* 3 */
+    return a + b + c; /* 7 + 2 + 3 = 12 */
+}
+
+boundary int test_dowhile_and_nested_switch(void) {
+    Token t = token_new(1);
+    int step = 0;
+    int done = 0;
+
+    /* Nested switch inside do-while */
+    do {
+        step_token.Result r = step_token(t, step);
+        switch (r) {
+            case Next(tok, next_step):
+                t = tok;
+                step = next_step;
+                break;
+            case Stop(tok):
+                t = tok;
+                done = 1;
+                break;
+        }
+    } while (!done);
+
+    token_drop(t);
+    return step; /* 2 */
+}
+
+int test_for_continue_and_goto(void) {
+    int sum = 0;
+    for (int i = 0; i < 4; i = i + 1) {
+        Token t = token_new(i);
+        defer token_drop(t);
+        if (i == 2) {
+            continue; /* defer closes t before continue */
+        }
+        sum += i;
+    }
+
+    /* Backward goto retry loop with linear Token */
+    int tries = 0;
+    Token g = token_new(50);
+retry:
+    tries += 1;
+    if (tries < 3) {
+        token_drop(g);
+        g = token_new(50 + tries);
+        goto retry;
+    }
+    token_drop(g);
+    return sum + tries; /* (0+1+3) + 3 = 7 */
+}
+
+boundary int main(void) {
+    int v1 = test_c99_ops_and_multidecl();
+    int v2 = test_dowhile_and_nested_switch();
+    int v3 = test_for_continue_and_goto();
+    invoke_cb(on_event, 42);
+
+    printf("cfg_stress: v1=%d v2=%d v3=%d events=%d\n", v1, v2, v3, g_events);
+    return (v1 == 12 && v2 == 2 && v3 == 7 && g_events == 42) ? 0 : 1;
+}
