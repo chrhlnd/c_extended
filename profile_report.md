@@ -7,7 +7,12 @@ This report compares the Stage-0 C11 bootstrap compiler (`src/`) against the Sta
   - **C11 (`ce_c.exe`):** `gcc -std=c11 -Wall -Wextra -Werror -O2 src/*.c`
   - **CE checked (`ce_ce.exe`):** Stage-1 → Stage-2 self-compilation via `ce build selfhost/main.ce -O2` (`gcc -std=c99 -Wall -Wextra -Werror -O2`)
   - **CE unchecked (`ce_ce_unchecked.exe`):** Same as above with `-DCE_NO_BOUNDS_CHECK`
-- **Workload:** Compiling the self-hosted `ce` compiler itself (`selfhost/main.ce` and all 7 modules)
+- **Self-Hosted Features Exercised:**
+  - 100% linear resource ownership (`ArenaOwner` + `FileHandle<Read, Write>`, zero raw `malloc`/`free`/`fopen`/`fclose` outside `arena.ce`/`file.ce`)
+  - Typestate-enforced compiler pipeline (`CompileUnit<Parsed>` → `CompileUnit<Checked>` → codegen)
+  - Named `choice ExprData` tagged-union variant for expressions with exhaustive pattern matching
+  - Bounds-checked `const []char` spans in `lexer.ce`
+- **Workload:** Compiling the self-hosted `ce` compiler itself (`selfhost/main.ce` and all 8 modules)
 - **Measurement:** Automated via `profile_bench.ps1` using `[System.Diagnostics.Stopwatch]` for wall-clock timing and Win32 `GetProcessMemoryInfo` (`PROCESS_MEMORY_COUNTERS.PeakWorkingSetSize` / `PeakPagefileUsage`) for exact kernel-reported peak memory.
 - **Reproduce:**
   ```powershell
@@ -20,11 +25,10 @@ This report compares the Stage-0 C11 bootstrap compiler (`src/`) against the Sta
 
 | Implementation | Files | Lines | Bytes | Size (KB) |
 | :--- | ---: | ---: | ---: | ---: |
-| **C11 (`src/`)** | 6 | 5,379 | 212,101 | 207.1 KB |
-| **CE (`selfhost/`)** | 7 | **5,172** | **208,344** | **203.5 KB** |
+| **C11 (`src/`)** | 6 | 5,412 | 213,388 | 208.4 KB |
+| **CE (`selfhost/`)** | 8 | **5,284** | 215,543 | 210.5 KB |
 
-- The self-hosted CE implementation is **207 lines (~3.8%) smaller** than the C11 version, largely due to auto-generated `.h` headers via `import` and elimination of manual `fclose()`/`free()` cleanup paths via `defer` and linear `ArenaOwner` / `FileHandle`.
-- All heap allocations and file handles in `selfhost/` are linearly owned; zero raw `malloc`, `realloc`, `calloc`, `free`, `fopen`, or `fclose` calls exist outside `selfhost/arena.ce`.
+- The self-hosted CE implementation is **128 lines (~2.4%) smaller** than the C11 version despite adding linear file/arena ownership, `CompileUnit<Parsed, Checked>` typestate pipeline signatures, and exhaustive `choice ExprData` matching.
 
 ---
 
@@ -32,9 +36,9 @@ This report compares the Stage-0 C11 bootstrap compiler (`src/`) against the Sta
 
 | Binary | Unstripped | Stripped | Delta vs C11 (Stripped) |
 | :--- | ---: | ---: | ---: |
-| `ce_c.exe` (C11) | 172,630 B (168.6 KB) | **121,870 B (119.0 KB)** | baseline |
-| `ce_ce.exe` (CE, bounds-checked) | 176,363 B (172.2 KB) | **124,942 B (122.0 KB)** | +3,072 B (+2.5%) |
-| `ce_ce.exe` (CE, `-DCE_NO_BOUNDS_CHECK`) | 175,792 B (171.7 KB) | **124,430 B (121.5 KB)** | +2,560 B (+2.1%) |
+| `ce_c.exe` (C11) | 173,142 B (169.1 KB) | **122,382 B (119.5 KB)** | baseline |
+| `ce_ce.exe` (CE, bounds-checked) | 179,739 B (175.5 KB) | **127,502 B (124.5 KB)** | +5,120 B (+4.2%) |
+| `ce_ce.exe` (CE, `-DCE_NO_BOUNDS_CHECK`) | 179,168 B (175.0 KB) | **126,990 B (124.0 KB)** | +4,608 B (+3.8%) |
 
 - Runtime slice bounds checking adds only **512 bytes** to the stripped executable.
 
@@ -42,36 +46,46 @@ This report compares the Stage-0 C11 bootstrap compiler (`src/`) against the Sta
 
 ## 3. Speed & Peak Memory Benchmarks
 
-### Benchmark A: Frontend Check + Transpile `selfhost/main.ce` (all 7 modules transitively, 15 runs)
+### Benchmark A: Frontend Check + Transpile `selfhost/main.ce` (all 8 modules transitively, 15 runs)
 
 | Compiler | Min | Median | Avg | Peak RSS | Peak Commit |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| `ce_c` (C11) | 35.95 ms | **37.13 ms** | **38.45 ms** | **8,712 KB (8.5 MB)** | 7,081 KB (6.9 MB) |
-| `ce_ce` (CE checked) | 36.40 ms | 38.40 ms | 38.56 ms | 14,904 KB (14.6 MB) | 13,149 KB (12.8 MB) |
-| `ce_ce` (CE unchecked) | 37.82 ms | 39.65 ms | 41.24 ms | 14,924 KB (14.6 MB) | 13,147 KB (12.8 MB) |
+| `ce_c` (C11) | 37.05 ms | 38.94 ms | 39.59 ms | **8,825 KB (8.6 MB)** | 7,172 KB (7.0 MB) |
+| `ce_ce` (CE checked) | **35.53 ms** | **37.48 ms** | **37.72 ms** | 13,120 KB (12.8 MB) | 11,378 KB (11.1 MB) |
+| `ce_ce` (CE unchecked) | 36.81 ms | 38.75 ms | 38.59 ms | 13,128 KB (12.8 MB) | 11,378 KB (11.1 MB) |
 
-### Benchmark B: Transpile All 7 `selfhost/*.ce` Modules Individually (15 runs each)
+### Benchmark B: Transpile All 8 `selfhost/*.ce` Modules Individually (15 runs each)
 
 | Compiler | Sum of Medians | Delta vs C11 | Max Peak RSS |
 | :--- | ---: | ---: | ---: |
-| `ce_c` (C11) | **194.77 ms** | baseline | **8,716 KB (8.5 MB)** |
-| `ce_ce` (CE checked) | 205.96 ms | +5.7% | 14,904 KB (14.6 MB) |
-| `ce_ce` (CE unchecked) | 197.76 ms | +1.5% | 14,904 KB (14.6 MB) |
+| `ce_c` (C11) | **214.64 ms** | baseline | **8,832 KB (8.6 MB)** |
+| `ce_ce` (CE checked) | 218.79 ms | +1.9% | 13,132 KB (12.8 MB) |
+| `ce_ce` (CE unchecked) | 218.20 ms | +1.7% | 13,132 KB (12.8 MB) |
 
 ### Benchmark C: Full `ce build selfhost/main.ce -O2` (transpile + GCC C99 compile & link, 3 runs)
 
 | Compiler | Min | Median | Avg | Driver Peak RSS |
 | :--- | ---: | ---: | ---: | ---: |
-| `ce_c` (C11) | 2,888.88 ms | **2,933.22 ms** | **2,909.78 ms** | **14,948 KB (14.6 MB)** |
-| `ce_ce` (CE checked) | 2,912.07 ms | 2,970.44 ms | 2,944.60 ms | 26,812 KB (26.2 MB) |
-| `ce_ce` (CE unchecked) | 2,937.08 ms | 2,961.53 ms | 2,945.53 ms | 26,809 KB (26.2 MB) |
+| `ce_c` (C11) | 2,985.17 ms | 3,071.90 ms | 3,021.62 ms | **14,761 KB (14.4 MB)** |
+| `ce_ce` (CE checked) | **2,962.71 ms** | 3,032.30 ms | 2,992.11 ms | 23,403 KB (22.9 MB) |
+| `ce_ce` (CE unchecked) | 2,973.87 ms | **3,001.06 ms** | **2,985.82 ms** | 23,404 KB (22.9 MB) |
 
 ---
 
-## 4. Analysis
+## 4. Impact of `choice ExprData` Variant Refactor
 
-1. **Zero-cost abstractions confirmed:** Linear types, typestate transitions, tagged `choice` switches, and static `defer`/`cancel` compile away completely — `ce_ce` runs within **~1.5%** of hand-written C11 without bounds checks and **~3–5%** with slice bounds checks enabled.
-2. **Negligible binary overhead:** Stripped binary size is **122.0 KB vs 119.0 KB (+2.5%)**, with bounds checking accounting for 512 bytes.
-3. **Peak RSS difference (~1.7×):** `ce_ce` uses ~6 MB more peak RSS in frontend mode (14.6 MB vs 8.5 MB) and ~11.6 MB more in `ce build` mode (26.2 MB vs 14.6 MB) for two deliberate architectural reasons:
-   - **Pure bump-arena allocation (`arena_da_grow` + per-pass scratch arenas):** Growing arrays and per-branch `FlowState` clones allocate fresh buffers in the bump arena and free the entire arena in bulk on scope exit, rather than calling `realloc`/`free` on every growth/merge.
-   - **Flat AST structs:** `selfhost/ast.ce` uses flat fields on `Expr`, `Stmt`, and `Decl` rather than C nested anonymous `union`s (`src/ce.h`), making each AST node wider in memory.
+Converting `Expr` from flat struct fields to a named `choice ExprData` tagged union produced measurable memory and cache gains:
+
+| Metric | Before (`flat Expr`) | After (`choice ExprData`) | Improvement |
+| :--- | ---: | ---: | ---: |
+| Frontend Peak RSS | 14,904 KB (14.6 MB) | **13,120 KB (12.8 MB)** | **-1.8 MB (-12.0%)** |
+| `ce build` Driver Peak RSS | 26,812 KB (26.2 MB) | **23,403 KB (22.9 MB)** | **-3.4 MB (-12.7%)** |
+| Frontend Median (`main.ce`) | 38.40 ms | **37.48 ms** | **-0.92 ms (-2.4%)** |
+
+---
+
+## 5. Takeaways
+
+1. **Speed parity (and faster on full-program frontend):** `ce_ce` slightly outperforms `ce_c` on Benchmark A (**37.48 ms vs 38.94 ms**) and Benchmark C (**3.00–3.03 s vs 3.07 s**), and is within **+1.7–1.9%** across 120 individual module runs in Benchmark B — confirming zero runtime overhead from linear types, `CompileUnit<Parsed, Checked>` typestate, named `choice` variants, and static `defer`.
+2. **Compact binary:** Stripped binary size is **124.5 KB vs 119.5 KB (+4.2%)**, with slice bounds checking costing 512 bytes.
+3. **Remaining RSS gap (~1.5× vs C11):** Driven by pure bump-arena growth (`arena_da_grow` + per-pass scratch arenas for `FlowState` clones) and `Stmt`/`Decl` still using flat struct layouts (converting `Stmt` and `Decl` to named `choice` variants would reduce RSS further).

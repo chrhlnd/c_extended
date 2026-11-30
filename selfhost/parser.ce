@@ -148,11 +148,11 @@ static TypeRef *new_typeref(Parser *p) {
     return (TypeRef *)arena_alloc(p->arena, sizeof(TypeRef));
 }
 
-static Expr *new_expr(Parser *p, ExprKind kind, const Token *t) {
+static Expr *new_expr(Parser *p, const Token *t, ExprData data) {
     Expr *e = (Expr *)arena_alloc(p->arena, sizeof(Expr));
-    e->kind = kind;
     e->line = t->line;
     e->col = t->col;
+    e->data = data;
     return e;
 }
 
@@ -327,7 +327,14 @@ static void parse_optional_array_suffix(Parser *p, TypeRef *tr) {
 /* =========================================================================
  * Expressions
  * ========================================================================= */
-static void parse_field_inits(Parser *p, Expr *target) {
+struct FieldInitList {
+    FieldInit *inits;
+    size_t count;
+    size_t cap;
+};
+
+static FieldInitList parse_field_inits(Parser *p) {
+    FieldInitList list = { .inits = NULL, .count = 0, .cap = 0 };
     expect(p, TOK_LBRACE, "'{'");
     while (!check(p, TOK_RBRACE) && !check(p, TOK_EOF)) {
         FieldInit fi = { .field_name = NULL, .value = NULL };
@@ -339,66 +346,58 @@ static void parse_field_inits(Parser *p, Expr *target) {
             expect(p, TOK_ASSIGN, "'='");
         }
         fi.value = parse_assign_expr(p);
-        target->inits = (FieldInit *)arena_da_grow(p->arena, target->inits, target->init_count, &target->init_cap, sizeof(FieldInit));
-        target->inits[target->init_count] = fi;
-        target->init_count = target->init_count + 1;
+        list.inits = (FieldInit *)arena_da_grow(p->arena, list.inits, list.count, &list.cap, sizeof(FieldInit));
+        list.inits[list.count] = fi;
+        list.count = list.count + 1;
         if (!match(p, TOK_COMMA)) break;
     }
     expect(p, TOK_RBRACE, "'}'");
+    return list;
 }
 
 static Expr *parse_primary(Parser *p) {
     const Token *t = peek(p);
 
     if (match(p, TOK_INT_LIT)) {
-        Expr *e = new_expr(p, EXPR_INT, t);
-        e->lit = arena_strdup(p->arena, t->text);
-        return e;
+        return new_expr(p, t, ExprData::Int { .lit = arena_strdup(p->arena, t->text) });
     }
     if (match(p, TOK_FLOAT_LIT)) {
-        Expr *e = new_expr(p, EXPR_FLOAT, t);
-        e->lit = arena_strdup(p->arena, t->text);
-        return e;
+        return new_expr(p, t, ExprData::Float { .lit = arena_strdup(p->arena, t->text) });
     }
     if (match(p, TOK_STR_LIT)) {
-        Expr *e = new_expr(p, EXPR_STR, t);
-        e->lit = arena_strdup(p->arena, t->text);
-        return e;
+        return new_expr(p, t, ExprData::Str { .lit = arena_strdup(p->arena, t->text) });
     }
     if (match(p, TOK_CHAR_LIT)) {
-        Expr *e = new_expr(p, EXPR_CHAR, t);
-        e->lit = arena_strdup(p->arena, t->text);
-        return e;
+        return new_expr(p, t, ExprData::Char { .lit = arena_strdup(p->arena, t->text) });
     }
 
     if (match(p, TOK_KW_TRANSITION)) {
-        Expr *e = new_expr(p, EXPR_TRANSITION, t);
         expect(p, TOK_LPAREN, "'(' after transition");
-        e->lhs = parse_assign_expr(p);
+        Expr *target = parse_assign_expr(p);
         expect(p, TOK_COMMA, "',' in transition");
-        e->type = parse_type(p);
+        TypeRef *nt = parse_type(p);
         expect(p, TOK_RPAREN, "')' after transition");
-        return e;
+        return new_expr(p, t, ExprData::Transition { .target = target, .new_type = nt });
     }
 
     if (match(p, TOK_KW_SIZEOF)) {
-        Expr *e = new_expr(p, EXPR_SIZEOF, t);
         expect(p, TOK_LPAREN, "'(' after sizeof");
+        bool is_ty = false;
+        TypeRef *ty = NULL;
+        Expr *op = NULL;
         if (starts_type(p)) {
-            e->is_type = true;
-            e->type = parse_type(p);
+            is_ty = true;
+            ty = parse_type(p);
         } else {
-            e->is_type = false;
-            e->lhs = parse_expr(p);
+            op = parse_expr(p);
         }
         expect(p, TOK_RPAREN, "')' after sizeof");
-        return e;
+        return new_expr(p, t, ExprData::Sizeof { .is_type = is_ty, .type = ty, .operand = op });
     }
 
     if (check(p, TOK_LBRACE)) {
-        Expr *e = new_expr(p, EXPR_STRUCT_LIT, t);
-        parse_field_inits(p, e);
-        return e;
+        FieldInitList fl = parse_field_inits(p);
+        return new_expr(p, t, ExprData::StructLit { .type = NULL, .inits = fl.inits, .init_count = fl.count, .init_cap = fl.cap });
     }
 
     if (match(p, TOK_LPAREN)) {
@@ -406,15 +405,11 @@ static Expr *parse_primary(Parser *p) {
             TypeRef *ty = parse_type(p);
             expect(p, TOK_RPAREN, "')' after type");
             if (check(p, TOK_LBRACE)) {
-                Expr *e = new_expr(p, EXPR_STRUCT_LIT, t);
-                e->type = ty;
-                parse_field_inits(p, e);
-                return e;
+                FieldInitList fl = parse_field_inits(p);
+                return new_expr(p, t, ExprData::StructLit { .type = ty, .inits = fl.inits, .init_count = fl.count, .init_cap = fl.cap });
             }
-            Expr *e = new_expr(p, EXPR_CAST, t);
-            e->type = ty;
-            e->lhs = parse_unary(p);
-            return e;
+            Expr *op = parse_unary(p);
+            return new_expr(p, t, ExprData::Cast { .type = ty, .operand = op });
         }
         Expr *inner = parse_expr(p);
         expect(p, TOK_RPAREN, "')'");
@@ -428,55 +423,54 @@ static Expr *parse_primary(Parser *p) {
         advance(p);
         const Token *v = peek(p);
         expect(p, TOK_IDENT, "variant name after '::'");
-        Expr *e = new_expr(p, EXPR_CHOICE_LIT, t);
         char buf[256];
         snprintf(buf, 256, "%s_Result", fn->text);
-        e->name1 = arena_strdup(p->arena, buf);
-        e->name2 = arena_strdup(p->arena, v->text);
+        FieldInitList fl = { .inits = NULL, .count = 0, .cap = 0 };
         if (check(p, TOK_LBRACE)) {
-            parse_field_inits(p, e);
+            fl = parse_field_inits(p);
         }
-        return e;
+        return new_expr(p, t, ExprData::ChoiceLit {
+            .choice_name = arena_strdup(p->arena, buf),
+            .variant_name = arena_strdup(p->arena, v->text),
+            .inits = fl.inits, .init_count = fl.count, .init_cap = fl.cap
+        });
     }
 
     if (check(p, TOK_IDENT) && is_known_type(p, t->text) &&
         (peek_n(p, 1)->kind == TOK_LT || peek_n(p, 1)->kind == TOK_LBRACE)) {
         TypeRef *ty = parse_type(p);
-        Expr *e = new_expr(p, EXPR_STRUCT_LIT, t);
-        e->type = ty;
-        parse_field_inits(p, e);
-        return e;
+        FieldInitList fl = parse_field_inits(p);
+        return new_expr(p, t, ExprData::StructLit { .type = ty, .inits = fl.inits, .init_count = fl.count, .init_cap = fl.cap });
     }
 
     if (match(p, TOK_IDENT)) {
         if (match(p, TOK_COLONCOLON)) {
             const Token *v = peek(p);
             expect(p, TOK_IDENT, "variant name after '::'");
-            Expr *e = new_expr(p, EXPR_CHOICE_LIT, t);
-            e->name1 = arena_strdup(p->arena, t->text);
-            e->name2 = arena_strdup(p->arena, v->text);
+            FieldInitList fl = { .inits = NULL, .count = 0, .cap = 0 };
             if (check(p, TOK_LBRACE)) {
-                parse_field_inits(p, e);
+                fl = parse_field_inits(p);
             }
-            return e;
+            return new_expr(p, t, ExprData::ChoiceLit {
+                .choice_name = arena_strdup(p->arena, t->text),
+                .variant_name = arena_strdup(p->arena, v->text),
+                .inits = fl.inits, .init_count = fl.count, .init_cap = fl.cap
+            });
         }
         if (check(p, TOK_LBRACE)) {
-            Expr *e = new_expr(p, EXPR_CHOICE_LIT, t);
-            e->name1 = NULL;
-            e->name2 = arena_strdup(p->arena, t->text);
-            parse_field_inits(p, e);
-            return e;
+            FieldInitList fl = parse_field_inits(p);
+            return new_expr(p, t, ExprData::ChoiceLit {
+                .choice_name = NULL,
+                .variant_name = arena_strdup(p->arena, t->text),
+                .inits = fl.inits, .init_count = fl.count, .init_cap = fl.cap
+            });
         }
-        Expr *e = new_expr(p, EXPR_IDENT, t);
-        e->lit = arena_strdup(p->arena, t->text);
-        return e;
+        return new_expr(p, t, ExprData::Ident { .lit = arena_strdup(p->arena, t->text) });
     }
 
     parse_error(p, t, "expression");
     advance(p);
-    Expr *err_e = new_expr(p, EXPR_INT, t);
-    err_e->lit = arena_strdup(p->arena, "0");
-    return err_e;
+    return new_expr(p, t, ExprData::Int { .lit = arena_strdup(p->arena, "0") });
 }
 
 static Expr *parse_postfix(Parser *p) {
@@ -484,62 +478,48 @@ static Expr *parse_postfix(Parser *p) {
     while (1) {
         const Token *t = peek(p);
         if (match(p, TOK_LPAREN)) {
-            Expr *c = new_expr(p, EXPR_CALL, t);
-            c->lhs = e;
+            Expr **args = NULL;
+            size_t arg_count = 0;
+            size_t arg_cap = 0;
             if (!check(p, TOK_RPAREN)) {
                 do {
                     Expr *arg = parse_assign_expr(p);
-                    c->args = (Expr **)arena_da_grow(p->arena, c->args, c->arg_count, &c->arg_cap, sizeof(Expr *));
-                    c->args[c->arg_count] = arg;
-                    c->arg_count = c->arg_count + 1;
+                    args = (Expr **)arena_da_grow(p->arena, args, arg_count, &arg_cap, sizeof(Expr *));
+                    args[arg_count] = arg;
+                    arg_count = arg_count + 1;
                 } while (match(p, TOK_COMMA));
             }
             expect(p, TOK_RPAREN, "')' after call arguments");
-            e = c;
+            e = new_expr(p, t, ExprData::Call { .callee = e, .args = args, .arg_count = arg_count, .arg_cap = arg_cap });
         } else if (match(p, TOK_DOT) || match(p, TOK_ARROW)) {
             bool is_arrow = (t->kind == TOK_ARROW);
             const Token *m = peek(p);
             expect(p, TOK_IDENT, "member name");
-            Expr *mem = new_expr(p, EXPR_MEMBER, t);
-            mem->lhs = e;
-            mem->name1 = arena_strdup(p->arena, m->text);
-            mem->is_arrow = is_arrow;
-            e = mem;
+            e = new_expr(p, t, ExprData::Member { .obj = e, .member = arena_strdup(p->arena, m->text), .is_arrow = is_arrow });
         } else if (match(p, TOK_LBRACKET)) {
             if (match(p, TOK_DOTDOT)) {
-                Expr *sl = new_expr(p, EXPR_SLICE_OP, t);
-                sl->lhs = e;
-                sl->rhs = NULL;
+                Expr *end_e = NULL;
                 if (!check(p, TOK_RBRACKET)) {
-                    sl->third = parse_expr(p);
+                    end_e = parse_expr(p);
                 }
                 expect(p, TOK_RBRACKET, "']'");
-                e = sl;
+                e = new_expr(p, t, ExprData::SliceOp { .obj = e, .start = NULL, .end = end_e });
             } else {
                 Expr *first = parse_expr(p);
                 if (match(p, TOK_DOTDOT)) {
-                    Expr *sl = new_expr(p, EXPR_SLICE_OP, t);
-                    sl->lhs = e;
-                    sl->rhs = first;
+                    Expr *end_e = NULL;
                     if (!check(p, TOK_RBRACKET)) {
-                        sl->third = parse_expr(p);
+                        end_e = parse_expr(p);
                     }
                     expect(p, TOK_RBRACKET, "']'");
-                    e = sl;
+                    e = new_expr(p, t, ExprData::SliceOp { .obj = e, .start = first, .end = end_e });
                 } else {
-                    Expr *idx = new_expr(p, EXPR_INDEX, t);
-                    idx->lhs = e;
-                    idx->rhs = first;
                     expect(p, TOK_RBRACKET, "']'");
-                    e = idx;
+                    e = new_expr(p, t, ExprData::Index { .obj = e, .index = first });
                 }
             }
         } else if (match(p, TOK_PLUSPLUS) || match(p, TOK_MINUSMINUS)) {
-            Expr *u = new_expr(p, EXPR_UNARY, t);
-            u->op = t->kind;
-            u->is_postfix = true;
-            u->lhs = e;
-            e = u;
+            e = new_expr(p, t, ExprData::Unary { .op = t->kind, .is_postfix = true, .operand = e });
         } else {
             break;
         }
@@ -553,11 +533,8 @@ static Expr *parse_unary(Parser *p) {
         t->kind == TOK_TILDE || t->kind == TOK_AMP || t->kind == TOK_STAR ||
         t->kind == TOK_PLUSPLUS || t->kind == TOK_MINUSMINUS) {
         advance(p);
-        Expr *u = new_expr(p, EXPR_UNARY, t);
-        u->op = t->kind;
-        u->is_postfix = false;
-        u->lhs = parse_unary(p);
-        return u;
+        Expr *op = parse_unary(p);
+        return new_expr(p, t, ExprData::Unary { .op = t->kind, .is_postfix = false, .operand = op });
     }
     return parse_postfix(p);
 }
@@ -594,11 +571,7 @@ static Expr *parse_binary(Parser *p, int min_prec) {
         if (prec == 0 || prec < min_prec) break;
         advance(p);
         Expr *rhs = parse_binary(p, prec + 1);
-        Expr *b = new_expr(p, EXPR_BINARY, op);
-        b->op = op->kind;
-        b->lhs = lhs;
-        b->rhs = rhs;
-        lhs = b;
+        lhs = new_expr(p, op, ExprData::Binary { .op = op->kind, .lhs = lhs, .rhs = rhs });
     }
     return lhs;
 }
@@ -606,12 +579,11 @@ static Expr *parse_binary(Parser *p, int min_prec) {
 static Expr *parse_ternary(Parser *p) {
     Expr *cond = parse_binary(p, 1);
     if (match(p, TOK_QUESTION)) {
-        Expr *e = new_expr(p, EXPR_TERNARY, peek(p));
-        e->lhs = cond;
-        e->rhs = parse_expr(p);
+        const Token *qt = peek(p);
+        Expr *then_e = parse_expr(p);
         expect(p, TOK_COLON, "':' in ternary");
-        e->third = parse_ternary(p);
-        return e;
+        Expr *else_e = parse_ternary(p);
+        return new_expr(p, qt, ExprData::Ternary { .cond = cond, .then_e = then_e, .else_e = else_e });
     }
     return cond;
 }
@@ -625,11 +597,7 @@ static Expr *parse_assign_expr(Parser *p) {
         op->kind == TOK_SHL_EQ || op->kind == TOK_SHR_EQ) {
         advance(p);
         Expr *rhs = parse_assign_expr(p);
-        Expr *a = new_expr(p, EXPR_ASSIGN, op);
-        a->op = op->kind;
-        a->lhs = lhs;
-        a->rhs = rhs;
-        return a;
+        return new_expr(p, op, ExprData::Assign { .op = op->kind, .lhs = lhs, .rhs = rhs });
     }
     return lhs;
 }
@@ -1371,4 +1339,19 @@ Program *ce_parse(CeArena *arena, const TokenList *tokens, const char *filename,
         parse_decl(&p, prog);
     }
     return prog;
+}
+
+linear choice {
+    Ok    { CompileUnit<Parsed> unit; Program *prog; };
+    Error {};
+}
+ce_parse_unit(CeArena *arena, const TokenList *tokens, const char *filename, const char *source) {
+    int err_count = 0;
+    Program *prog = ce_parse(arena, tokens, filename, &err_count);
+    if (err_count > 0) {
+        fprintf(stderr, "ce: %d parse error(s)\n", err_count);
+        return Error {};
+    }
+    prog->source = source;
+    return Ok { .unit = unit_create_parsed(prog), .prog = prog };
 }

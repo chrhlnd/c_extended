@@ -41,7 +41,8 @@ static void extract_stem(const char *path, char *out, size_t outsz) {
     out[len] = '\0';
 }
 
-boundary static int compile_unit(CeArena *arena, const char *in_path, const char *c_out, const char *h_out, Program **out_prog) {
+boundary static int compile_unit(CeArena *arena, const char *in_path, const char *c_out,
+                                 const char *h_out, bool emit_stdout, Program **out_prog) {
     char *src = ce_read_file(arena, in_path);
     if (!src) {
         fprintf(stderr, "ce: cannot open '%s'\n", in_path);
@@ -55,51 +56,57 @@ boundary static int compile_unit(CeArena *arena, const char *in_path, const char
         return 1;
     }
 
-    Program *prog = ce_parse(arena, &toks, in_path, &err_count);
-    if (err_count > 0) {
-        fprintf(stderr, "ce: %d parse error(s)\n", err_count);
-        return 1;
-    }
-    prog->source = src;
+    ce_parse_unit.Result pr = ce_parse_unit(arena, &toks, in_path, src);
+    switch (pr) {
+        case Error:
+            return 1;
+        case Ok(parsed, prog): {
+            ce_check_unit.Result cr = ce_check_unit(arena, parsed, prog);
+            switch (cr) {
+                case Error:
+                    return 1;
+                case Ok(checked): {
+                    if (c_out) {
+                        file_open_write.Result wr = file_open_write(c_out);
+                        switch (wr) {
+                            case Error:
+                                fprintf(stderr, "ce: cannot open output '%s'\n", c_out);
+                                unit_release(checked);
+                                return 1;
+                            case Ok(fh, fp): {
+                                defer file_close(fh);
+                                checked = ce_codegen_unit(checked, prog, fp);
+                                break;
+                            }
+                        }
+                    } else if (emit_stdout) {
+                        checked = ce_codegen_unit(checked, prog, stdout);
+                    }
 
-    int check_errs = ce_check(arena, prog);
-    if (check_errs > 0) {
-        fprintf(stderr, "ce: %d check error(s)\n", check_errs);
-        return 1;
-    }
+                    if (h_out) {
+                        file_open_write.Result hr = file_open_write(h_out);
+                        switch (hr) {
+                            case Error:
+                                fprintf(stderr, "ce: cannot open header output '%s'\n", h_out);
+                                unit_release(checked);
+                                return 1;
+                            case Ok(fh, fp): {
+                                defer file_close(fh);
+                                checked = ce_codegen_header_unit(checked, prog, fp);
+                                break;
+                            }
+                        }
+                    }
 
-    if (c_out) {
-        file_open_write.Result wr = file_open_write(c_out);
-        switch (wr) {
-            case Error:
-                fprintf(stderr, "ce: cannot open output '%s'\n", c_out);
-                return 1;
-            case Ok(fh, fp): {
-                defer file_close(fh);
-                ce_codegen(prog, fp);
-                break;
+                    unit_release(checked);
+                    if (out_prog) {
+                        *out_prog = prog;
+                    }
+                    return 0;
+                }
             }
         }
     }
-
-    if (h_out) {
-        file_open_write.Result hr = file_open_write(h_out);
-        switch (hr) {
-            case Error:
-                fprintf(stderr, "ce: cannot open header output '%s'\n", h_out);
-                return 1;
-            case Ok(fh, fp): {
-                defer file_close(fh);
-                ce_codegen_header(prog, fp);
-                break;
-            }
-        }
-    }
-
-    if (out_prog) {
-        *out_prog = prog;
-    }
-    return 0;
 }
 
 static void usage(void) {
@@ -181,7 +188,7 @@ static int run_build_mode(CeArena *arena, int argc, char **argv) {
     snprintf(entry_h, 512, "%s/%s.h", tmp_dir, entry_stem);
 
     Program *entry_prog = NULL;
-    if (compile_unit(arena, entry_path, entry_c, entry_h, &entry_prog) != 0) {
+    if (compile_unit(arena, entry_path, entry_c, entry_h, false, &entry_prog) != 0) {
         return 1;
     }
 
@@ -201,7 +208,7 @@ static int run_build_mode(CeArena *arena, int argc, char **argv) {
         snprintf(mc, 512, "%s/%s.c", tmp_dir, mstem);
         snprintf(mh, 512, "%s/%s.h", tmp_dir, mstem);
 
-        if (compile_unit(arena, mpath, mc, mh, NULL) != 0) {
+        if (compile_unit(arena, mpath, mc, mh, false, NULL) != 0) {
             return 1;
         }
         gen_c_files = (char **)arena_da_grow(arena, gen_c_files, gen_c_count, &gen_c_cap, sizeof(char *));
@@ -290,14 +297,11 @@ boundary int main(int argc, char **argv) {
             }
 
             if (check_only) {
-                return compile_unit(arena, in_path, NULL, NULL, NULL);
+                return compile_unit(arena, in_path, NULL, NULL, false, NULL);
             }
 
             if (!out_path) {
-                Program *prog = NULL;
-                if (compile_unit(arena, in_path, NULL, hdr_path, &prog) != 0) return 1;
-                ce_codegen(prog, stdout);
-                return 0;
+                return compile_unit(arena, in_path, NULL, hdr_path, true, NULL);
             }
 
             char auto_hdr[512];
@@ -311,7 +315,7 @@ boundary int main(int argc, char **argv) {
                 }
             }
 
-            return compile_unit(arena, in_path, out_path, target_hdr, NULL);
+            return compile_unit(arena, in_path, out_path, target_hdr, false, NULL);
         }
     }
 }

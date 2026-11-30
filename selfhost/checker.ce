@@ -644,15 +644,18 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
     ExprVal res = { .var_idx = -1, .field_idx = -1 };
     if (!e) return res;
 
-    switch (e->kind) {
-        case EXPR_INT:
-        case EXPR_FLOAT:
-        case EXPR_STR:
-        case EXPR_CHAR:
+    switch (e->data) {
+        case Int(lit):
+            return res;
+        case Float(lit):
+            return res;
+        case Str(lit):
+            return res;
+        case Char(lit):
             return res;
 
-        case EXPR_IDENT: {
-            int idx = find_var_slot(c, e->lit);
+        case Ident(lit): {
+            int idx = find_var_slot(c, lit);
             if (idx >= 0) {
                 VarSlot *v = &c->vars[idx];
                 res.type = v->type;
@@ -674,7 +677,7 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                     }
                 }
             } else {
-                GlobalSym *gs = find_global(c, e->lit);
+                GlobalSym *gs = find_global(c, lit);
                 if (gs && gs->type) {
                     res.type = gs->type;
                     res.tsym = find_type(c, gs->type->base_name);
@@ -683,34 +686,34 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
             return res;
         }
 
-        case EXPR_UNARY: {
-            if (e->op == TOK_AMP && e->lhs->kind == EXPR_IDENT) {
-                return check_expr(c, e->lhs, fs);
+        case Unary(op, is_postfix, operand): {
+            if (op == TOK_AMP && expr_ident_name(operand) != NULL) {
+                return check_expr(c, operand, fs);
             }
-            check_expr(c, e->lhs, fs);
+            check_expr(c, operand, fs);
             return res;
         }
 
-        case EXPR_BINARY: {
-            check_expr(c, e->lhs, fs);
-            if (e->op == TOK_AND || e->op == TOK_OR) {
+        case Binary(op, lhs, rhs): {
+            check_expr(c, lhs, fs);
+            if (op == TOK_AND || op == TOK_OR) {
                 FlowState rhs_state = flow_clone(c, fs);
-                check_expr(c, e->rhs, &rhs_state);
+                check_expr(c, rhs, &rhs_state);
                 verify_states_match(c, fs, &rhs_state, c->var_count, e->line,
-                                    e->op == TOK_AND ? "short-circuit '&&'" : "short-circuit '||'");
+                                    op == TOK_AND ? "short-circuit '&&'" : "short-circuit '||'");
                 flow_free(&rhs_state);
             } else {
-                check_expr(c, e->rhs, fs);
+                check_expr(c, rhs, fs);
             }
             return res;
         }
 
-        case EXPR_TERNARY: {
-            check_expr(c, e->lhs, fs);
+        case Ternary(cond, then_e, else_e): {
+            check_expr(c, cond, fs);
             FlowState s1 = flow_clone(c, fs);
             FlowState s2 = flow_clone(c, fs);
-            ExprVal v1 = check_expr(c, e->rhs, &s1);
-            check_expr(c, e->third, &s2);
+            ExprVal v1 = check_expr(c, then_e, &s1);
+            check_expr(c, else_e, &s2);
             verify_states_match(c, &s1, &s2, c->var_count, e->line, "ternary expression");
             flow_free(fs);
             *fs = s1;
@@ -718,49 +721,58 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
             return v1;
         }
 
-        case EXPR_ASSIGN: {
-            if (e->lhs->kind == EXPR_MEMBER && !e->lhs->is_arrow && e->lhs->lhs->kind == EXPR_IDENT) {
-                int lhs_idx = find_var_slot(c, e->lhs->lhs->lit);
-                if (lhs_idx >= 0 && c->vars[lhs_idx].tsym && c->vars[lhs_idx].tsym->kind == TSYM_STRUCT) {
-                    VarSlot *v = &c->vars[lhs_idx];
-                    if (is_encapsulated_external(v->tsym)) {
-                        fprintf(stderr, "%s:%d: error: cannot access private field '%s' of linear struct '%s' outside its defining module '%s'\n",
-                                c->filename, e->line, e->lhs->name1, v->tsym->name, v->tsym->decl->origin_file);
-                        err_done(c, e->line);
-                        check_expr(c, e->rhs, fs);
-                        return res;
-                    }
-                    int fidx = struct_find_field(v->tsym, e->lhs->name1);
-                    if (fidx >= 0) {
-                        FieldDecl *fd = &v->tsym->decl->fields[fidx];
-                        if (is_type_linear(c, fd->type, false)) {
-                            ExprVal rv = check_expr(c, e->rhs, fs);
-                            uint64_t fbit = ((uint64_t)1) << fidx;
-                            if (fs->slots[lhs_idx].status == VSTATE_LIVE &&
-                                (fs->slots[lhs_idx].field_live_mask & fbit) != 0) {
-                                fprintf(stderr, "%s:%d: error: cannot overwrite live linear field '%s.%s' without consuming it first\n",
-                                        c->filename, e->line, v->name, fd->name);
+        case Assign(op, lhs, rhs): {
+            switch (lhs->data) {
+                case Member(mobj, mmember, is_arrow): {
+                    const char *mobj_name = !is_arrow ? expr_ident_name(mobj) : NULL;
+                    if (mobj_name) {
+                        int lhs_idx = find_var_slot(c, mobj_name);
+                        if (lhs_idx >= 0 && c->vars[lhs_idx].tsym && c->vars[lhs_idx].tsym->kind == TSYM_STRUCT) {
+                            VarSlot *v = &c->vars[lhs_idx];
+                            if (is_encapsulated_external(v->tsym)) {
+                                fprintf(stderr, "%s:%d: error: cannot access private field '%s' of linear struct '%s' outside its defining module '%s'\n",
+                                        c->filename, e->line, mmember, v->tsym->name, v->tsym->decl->origin_file);
                                 err_done(c, e->line);
+                                check_expr(c, rhs, fs);
+                                return res;
                             }
-                            TypeSym *fts = find_type(c, fd->type->base_name);
-                            uint64_t fmask = resolve_state_mask(c, fd->type, fts, fd->line);
-                            consume_val(c, &rv, fs, fmask, fts, e->line, "field assignment");
-                            fs->slots[lhs_idx].field_live_mask |= fbit;
-                            fs->slots[lhs_idx].status = VSTATE_LIVE;
-                            return res;
+                            int fidx = struct_find_field(v->tsym, mmember);
+                            if (fidx >= 0) {
+                                FieldDecl *fd = &v->tsym->decl->fields[fidx];
+                                if (is_type_linear(c, fd->type, false)) {
+                                    ExprVal rv = check_expr(c, rhs, fs);
+                                    uint64_t fbit = ((uint64_t)1) << fidx;
+                                    if (fs->slots[lhs_idx].status == VSTATE_LIVE &&
+                                        (fs->slots[lhs_idx].field_live_mask & fbit) != 0) {
+                                        fprintf(stderr, "%s:%d: error: cannot overwrite live linear field '%s.%s' without consuming it first\n",
+                                                c->filename, e->line, v->name, fd->name);
+                                        err_done(c, e->line);
+                                    }
+                                    TypeSym *fts = find_type(c, fd->type->base_name);
+                                    uint64_t fmask = resolve_state_mask(c, fd->type, fts, fd->line);
+                                    consume_val(c, &rv, fs, fmask, fts, e->line, "field assignment");
+                                    fs->slots[lhs_idx].field_live_mask |= fbit;
+                                    fs->slots[lhs_idx].status = VSTATE_LIVE;
+                                    return res;
+                                }
+                            }
                         }
                     }
+                    break;
                 }
+                default:
+                    break;
             }
 
             int lhs_idx = -1;
-            if (e->lhs->kind == EXPR_IDENT) {
-                lhs_idx = find_var_slot(c, e->lhs->lit);
+            const char *lhs_ident = expr_ident_name(lhs);
+            if (lhs_ident) {
+                lhs_idx = find_var_slot(c, lhs_ident);
             } else {
-                check_expr(c, e->lhs, fs);
+                check_expr(c, lhs, fs);
             }
 
-            ExprVal rv = check_expr(c, e->rhs, fs);
+            ExprVal rv = check_expr(c, rhs, fs);
 
             if (lhs_idx >= 0 && c->vars[lhs_idx].is_linear) {
                 VarSlot *v = &c->vars[lhs_idx];
@@ -777,17 +789,16 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
             return res;
         }
 
-        case EXPR_CALL: {
-            if (e->lhs->kind != EXPR_IDENT) {
-                check_expr(c, e->lhs, fs);
-                for (size_t i = 0; i < e->arg_count; i = i + 1) check_expr(c, e->args[i], fs);
+        case Call(callee, args, arg_count, arg_cap): {
+            const char *fname = expr_ident_name(callee);
+            if (!fname) {
+                check_expr(c, callee, fs);
+                for (size_t i = 0; i < arg_count; i = i + 1) check_expr(c, args[i], fs);
                 return res;
             }
 
-            const char *fname = e->lhs->lit;
-
             if (strcmp(fname, "span_str") == 0) {
-                if (e->arg_count != 1 || e->args[0]->kind != EXPR_STR) {
+                if (arg_count != 1 || !expr_is_str(args[0])) {
                     fprintf(stderr, "%s:%d: error: span_str() expects a single string literal argument\n", c->filename, e->line);
                     err_done(c, e->line);
                 }
@@ -797,17 +808,17 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                 st->is_slice = true;
                 char mbuf[128];
                 ce_slice_mangle(st, mbuf, 128);
-                e->name1 = arena_strdup(c->arena, mbuf);
+                e->resolved_name = arena_strdup(c->arena, mbuf);
                 res.type = st;
                 return res;
             }
             if (strcmp(fname, "span_array") == 0) {
-                if (e->arg_count != 1) {
+                if (arg_count != 1) {
                     fprintf(stderr, "%s:%d: error: span_array() expects 1 array argument\n", c->filename, e->line);
                     err_done(c, e->line);
                     return res;
                 }
-                ExprVal av = check_expr(c, e->args[0], fs);
+                ExprVal av = check_expr(c, args[0], fs);
                 if (!av.type || !av.type->is_array) {
                     fprintf(stderr, "%s:%d: error: span_array() argument must be a fixed-size C array\n", c->filename, e->line);
                     err_done(c, e->line);
@@ -818,18 +829,18 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                 st->is_slice = true;
                 char mbuf[128];
                 ce_slice_mangle(st, mbuf, 128);
-                e->name1 = arena_strdup(c->arena, mbuf);
+                e->resolved_name = arena_strdup(c->arena, mbuf);
                 res.type = st;
                 return res;
             }
             if (strcmp(fname, "span_from") == 0) {
-                if (e->arg_count != 2) {
+                if (arg_count != 2) {
                     fprintf(stderr, "%s:%d: error: span_from() expects 2 arguments (ptr, len)\n", c->filename, e->line);
                     err_done(c, e->line);
                     return res;
                 }
-                ExprVal pv = check_expr(c, e->args[0], fs);
-                check_expr(c, e->args[1], fs);
+                ExprVal pv = check_expr(c, args[0], fs);
+                check_expr(c, args[1], fs);
                 TypeRef *st = NULL;
                 if (pv.type && pv.type->pointer_depth > 0) {
                     st = typeref_clone(c->arena, pv.type);
@@ -838,12 +849,12 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                 } else {
                     st = (TypeRef *)arena_alloc(c->arena, sizeof(TypeRef));
                     st->base_name = arena_strdup(c->arena, "char");
-                    st->is_const = (e->args[0]->kind == EXPR_STR);
+                    st->is_const = expr_is_str(args[0]);
                     st->is_slice = true;
                 }
                 char mbuf[128];
                 ce_slice_mangle(st, mbuf, 128);
-                e->name1 = arena_strdup(c->arena, mbuf);
+                e->resolved_name = arena_strdup(c->arena, mbuf);
                 res.type = st;
                 return res;
             }
@@ -856,34 +867,35 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                                (c->vars[vidx].tsym && c->vars[vidx].tsym->kind == TSYM_TYPEDEF &&
                                 c->vars[vidx].tsym->decl && c->vars[vidx].tsym->decl->type->is_fn_ptr)));
                 if (is_fp) {
-                    for (size_t i = 0; i < e->arg_count; i = i + 1) check_expr(c, e->args[i], fs);
+                    for (size_t i = 0; i < arg_count; i = i + 1) check_expr(c, args[i], fs);
                     return res;
                 }
                 fprintf(stderr, "%s:%d: error: call to undeclared function '%s' (declare it or add an 'extern' prototype)\n",
                         c->filename, e->line, fname);
                 err_done(c, e->line);
-                for (size_t i = 0; i < e->arg_count; i = i + 1) check_expr(c, e->args[i], fs);
+                for (size_t i = 0; i < arg_count; i = i + 1) check_expr(c, args[i], fs);
                 return res;
             }
 
             Decl *fd = fsym->decl;
             size_t pcount = fd->param_count;
-            if (!fd->is_variadic && e->arg_count != pcount) {
+            if (!fd->is_variadic && arg_count != pcount) {
                 fprintf(stderr, "%s:%d: error: function '%s' expects %zu argument(s), got %zu\n",
-                        c->filename, e->line, fname, pcount, e->arg_count);
+                        c->filename, e->line, fname, pcount, arg_count);
                 err_done(c, e->line);
-            } else if (fd->is_variadic && e->arg_count < pcount) {
+            } else if (fd->is_variadic && arg_count < pcount) {
                 fprintf(stderr, "%s:%d: error: function '%s' expects at least %zu argument(s), got %zu\n",
-                        c->filename, e->line, fname, pcount, e->arg_count);
+                        c->filename, e->line, fname, pcount, arg_count);
                 err_done(c, e->line);
             }
 
             StateSubst call_subst = { .has_any = false };
             uint64_t svm = state_var_mask_bits();
 
-            for (size_t i = 0; i < e->arg_count; i = i + 1) {
-                Expr *arg = e->args[i];
-                ExprVal av = (arg->kind == EXPR_IDENT) ? ident_val_no_err(c, arg->lit, fs) : check_expr(c, arg, fs);
+            for (size_t i = 0; i < arg_count; i = i + 1) {
+                Expr *arg = args[i];
+                const char *aname = expr_ident_name(arg);
+                ExprVal av = aname ? ident_val_no_err(c, aname, fs) : check_expr(c, arg, fs);
 
                 if (i < pcount) {
                     ParamDecl *pd = &fd->params[i];
@@ -923,18 +935,19 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
             return res;
         }
 
-        case EXPR_MEMBER: {
-            if (!e->is_arrow && e->lhs->kind == EXPR_IDENT) {
-                int idx = find_var_slot(c, e->lhs->lit);
+        case Member(obj, member, is_arrow): {
+            const char *obj_name = !is_arrow ? expr_ident_name(obj) : NULL;
+            if (obj_name) {
+                int idx = find_var_slot(c, obj_name);
                 if (idx >= 0 && c->vars[idx].tsym && c->vars[idx].tsym->kind == TSYM_STRUCT) {
                     VarSlot *v = &c->vars[idx];
                     if (is_encapsulated_external(v->tsym)) {
                         fprintf(stderr, "%s:%d: error: cannot access private field '%s' of linear struct '%s' outside its defining module '%s'\n",
-                                c->filename, e->line, e->name1, v->tsym->name, v->tsym->decl->origin_file);
+                                c->filename, e->line, member, v->tsym->name, v->tsym->decl->origin_file);
                         err_done(c, e->line);
                         return res;
                     }
-                    int fidx = struct_find_field(v->tsym, e->name1);
+                    int fidx = struct_find_field(v->tsym, member);
                     if (fidx >= 0) {
                         FieldDecl *fd = &v->tsym->decl->fields[fidx];
                         if (is_type_linear(c, fd->type, false)) {
@@ -950,21 +963,29 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                     }
                 }
             }
-            check_expr(c, e->lhs, fs);
+            ExprVal ov = check_expr(c, obj, fs);
+            if (ov.tsym && ov.tsym->kind == TSYM_STRUCT) {
+                int fidx = struct_find_field(ov.tsym, member);
+                if (fidx >= 0) {
+                    FieldDecl *fd = &ov.tsym->decl->fields[fidx];
+                    res.type = fd->type;
+                    res.tsym = find_type(c, fd->type->base_name);
+                }
+            }
             return res;
         }
 
-        case EXPR_INDEX: {
-            ExprVal ov = check_expr(c, e->lhs, fs);
-            check_expr(c, e->rhs, fs);
+        case Index(obj, index): {
+            ExprVal ov = check_expr(c, obj, fs);
+            check_expr(c, index, fs);
             if (ov.type && ov.type->is_slice) e->is_slice_index = true;
             return res;
         }
 
-        case EXPR_SLICE_OP: {
-            ExprVal ov = check_expr(c, e->lhs, fs);
-            if (e->rhs) check_expr(c, e->rhs, fs);
-            if (e->third) check_expr(c, e->third, fs);
+        case SliceOp(obj, start, end): {
+            ExprVal ov = check_expr(c, obj, fs);
+            if (start) check_expr(c, start, fs);
+            if (end) check_expr(c, end, fs);
             if (!ov.type || !ov.type->is_slice) {
                 fprintf(stderr, "%s:%d: error: sub-slice '[a..b]' requires a slice operand\n", c->filename, e->line);
                 err_done(c, e->line);
@@ -972,45 +993,45 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
             }
             char mbuf[128];
             ce_slice_mangle(ov.type, mbuf, 128);
-            e->name1 = arena_strdup(c->arena, mbuf);
+            e->resolved_name = arena_strdup(c->arena, mbuf);
             res.type = ov.type;
             return res;
         }
 
-        case EXPR_CAST: {
-            check_expr(c, e->lhs, fs);
-            res.type = e->type;
-            res.tsym = find_type(c, e->type->base_name);
+        case Cast(type, operand): {
+            check_expr(c, operand, fs);
+            res.type = type;
+            res.tsym = find_type(c, type->base_name);
             return res;
         }
 
-        case EXPR_SIZEOF: {
-            if (!e->is_type) check_expr(c, e->lhs, fs);
+        case Sizeof(is_type, type, operand): {
+            if (!is_type) check_expr(c, operand, fs);
             return res;
         }
 
-        case EXPR_STRUCT_LIT: {
-            TypeSym *ts = e->type ? find_type(c, e->type->base_name) : NULL;
+        case StructLit(type, inits, init_count, init_cap): {
+            TypeSym *ts = type ? find_type(c, type->base_name) : NULL;
             if (is_encapsulated_external(ts)) {
                 fprintf(stderr, "%s:%d: error: cannot construct linear struct '%s' outside its defining module '%s'\n",
                         c->filename, e->line, ts->name, ts->decl->origin_file);
                 err_done(c, e->line);
             }
-            for (size_t i = 0; i < e->init_count; i = i + 1) {
-                ExprVal fv = check_expr(c, e->inits[i].value, fs);
+            for (size_t i = 0; i < init_count; i = i + 1) {
+                ExprVal fv = check_expr(c, inits[i].value, fs);
                 if (fv.is_linear) consume_val(c, &fv, fs, 0, NULL, e->line, "struct initializer");
             }
-            if (e->type) {
-                res.type = e->type;
+            if (type) {
+                res.type = type;
                 res.tsym = ts;
-                res.is_linear = is_type_linear(c, e->type, false);
-                res.state_mask = resolve_state_mask(c, e->type, ts, e->line);
+                res.is_linear = is_type_linear(c, type, false);
+                res.state_mask = resolve_state_mask(c, type, ts, e->line);
             }
             return res;
         }
 
-        case EXPR_CHOICE_LIT: {
-            const char *cname = e->name1;
+        case ChoiceLit(choice_name, variant_name, inits, init_count, init_cap): {
+            const char *cname = choice_name;
             if (!cname && c->cur_func && c->cur_func->type) cname = c->cur_func->type->base_name;
             TypeSym *cs = find_type(c, cname);
             if (!cs || cs->kind != TSYM_CHOICE) {
@@ -1019,23 +1040,23 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                 err_done(c, e->line);
                 return res;
             }
-            if (!e->name1) e->name1 = arena_strdup(c->arena, cs->name);
+            if (!choice_name) e->resolved_name = arena_strdup(c->arena, cs->name);
             Decl *cd = cs->decl;
             VariantDecl *vd = NULL;
             for (size_t i = 0; i < cd->variant_count; i = i + 1) {
-                if (strcmp(cd->variants[i].name, e->name2) == 0) {
+                if (strcmp(cd->variants[i].name, variant_name) == 0) {
                     vd = &cd->variants[i];
                     break;
                 }
             }
             if (!vd) {
                 fprintf(stderr, "%s:%d: error: unknown variant '%s' in choice '%s'\n",
-                        c->filename, e->line, e->name2, cs->name);
+                        c->filename, e->line, variant_name, cs->name);
                 err_done(c, e->line);
                 return res;
             }
-            for (size_t i = 0; i < e->init_count; i = i + 1) {
-                FieldInit *fi = &e->inits[i];
+            for (size_t i = 0; i < init_count; i = i + 1) {
+                FieldInit *fi = &inits[i];
                 FieldDecl *target_fd = NULL;
                 if (fi->field_name) {
                     for (size_t j = 0; j < vd->field_count; j = j + 1) {
@@ -1053,7 +1074,8 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                     target_fd = &vd->fields[i];
                 }
 
-                ExprVal fv = (fi->value->kind == EXPR_IDENT) ? ident_val_no_err(c, fi->value->lit, fs) : check_expr(c, fi->value, fs);
+                const char *fv_ident = expr_ident_name(fi->value);
+                ExprVal fv = fv_ident ? ident_val_no_err(c, fv_ident, fs) : check_expr(c, fi->value, fs);
                 if (target_fd) {
                     TypeSym *fts = find_type(c, target_fd->type->base_name);
                     uint64_t fmask = resolve_state_mask(c, target_fd->type, fts, target_fd->line);
@@ -1069,11 +1091,11 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
             return res;
         }
 
-        case EXPR_TRANSITION: {
-            TypeSym *new_ts = find_type(c, e->type->base_name);
+        case Transition(target, new_type): {
+            TypeSym *new_ts = find_type(c, new_type->base_name);
             if (!new_ts) {
                 fprintf(stderr, "%s:%d: error: unknown target type '%s' in transition()\n",
-                        c->filename, e->line, e->type->base_name);
+                        c->filename, e->line, new_type->base_name);
                 err_done(c, e->line);
                 return res;
             }
@@ -1082,15 +1104,16 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                         c->filename, e->line, new_ts->name, new_ts->decl->origin_file);
                 err_done(c, e->line);
             }
-            uint64_t new_mask = resolve_state_mask(c, e->type, new_ts, e->line);
-            ExprVal tv = (e->lhs->kind == EXPR_IDENT) ? ident_val_no_err(c, e->lhs->lit, fs) : check_expr(c, e->lhs, fs);
+            uint64_t new_mask = resolve_state_mask(c, new_type, new_ts, e->line);
+            const char *tv_ident = expr_ident_name(target);
+            ExprVal tv = tv_ident ? ident_val_no_err(c, tv_ident, fs) : check_expr(c, target, fs);
             if (tv.tsym != new_ts) {
                 fprintf(stderr, "%s:%d: error: transition() target type mismatch (expected '%s')\n",
                         c->filename, e->line, new_ts->name);
                 err_done(c, e->line);
             }
             consume_val(c, &tv, fs, 0, new_ts, e->line, "transition()");
-            res.type = e->type;
+            res.type = new_type;
             res.tsym = new_ts;
             res.is_linear = new_ts->is_linear;
             res.state_mask = new_mask;
@@ -1105,8 +1128,8 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
  * ========================================================================= */
 static VariantDecl *match_choice_variant(Decl *cd, SwitchCase *sc) {
     const char *vname = sc->variant_name;
-    if (!vname && sc->case_expr && sc->case_expr->kind == EXPR_IDENT) {
-        vname = sc->case_expr->lit;
+    if (!vname && sc->case_expr) {
+        vname = expr_ident_name(sc->case_expr);
     }
     if (!vname) return NULL;
 
@@ -1293,20 +1316,34 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
 
             if (s->expr1) {
                 Expr *init = s->expr1;
-                if (init->kind == EXPR_STRUCT_LIT && !init->type && is_encapsulated_external(ts)) {
-                    fprintf(stderr, "%s:%d: error: cannot construct linear struct '%s' outside its defining module '%s'\n",
-                            c->filename, s->line, ts->name, ts->decl->origin_file);
-                    err_done(c, s->line);
+                switch (init->data) {
+                    case StructLit(st_ty, st_inits, st_cnt, st_cap):
+                        if (!st_ty && is_encapsulated_external(ts)) {
+                            fprintf(stderr, "%s:%d: error: cannot construct linear struct '%s' outside its defining module '%s'\n",
+                                    c->filename, s->line, ts->name, ts->decl->origin_file);
+                            err_done(c, s->line);
+                        }
+                        break;
+                    default:
+                        break;
                 }
                 ExprVal iv = { .var_idx = -1, .field_idx = -1 };
-                if (init->kind == EXPR_IDENT) {
-                    iv = ident_val_no_err(c, init->lit, fs);
+                const char *init_ident = expr_ident_name(init);
+                if (init_ident) {
+                    iv = ident_val_no_err(c, init_ident, fs);
                 } else {
                     iv = check_expr(c, init, fs);
-                    if (ty->is_slice && init->kind == EXPR_CALL && init->name1) {
-                        char mbuf[128];
-                        ce_slice_mangle(ty, mbuf, 128);
-                        init->name1 = arena_strdup(c->arena, mbuf);
+                    if (ty->is_slice && init->resolved_name) {
+                        switch (init->data) {
+                            case Call(cc, ca, cac, ccap): {
+                                char mbuf[128];
+                                ce_slice_mangle(ty, mbuf, 128);
+                                init->resolved_name = arena_strdup(c->arena, mbuf);
+                                break;
+                            }
+                            default:
+                                break;
+                        }
                     }
                 }
                 if (iv.is_linear) lin = true;
@@ -1372,15 +1409,16 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
         }
 
         case STMT_FORGET: {
-            if (s->expr1->kind != EXPR_IDENT) {
+            const char *fname = expr_ident_name(s->expr1);
+            if (!fname) {
                 fprintf(stderr, "%s:%d: error: forget() requires a linear variable identifier\n", c->filename, s->line);
                 err_done(c, s->line);
                 return;
             }
-            int idx = find_var_slot(c, s->expr1->lit);
+            int idx = find_var_slot(c, fname);
             if (idx < 0 || !c->vars[idx].is_linear) {
                 fprintf(stderr, "%s:%d: error: forget() target '%s' is not a linear variable\n",
-                        c->filename, s->line, s->expr1->lit);
+                        c->filename, s->line, fname);
                 err_done(c, s->line);
                 return;
             }
@@ -1451,7 +1489,8 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
             flow_free(&body_state);
             flow_free(fs);
             *fs = entry_state;
-            if (s->expr1 && s->expr1->kind == EXPR_INT && strcmp(s->expr1->lit, "0") != 0 && popped.break_count == 0) {
+            const char *wlit = expr_int_lit(s->expr1);
+            if (wlit && strcmp(wlit, "0") != 0 && popped.break_count == 0) {
                 fs->terminated = true;
             }
             flow_grow(c, fs, c->var_count);
@@ -1488,7 +1527,8 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
             flow_free(&body_state);
             flow_free(fs);
             *fs = entry_state;
-            if (s->expr1 && s->expr1->kind == EXPR_INT && strcmp(s->expr1->lit, "0") != 0 && popped.break_count == 0) {
+            const char *wlit = expr_int_lit(s->expr1);
+            if (wlit && strcmp(wlit, "0") != 0 && popped.break_count == 0) {
                 fs->terminated = true;
             }
             flow_grow(c, fs, c->var_count);
@@ -1535,7 +1575,8 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
         }
 
         case STMT_SWITCH: {
-            ExprVal sv = (s->expr1->kind == EXPR_IDENT) ? ident_val_no_err(c, s->expr1->lit, fs) : check_expr(c, s->expr1, fs);
+            const char *sv_ident = expr_ident_name(s->expr1);
+            ExprVal sv = sv_ident ? ident_val_no_err(c, sv_ident, fs) : check_expr(c, s->expr1, fs);
             if (sv.tsym && sv.tsym->kind == TSYM_CHOICE) {
                 check_choice_switch(c, s, &sv, fs);
                 return;
@@ -1595,7 +1636,8 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
 
         case STMT_RETURN: {
             if (s->expr1) {
-                ExprVal rv = (s->expr1->kind == EXPR_IDENT) ? ident_val_no_err(c, s->expr1->lit, fs) : check_expr(c, s->expr1, fs);
+                const char *rv_ident = expr_ident_name(s->expr1);
+                ExprVal rv = rv_ident ? ident_val_no_err(c, rv_ident, fs) : check_expr(c, s->expr1, fs);
                 TypeRef *ret_tr = c->cur_func->type;
                 TypeSym *ret_ts = find_type(c, ret_tr->base_name);
                 uint64_t ret_mask = resolve_state_mask(c, ret_tr, ret_ts, c->cur_func->line);
@@ -1779,7 +1821,15 @@ static int ce_check_with_scratch(CeArena *arena, CeArena *scratch, Program *prog
                 break;
             }
             case DECL_CHOICE: {
-                if (find_type(&c, d->name)) break;
+                TypeSym *existing = find_type(&c, d->name);
+                if (existing) {
+                    if (existing->kind == TSYM_TYPEDEF) {
+                        existing->kind = TSYM_CHOICE;
+                        existing->is_linear = d->is_linear;
+                        existing->decl = d;
+                    }
+                    break;
+                }
                 TypeSym ts = { .name = d->name, .kind = TSYM_CHOICE, .is_linear = d->is_linear, .decl = d };
                 c.types = (TypeSym *)arena_da_grow(c.scratch, c.types, c.type_count, &c.type_cap, sizeof(TypeSym));
                 c.types[c.type_count] = ts;
@@ -1925,4 +1975,18 @@ boundary int ce_check(CeArena *arena, Program *prog) {
             return ce_check_with_scratch(arena, scratch, prog);
         }
     }
+}
+
+linear choice {
+    Ok    { CompileUnit<Checked> unit; };
+    Error {};
+}
+ce_check_unit(CeArena *arena, CompileUnit<Parsed> unit, Program *prog) {
+    int errs = ce_check(arena, prog);
+    if (errs > 0) {
+        fprintf(stderr, "ce: %d check error(s)\n", errs);
+        unit_release(unit);
+        return Error {};
+    }
+    return Ok { .unit = unit_mark_checked(unit) };
 }

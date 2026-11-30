@@ -140,29 +140,8 @@ struct TypeRef {
 };
 
 /* =========================================================================
- * Expressions
+ * Expressions (Named Choice / Variant)
  * ========================================================================= */
-typedef enum ExprKind {
-    EXPR_INT = 0,
-    EXPR_FLOAT,
-    EXPR_STR,
-    EXPR_CHAR,
-    EXPR_IDENT,
-    EXPR_UNARY,
-    EXPR_BINARY,
-    EXPR_ASSIGN,
-    EXPR_CALL,
-    EXPR_MEMBER,
-    EXPR_INDEX,
-    EXPR_SLICE_OP,
-    EXPR_CAST,
-    EXPR_SIZEOF,
-    EXPR_STRUCT_LIT,
-    EXPR_CHOICE_LIT,
-    EXPR_TRANSITION,
-    EXPR_TERNARY
-} ExprKind;
-
 typedef struct Expr Expr;
 typedef struct Stmt Stmt;
 typedef struct Decl Decl;
@@ -172,34 +151,58 @@ struct FieldInit {
     Expr *value;
 };
 
+choice ExprData {
+    Int        { char *lit; };
+    Float      { char *lit; };
+    Str        { char *lit; };
+    Char       { char *lit; };
+    Ident      { char *lit; };
+    Unary      { TokenKind op; bool is_postfix; Expr *operand; };
+    Binary     { TokenKind op; Expr *lhs; Expr *rhs; };
+    Assign     { TokenKind op; Expr *lhs; Expr *rhs; };
+    Call       { Expr *callee; Expr **args; size_t arg_count; size_t arg_cap; };
+    Member     { Expr *obj; char *member; bool is_arrow; };
+    Index      { Expr *obj; Expr *index; };
+    SliceOp    { Expr *obj; Expr *start; Expr *end; };
+    Cast       { TypeRef *type; Expr *operand; };
+    Sizeof     { bool is_type; TypeRef *type; Expr *operand; };
+    StructLit  { TypeRef *type; FieldInit *inits; size_t init_count; size_t init_cap; };
+    ChoiceLit  { char *choice_name; char *variant_name; FieldInit *inits; size_t init_count; size_t init_cap; };
+    Transition { Expr *target; TypeRef *new_type; };
+    Ternary    { Expr *cond; Expr *then_e; Expr *else_e; };
+};
+
 struct Expr {
-    ExprKind kind;
     int line;
     int col;
-
-    char *lit;
-    TokenKind op;
-    bool is_postfix;
-    bool is_arrow;
-    bool is_type;
     bool is_slice_index;
-
-    Expr *lhs;
-    Expr *rhs;
-    Expr *third;
-
-    Expr **args;
-    size_t arg_count;
-    size_t arg_cap;
-
-    FieldInit *inits;
-    size_t init_count;
-    size_t init_cap;
-
-    TypeRef *type;
-    char *name1; /* member / choice_name / resolved_slice_type */
-    char *name2; /* variant_name */
+    char *resolved_name; /* resolved_slice_type (Call/SliceOp) or resolved choice_name (ChoiceLit) */
+    ExprData data;
 };
+
+const char *expr_ident_name(const Expr *e) {
+    if (!e) return NULL;
+    switch (e->data) {
+        case Ident(lit): return lit;
+        default: return NULL;
+    }
+}
+
+const char *expr_int_lit(const Expr *e) {
+    if (!e) return NULL;
+    switch (e->data) {
+        case Int(lit): return lit;
+        default: return NULL;
+    }
+}
+
+bool expr_is_str(const Expr *e) {
+    if (!e) return false;
+    switch (e->data) {
+        case Str(lit): return true;
+        default: return false;
+    }
+}
 
 /* =========================================================================
  * Statements
@@ -358,6 +361,25 @@ struct Program {
     size_t imported_count;
     size_t imported_cap;
 };
+
+/* =========================================================================
+ * Compiler Pipeline Typestate (Parsed -> Checked -> Codegen)
+ * ========================================================================= */
+linear struct CompileUnit<Parsed, Checked> {
+    Program *prog;
+};
+
+CompileUnit<Parsed> unit_create_parsed(Program *prog) {
+    return CompileUnit<Parsed>{ .prog = prog };
+}
+
+CompileUnit<Checked> unit_mark_checked(CompileUnit<Parsed> u) {
+    return transition(u, CompileUnit<Checked>);
+}
+
+void unit_release(CompileUnit<_> u) {
+    forget(u);
+}
 
 /* =========================================================================
  * Shared AST Utilities

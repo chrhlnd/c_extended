@@ -161,177 +161,188 @@ static void emit_field_inits(Codegen *cg, const FieldInit *inits, size_t count) 
 
 static void emit_expr(Codegen *cg, const Expr *e) {
     if (!e) return;
-    switch (e->kind) {
-        case EXPR_INT:
-        case EXPR_FLOAT:
-        case EXPR_STR:
-        case EXPR_CHAR:
-        case EXPR_IDENT:
-            fputs(e->lit, cg->out);
+    switch (e->data) {
+        case Int(lit):
+            fputs(lit, cg->out);
+            break;
+        case Float(lit):
+            fputs(lit, cg->out);
+            break;
+        case Str(lit):
+            fputs(lit, cg->out);
+            break;
+        case Char(lit):
+            fputs(lit, cg->out);
+            break;
+        case Ident(lit):
+            fputs(lit, cg->out);
             break;
 
-        case EXPR_UNARY:
-            if (e->is_postfix) {
-                emit_expr(cg, e->lhs);
-                fputs(tok_op_str(e->op), cg->out);
+        case Unary(op, is_postfix, operand):
+            if (is_postfix) {
+                emit_expr(cg, operand);
+                fputs(tok_op_str(op), cg->out);
             } else {
-                fputs(tok_op_str(e->op), cg->out);
-                emit_expr(cg, e->lhs);
+                fputs(tok_op_str(op), cg->out);
+                emit_expr(cg, operand);
             }
             break;
 
-        case EXPR_BINARY:
+        case Binary(op, lhs, rhs):
             fputc('(', cg->out);
-            emit_expr(cg, e->lhs);
-            fprintf(cg->out, " %s ", tok_op_str(e->op));
-            emit_expr(cg, e->rhs);
+            emit_expr(cg, lhs);
+            fprintf(cg->out, " %s ", tok_op_str(op));
+            emit_expr(cg, rhs);
             fputc(')', cg->out);
             break;
 
-        case EXPR_ASSIGN:
-            emit_expr(cg, e->lhs);
-            fprintf(cg->out, " %s ", tok_op_str(e->op));
-            emit_expr(cg, e->rhs);
+        case Assign(op, lhs, rhs):
+            emit_expr(cg, lhs);
+            fprintf(cg->out, " %s ", tok_op_str(op));
+            emit_expr(cg, rhs);
             break;
 
-        case EXPR_CALL:
-            if (e->lhs->kind == EXPR_IDENT && e->name1) {
-                const char *fn = e->lhs->lit;
-                if (strcmp(fn, "span_str") == 0 && e->arg_count == 1) {
-                    fprintf(cg->out, "((%s){ .ptr = ", e->name1);
-                    emit_expr(cg, e->args[0]);
+        case Call(callee, args, arg_count, arg_cap): {
+            const char *fn = expr_ident_name(callee);
+            if (fn && e->resolved_name) {
+                if (strcmp(fn, "span_str") == 0 && arg_count == 1) {
+                    fprintf(cg->out, "((%s){ .ptr = ", e->resolved_name);
+                    emit_expr(cg, args[0]);
                     fputs(", .len = sizeof(", cg->out);
-                    emit_expr(cg, e->args[0]);
+                    emit_expr(cg, args[0]);
                     fputs(") - 1 })", cg->out);
                     break;
                 }
-                if (strcmp(fn, "span_array") == 0 && e->arg_count == 1) {
-                    fprintf(cg->out, "((%s){ .ptr = (", e->name1);
-                    emit_expr(cg, e->args[0]);
+                if (strcmp(fn, "span_array") == 0 && arg_count == 1) {
+                    fprintf(cg->out, "((%s){ .ptr = (", e->resolved_name);
+                    emit_expr(cg, args[0]);
                     fputs("), .len = sizeof(", cg->out);
-                    emit_expr(cg, e->args[0]);
+                    emit_expr(cg, args[0]);
                     fputs(") / sizeof((", cg->out);
-                    emit_expr(cg, e->args[0]);
+                    emit_expr(cg, args[0]);
                     fputs(")[0]) })", cg->out);
                     break;
                 }
-                if (strcmp(fn, "span_from") == 0 && e->arg_count == 2) {
-                    fprintf(cg->out, "((%s){ .ptr = (", e->name1);
-                    emit_expr(cg, e->args[0]);
+                if (strcmp(fn, "span_from") == 0 && arg_count == 2) {
+                    fprintf(cg->out, "((%s){ .ptr = (", e->resolved_name);
+                    emit_expr(cg, args[0]);
                     fputs("), .len = (size_t)(", cg->out);
-                    emit_expr(cg, e->args[1]);
+                    emit_expr(cg, args[1]);
                     fputs(") })", cg->out);
                     break;
                 }
             }
-            emit_expr(cg, e->lhs);
+            emit_expr(cg, callee);
             fputc('(', cg->out);
-            for (size_t i = 0; i < e->arg_count; i = i + 1) {
+            for (size_t i = 0; i < arg_count; i = i + 1) {
                 if (i > 0) fputs(", ", cg->out);
-                emit_expr(cg, e->args[i]);
+                emit_expr(cg, args[i]);
             }
             fputc(')', cg->out);
             break;
+        }
 
-        case EXPR_MEMBER:
-            emit_expr(cg, e->lhs);
-            fputs(e->is_arrow ? "->" : ".", cg->out);
-            fputs(e->name1, cg->out);
+        case Member(obj, member, is_arrow):
+            emit_expr(cg, obj);
+            fputs(is_arrow ? "->" : ".", cg->out);
+            fputs(member, cg->out);
             break;
 
-        case EXPR_INDEX:
+        case Index(obj, index):
             if (e->is_slice_index) {
                 fputs("((", cg->out);
-                emit_expr(cg, e->lhs);
+                emit_expr(cg, obj);
                 fputs(").ptr[(CE_BOUNDS_CHECK((size_t)(", cg->out);
-                emit_expr(cg, e->rhs);
+                emit_expr(cg, index);
                 fputs("), (", cg->out);
-                emit_expr(cg, e->lhs);
+                emit_expr(cg, obj);
                 fputs(").len), (size_t)(", cg->out);
-                emit_expr(cg, e->rhs);
+                emit_expr(cg, index);
                 fputs("))])", cg->out);
             } else {
-                emit_expr(cg, e->lhs);
+                emit_expr(cg, obj);
                 fputc('[', cg->out);
-                emit_expr(cg, e->rhs);
+                emit_expr(cg, index);
                 fputc(']', cg->out);
             }
             break;
 
-        case EXPR_SLICE_OP:
-            fprintf(cg->out, "((%s){ .ptr = (", e->name1);
-            emit_expr(cg, e->lhs);
+        case SliceOp(obj, start, end):
+            fprintf(cg->out, "((%s){ .ptr = (", e->resolved_name);
+            emit_expr(cg, obj);
             fputs(").ptr + (size_t)(", cg->out);
-            if (e->rhs) emit_expr(cg, e->rhs);
+            if (start) emit_expr(cg, start);
             else fputc('0', cg->out);
             fputs("), .len = (CE_SLICE_CHECK((size_t)(", cg->out);
-            if (e->rhs) emit_expr(cg, e->rhs);
+            if (start) emit_expr(cg, start);
             else fputc('0', cg->out);
             fputs("), (size_t)(", cg->out);
-            if (e->third) emit_expr(cg, e->third);
+            if (end) emit_expr(cg, end);
             else {
                 fputc('(', cg->out);
-                emit_expr(cg, e->lhs);
+                emit_expr(cg, obj);
                 fputs(").len", cg->out);
             }
             fputs("), (", cg->out);
-            emit_expr(cg, e->lhs);
+            emit_expr(cg, obj);
             fputs(").len), (size_t)(", cg->out);
-            if (e->third) emit_expr(cg, e->third);
+            if (end) emit_expr(cg, end);
             else {
                 fputc('(', cg->out);
-                emit_expr(cg, e->lhs);
+                emit_expr(cg, obj);
                 fputs(").len", cg->out);
             }
             fputs(") - (size_t)(", cg->out);
-            if (e->rhs) emit_expr(cg, e->rhs);
+            if (start) emit_expr(cg, start);
             else fputc('0', cg->out);
             fputs(")) })", cg->out);
             break;
 
-        case EXPR_CAST:
+        case Cast(type, operand):
             fputc('(', cg->out);
-            emit_type(cg, e->type);
+            emit_type(cg, type);
             fputc(')', cg->out);
-            emit_expr(cg, e->lhs);
+            emit_expr(cg, operand);
             break;
 
-        case EXPR_SIZEOF:
+        case Sizeof(is_type, type, operand):
             fputs("sizeof(", cg->out);
-            if (e->is_type) emit_type(cg, e->type);
-            else emit_expr(cg, e->lhs);
+            if (is_type) emit_type(cg, type);
+            else emit_expr(cg, operand);
             fputc(')', cg->out);
             break;
 
-        case EXPR_STRUCT_LIT:
-            if (e->type) {
+        case StructLit(type, inits, init_count, init_cap):
+            if (type) {
                 fputc('(', cg->out);
-                emit_type(cg, e->type);
+                emit_type(cg, type);
                 fputc(')', cg->out);
             }
-            emit_field_inits(cg, e->inits, e->init_count);
+            emit_field_inits(cg, inits, init_count);
             break;
 
-        case EXPR_CHOICE_LIT:
-            fprintf(cg->out, "((%s){ .tag = %s_%s", e->name1, e->name1, e->name2);
-            if (e->init_count > 0) {
-                fprintf(cg->out, ", .as.%s = ", e->name2);
-                emit_field_inits(cg, e->inits, e->init_count);
+        case ChoiceLit(choice_name, variant_name, inits, init_count, init_cap): {
+            const char *cn = e->resolved_name ? e->resolved_name : choice_name;
+            fprintf(cg->out, "((%s){ .tag = %s_%s", cn, cn, variant_name);
+            if (init_count > 0) {
+                fprintf(cg->out, ", .as.%s = ", variant_name);
+                emit_field_inits(cg, inits, init_count);
             }
             fputs(" })", cg->out);
             break;
+        }
 
-        case EXPR_TRANSITION:
-            emit_expr(cg, e->lhs);
+        case Transition(target, new_type):
+            emit_expr(cg, target);
             break;
 
-        case EXPR_TERNARY:
+        case Ternary(cond, then_e, else_e):
             fputc('(', cg->out);
-            emit_expr(cg, e->lhs);
+            emit_expr(cg, cond);
             fputs(" ? ", cg->out);
-            emit_expr(cg, e->rhs);
+            emit_expr(cg, then_e);
             fputs(" : ", cg->out);
-            emit_expr(cg, e->third);
+            emit_expr(cg, else_e);
             fputc(')', cg->out);
             break;
     }
@@ -754,6 +765,15 @@ static void emit_decl(Codegen *cg, const Decl *d) {
 
         case DECL_CHOICE: {
             const char *cname = d->name;
+            bool already_td = false;
+            if (cname) {
+                for (size_t k = 0; k < cg->fwd_count; k = k + 1) {
+                    if (strcmp(cg->fwd_typedefs[k], cname) == 0) {
+                        already_td = true;
+                        break;
+                    }
+                }
+            }
             emit_line_directive(cg, d->line);
             fprintf(cg->out, "typedef enum {\n");
             for (size_t i = 0; i < d->variant_count; i = i + 1) {
@@ -770,7 +790,11 @@ static void emit_decl(Codegen *cg, const Decl *d) {
                 }
             }
 
-            fprintf(cg->out, "typedef struct %s {\n", cname);
+            if (already_td) {
+                fprintf(cg->out, "struct %s {\n", cname);
+            } else {
+                fprintf(cg->out, "typedef struct %s {\n", cname);
+            }
             fprintf(cg->out, "    %s_Tag tag;\n", cname);
             if (any_fields) {
                 fprintf(cg->out, "    union {\n");
@@ -789,7 +813,11 @@ static void emit_decl(Codegen *cg, const Decl *d) {
                 }
                 fprintf(cg->out, "    } as;\n");
             }
-            fprintf(cg->out, "} %s;\n\n", cname);
+            if (already_td) {
+                fputs("};\n\n", cg->out);
+            } else {
+                fprintf(cg->out, "} %s;\n\n", cname);
+            }
             break;
         }
 
@@ -1118,4 +1146,14 @@ boundary int ce_codegen_header(const Program *prog, FILE *out) {
             return 0;
         }
     }
+}
+
+CompileUnit<Checked> ce_codegen_unit(CompileUnit<Checked> unit, const Program *prog, FILE *out) {
+    ce_codegen(prog, out);
+    return unit;
+}
+
+CompileUnit<Checked> ce_codegen_header_unit(CompileUnit<Checked> unit, const Program *prog, FILE *out) {
+    ce_codegen_header(prog, out);
+    return unit;
 }
