@@ -116,7 +116,9 @@ $negTests = @(
     @{ File = "tests/err_dowhile_consume_mismatch.ce";     Expect = "inconsistent linear state for 'h' at do-while back-edge" },
     @{ File = "tests/err_nested_switch_while_leak.ce";     Expect = "linear variable 'tok' leaked at return" },
     @{ File = "tests/err_choice_bind_non_exhaustive.ce";   Expect = "non-exhaustive choice destructuring on 'acquire_Result': missing case 'acquire_Result::Minimized'" },
-    @{ File = "tests/err_choice_bind_no_diverge.ce";       Expect = "else arm 'acquire_Result::Error' in choice destructuring must diverge" }
+    @{ File = "tests/err_choice_bind_no_diverge.ce";       Expect = "else arm 'acquire_Result::Error' in choice destructuring must diverge" },
+    @{ File = "tests/err_choice_bind_omit_else_multi.ce";  Expect = "non-exhaustive choice destructuring on 'acquire_Result': missing case 'acquire_Result::Error'" },
+    @{ File = "tests/err_choice_bind_overwrite_live.ce";   Expect = "cannot overwrite live linear variable 'r' without consuming it first" }
 )
 
 $ErrorActionPreference = "Continue"

@@ -1,0 +1,17 @@
+linear struct Res { int id; };
+
+linear choice {
+    Ok { Res r; };
+}
+make_res(void) {
+    return Ok { .r = Res { .id = 1 } };
+}
+void drop_res(Res r) { forget(r); }
+
+boundary int main(void) {
+    Ok(r) = make_res();
+    /* 'r' is still live — re-binding without consuming it first must fail! */
+    Ok(r) = make_res();
+    drop_res(r);
+    return 0;
+}

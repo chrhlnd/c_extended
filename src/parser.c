@@ -867,11 +867,14 @@ static Stmt *parse_choice_bind(Parser *p) {
     expect(p, TOK_RPAREN, "')' after variant bindings");
     expect(p, TOK_ASSIGN, "'=' after variant destructuring");
     s->u.choice_bind.rhs = parse_expr(p);
-    expect(p, TOK_KW_ELSE, "'else' after choice destructuring expression");
-    expect(p, TOK_LBRACE, "'{' after 'else'");
-    parse_switch_cases(p, &s->u.choice_bind.cases, &s->u.choice_bind.case_count, &s->u.choice_bind.case_cap);
-    expect(p, TOK_RBRACE, "'}' after else cases");
-    match(p, TOK_SEMI);
+    if (match(p, TOK_KW_ELSE)) {
+        expect(p, TOK_LBRACE, "'{' after 'else'");
+        parse_switch_cases(p, &s->u.choice_bind.cases, &s->u.choice_bind.case_count, &s->u.choice_bind.case_cap);
+        expect(p, TOK_RBRACE, "'}' after else cases");
+        match(p, TOK_SEMI);
+    } else {
+        expect(p, TOK_SEMI, "';' or 'else' after choice destructuring");
+    }
     return s;
 }
 

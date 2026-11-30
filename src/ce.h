@@ -325,6 +325,7 @@ typedef struct {
     char *resolved_choice_name;
     char **binding_field_names;
     TypeRef **binding_types;
+    bool *binding_is_reassign;
 
     /* For plain integer case: case EXPR: */
     Expr *case_expr;

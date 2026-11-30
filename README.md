@@ -40,7 +40,7 @@ socket_write(Socket<Writeable> s, const []char data) {
 }
 ```
 
-At the call site, handle results with `switch`, or flatten sequential resource acquisition using `Variant(x) = expr else { case ... };` (zero new keywords; every `else` arm must cover all remaining variants and diverge via `return`, `break`, `continue`, or `goto` — see `examples/choice_bind_demo.ce`):
+At the call site, handle results with `switch`, or flatten sequential resource acquisition using `Variant(x) = expr else { case ... };` (zero new keywords; `else {}` can be omitted on 1-variant choices, existing consumed linear locals like `dev` are re-bound in place, and every `else` arm must cover all remaining variants and diverge via `return`, `break`, `continue`, or `goto` — see `examples/choice_bind_demo.ce`):
 
 ```c
 Ok(ctx) = init_video() else {

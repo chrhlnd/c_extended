@@ -552,83 +552,98 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
             emit_expr(cg, s->u.choice_bind.rhs);
             fputs(";\n", cg->out);
 
-            emit_indent(cg);
-            fprintf(cg->out, "if (__ce_bind_%d.tag != %s_%s) {\n",
-                    tid, s->u.choice_bind.resolved_choice, bc->variant_name);
-            cg->indent++;
+            if (s->u.choice_bind.case_count > 0) {
+                emit_indent(cg);
+                fprintf(cg->out, "if (__ce_bind_%d.tag != %s_%s) {\n",
+                        tid, s->u.choice_bind.resolved_choice, bc->variant_name);
+                cg->indent++;
 
-            const SwitchCase *def_case = NULL;
-            bool first_branch = true;
-            for (size_t i = 0; i < s->u.choice_bind.case_count; i++) {
-                const SwitchCase *sc = &s->u.choice_bind.cases[i];
-                if (sc->is_default) {
-                    def_case = sc;
-                    continue;
-                }
-                emit_indent(cg);
-                fprintf(cg->out, "%sif (__ce_bind_%d.tag == %s_%s) {\n",
-                        first_branch ? "" : "else ", tid, sc->resolved_choice_name, sc->variant_name);
-                first_branch = false;
-                cg->indent++;
-                cg->scope_depth++;
-                uint64_t saved_mask = cg->defer_active_mask;
-                for (size_t b = 0; b < sc->binding_count; b++) {
+                const SwitchCase *def_case = NULL;
+                bool first_branch = true;
+                for (size_t i = 0; i < s->u.choice_bind.case_count; i++) {
+                    const SwitchCase *sc = &s->u.choice_bind.cases[i];
+                    if (sc->is_default) {
+                        def_case = sc;
+                        continue;
+                    }
                     emit_indent(cg);
-                    emit_type_and_name(cg, sc->binding_types[b], sc->bindings[b]);
-                    fprintf(cg->out, " = __ce_bind_%d.as.%s.%s;\n",
-                            tid, sc->variant_name, sc->binding_field_names[b]);
+                    fprintf(cg->out, "%sif (__ce_bind_%d.tag == %s_%s) {\n",
+                            first_branch ? "" : "else ", tid, sc->resolved_choice_name, sc->variant_name);
+                    first_branch = false;
+                    cg->indent++;
+                    cg->scope_depth++;
+                    uint64_t saved_mask = cg->defer_active_mask;
+                    for (size_t b = 0; b < sc->binding_count; b++) {
+                        emit_indent(cg);
+                        if (sc->binding_is_reassign && sc->binding_is_reassign[b]) {
+                            fprintf(cg->out, "%s = __ce_bind_%d.as.%s.%s;\n",
+                                    sc->bindings[b], tid, sc->variant_name, sc->binding_field_names[b]);
+                        } else {
+                            emit_type_and_name(cg, sc->binding_types[b], sc->bindings[b]);
+                            fprintf(cg->out, " = __ce_bind_%d.as.%s.%s;\n",
+                                    tid, sc->variant_name, sc->binding_field_names[b]);
+                            emit_indent(cg);
+                            fprintf(cg->out, "(void)%s;\n", sc->bindings[b]);
+                        }
+                    }
+                    for (size_t j = 0; j < sc->stmt_count; j++) {
+                        emit_stmt(cg, sc->stmts[j]);
+                    }
+                    while (cg->defer_count > 0 && cg->defers[cg->defer_count - 1].scope_depth == cg->scope_depth) {
+                        cg->defer_count--;
+                    }
+                    cg->defer_active_mask = saved_mask;
+                    cg->scope_depth--;
+                    cg->indent--;
                     emit_indent(cg);
-                    fprintf(cg->out, "(void)%s;\n", sc->bindings[b]);
+                    fputs("}\n", cg->out);
                 }
-                for (size_t j = 0; j < sc->stmt_count; j++) {
-                    emit_stmt(cg, sc->stmts[j]);
+                if (def_case) {
+                    emit_indent(cg);
+                    fputs(first_branch ? "{\n" : "else {\n", cg->out);
+                    cg->indent++;
+                    cg->scope_depth++;
+                    uint64_t saved_mask = cg->defer_active_mask;
+                    for (size_t j = 0; j < def_case->stmt_count; j++) {
+                        emit_stmt(cg, def_case->stmts[j]);
+                    }
+                    while (cg->defer_count > 0 && cg->defers[cg->defer_count - 1].scope_depth == cg->scope_depth) {
+                        cg->defer_count--;
+                    }
+                    cg->defer_active_mask = saved_mask;
+                    cg->scope_depth--;
+                    cg->indent--;
+                    emit_indent(cg);
+                    fputs("}\n", cg->out);
+                } else {
+                    emit_indent(cg);
+                    if (first_branch) {
+                        fputs("CE_UNREACHABLE();\n", cg->out);
+                    } else {
+                        fputs("else { CE_UNREACHABLE(); }\n", cg->out);
+                    }
                 }
-                while (cg->defer_count > 0 && cg->defers[cg->defer_count - 1].scope_depth == cg->scope_depth) {
-                    cg->defer_count--;
-                }
-                cg->defer_active_mask = saved_mask;
-                cg->scope_depth--;
-                cg->indent--;
-                emit_indent(cg);
-                fputs("}\n", cg->out);
-            }
-            if (def_case) {
-                emit_indent(cg);
-                fputs(first_branch ? "{\n" : "else {\n", cg->out);
-                cg->indent++;
-                cg->scope_depth++;
-                uint64_t saved_mask = cg->defer_active_mask;
-                for (size_t j = 0; j < def_case->stmt_count; j++) {
-                    emit_stmt(cg, def_case->stmts[j]);
-                }
-                while (cg->defer_count > 0 && cg->defers[cg->defer_count - 1].scope_depth == cg->scope_depth) {
-                    cg->defer_count--;
-                }
-                cg->defer_active_mask = saved_mask;
-                cg->scope_depth--;
+
                 cg->indent--;
                 emit_indent(cg);
                 fputs("}\n", cg->out);
             } else {
                 emit_indent(cg);
-                if (first_branch) {
-                    fputs("CE_UNREACHABLE();\n", cg->out);
-                } else {
-                    fputs("else { CE_UNREACHABLE(); }\n", cg->out);
-                }
+                fprintf(cg->out, "(void)__ce_bind_%d;\n", tid);
             }
-
-            cg->indent--;
-            emit_indent(cg);
-            fputs("}\n", cg->out);
 
             for (size_t b = 0; b < bc->binding_count; b++) {
                 emit_indent(cg);
-                emit_type_and_name(cg, bc->binding_types[b], bc->bindings[b]);
-                fprintf(cg->out, " = __ce_bind_%d.as.%s.%s;\n",
-                        tid, bc->variant_name, bc->binding_field_names[b]);
-                emit_indent(cg);
-                fprintf(cg->out, "(void)%s;\n", bc->bindings[b]);
+                if (bc->binding_is_reassign && bc->binding_is_reassign[b]) {
+                    fprintf(cg->out, "%s = __ce_bind_%d.as.%s.%s;\n",
+                            bc->bindings[b], tid, bc->variant_name, bc->binding_field_names[b]);
+                } else {
+                    emit_type_and_name(cg, bc->binding_types[b], bc->bindings[b]);
+                    fprintf(cg->out, " = __ce_bind_%d.as.%s.%s;\n",
+                            tid, bc->variant_name, bc->binding_field_names[b]);
+                    emit_indent(cg);
+                    fprintf(cg->out, "(void)%s;\n", bc->bindings[b]);
+                }
             }
             break;
         }

@@ -1,5 +1,5 @@
 param(
-    [string]$Version = "0.2.0",
+    [string]$Version = "0.2.1",
     [string]$OutDir = "build/sdk",
     [string]$ZipPath = "build/ce-sdk-windows-x64.zip"
 )

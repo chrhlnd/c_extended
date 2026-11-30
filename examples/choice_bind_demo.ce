@@ -117,6 +117,78 @@ boundary int run_app(bool fail_device) {
     return (rendered == 2) ? 0 : 9;
 }
 
+/* =========================================================================
+ * Pure consume-and-return (Issue #4): 1-variant omit else + re-binding dev
+ * ========================================================================= */
+linear struct GpuDev { int id; };
+linear struct Pipeline { int id; };
+
+linear choice {
+    Ok    { GpuDev dev; };
+    Error { const char *msg; };
+}
+gpu_open(void) {
+    return Ok { .dev = GpuDev { .id = 7 } };
+}
+void gpu_close(GpuDev dev) {
+    printf("  gpu_close #%d\n", dev.id);
+    g_destroyed = g_destroyed + 1;
+    forget(dev);
+}
+
+/* 1-variant infallible query: caller can omit 'else {}' */
+linear choice {
+    Ok { GpuDev dev; int fmt; };
+}
+gpu_query_fmt(GpuDev dev) {
+    return Ok { .dev = dev, .fmt = 42 };
+}
+
+linear choice {
+    Ok    { GpuDev dev; Pipeline pipe; };
+    Error { GpuDev dev; const char *msg; };
+}
+gpu_make_pipeline(GpuDev dev, int id, int fmt, bool fail) {
+    if (fail) return Error { .dev = dev, .msg = "shader compile failed" };
+    printf("  gpu_make_pipeline #%d (fmt=%d)\n", id, fmt);
+    return Ok { .dev = dev, .pipe = Pipeline { .id = id } };
+}
+GpuDev gpu_drop_pipeline(GpuDev dev, Pipeline p) {
+    printf("  gpu_drop_pipeline #%d\n", p.id);
+    g_destroyed = g_destroyed + 1;
+    forget(p);
+    return dev;
+}
+
+boundary int test_pure_consume_return(bool fail_p2) {
+    Ok(dev) = gpu_open() else {
+        case Error(msg):
+            printf("error: %s\n", msg);
+            return 1;
+    };
+    defer gpu_close(dev);
+
+    /* Omit 'else {}' on 1-variant choice + re-bind consumed 'dev' */
+    Ok(dev, fmt) = gpu_query_fmt(dev);
+
+    /* Re-bind consumed 'dev' on both happy path and Error path (defer closes dev!) */
+    Ok(dev, p1) = gpu_make_pipeline(dev, 1, fmt, false) else {
+        case Error(dev, msg):
+            printf("error: %s\n", msg);
+            return 1;
+    };
+    Ok(dev, p2) = gpu_make_pipeline(dev, 2, fmt, fail_p2) else {
+        case Error(dev, msg):
+            printf("  caught expected pipeline error: %s\n", msg);
+            dev = gpu_drop_pipeline(dev, p1);
+            return 3;
+    };
+
+    dev = gpu_drop_pipeline(dev, p2);
+    dev = gpu_drop_pipeline(dev, p1);
+    return (fmt == 42) ? 0 : 1;
+}
+
 boundary int main(void) {
     printf("--- 1. Happy path + 3-variant loop (continue + break) ---\n");
     int r1 = run_app(false);
@@ -124,6 +196,11 @@ boundary int main(void) {
     printf("\n--- 2. Mid-init failure (LIFO defer cleanup of ctx + win) ---\n");
     int r2 = run_app(true);
 
-    printf("\nDestroyed resources: %d (expected 5), r1=%d, r2=%d\n", g_destroyed, r1, r2);
-    return (r1 == 0 && r2 == 2 && g_destroyed == 5) ? 0 : 1;
+    printf("\n--- 3. Pure consume-and-return (1-variant omit else + re-bind dev) ---\n");
+    int r3 = test_pure_consume_return(false);
+    int r4 = test_pure_consume_return(true);
+
+    printf("\nDestroyed resources: %d (expected 10), r1=%d, r2=%d, r3=%d, r4=%d\n",
+           g_destroyed, r1, r2, r3, r4);
+    return (r1 == 0 && r2 == 2 && r3 == 0 && r4 == 3 && g_destroyed == 10) ? 0 : 1;
 }

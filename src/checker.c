@@ -1331,6 +1331,45 @@ static void check_choice_switch(Checker *c, Stmt *s, ExprVal *sv, FlowState *fs)
     free(exit_states);
 }
 
+static bool types_same_c_type(const TypeRef *a, const TypeRef *b) {
+    if (!a || !b) return false;
+    if (a->is_const != b->is_const || a->is_struct_kw != b->is_struct_kw ||
+        a->is_slice != b->is_slice || a->pointer_depth != b->pointer_depth ||
+        a->is_array != b->is_array || a->is_fn_ptr != b->is_fn_ptr) return false;
+    if (!a->base_name || !b->base_name) return false;
+    return strcmp(a->base_name, b->base_name) == 0;
+}
+
+static bool bind_or_reassign_choice_var(Checker *c, FlowState *fs, const char *name,
+                                        FieldDecl *fd, const StateSubst *subst, int line) {
+    TypeSym *fts = find_type(c, fd->type->base_name);
+    uint64_t fmask = subst_state_mask(
+        resolve_state_mask(c, fd->type, fts, fd->line),
+        subst);
+    bool flin = is_type_linear(c, fd->type, false);
+
+    int existing = find_var_slot(c, name);
+    if (existing >= 0 && types_same_c_type(c->vars[existing].type, fd->type)) {
+        VarSlot *v = &c->vars[existing];
+        if (v->is_linear) {
+            if (fs->slots[existing].status == VSTATE_LIVE) {
+                check_error(c, line, "cannot overwrite live linear variable '%s' without consuming it first", name);
+            }
+            fs->slots[existing].status = VSTATE_LIVE;
+            fs->slots[existing].state_mask = fmask ? fmask : v->declared_mask;
+            fs->slots[existing].field_live_mask = struct_linear_fields_mask(c, v->tsym);
+            fs->slots[existing].consumed_line = 0;
+            return true;
+        }
+        if (v->scope_depth == c->scope_depth) {
+            return true;
+        }
+    }
+
+    add_var_slot(c, fs, name, fd->type, flin, false, fmask, VSTATE_LIVE, fmask, line);
+    return false;
+}
+
 static void check_choice_bind(Checker *c, Stmt *s, FlowState *fs) {
     Expr *rhs = s->u.choice_bind.rhs;
     ExprVal sv = {0};
@@ -1390,6 +1429,7 @@ static void check_choice_bind(Checker *c, Stmt *s, FlowState *fs) {
         } else if (happy_vd->field_count > 0) {
             bc->binding_field_names = (char **)calloc(happy_vd->field_count, sizeof(char *));
             bc->binding_types = (TypeRef **)calloc(happy_vd->field_count, sizeof(TypeRef *));
+            bc->binding_is_reassign = (bool *)calloc(happy_vd->field_count, sizeof(bool));
             for (size_t b = 0; b < happy_vd->field_count; b++) {
                 FieldDecl *fd = &happy_vd->fields[b];
                 bc->binding_field_names[b] = ce_strdup(fd->name);
@@ -1436,18 +1476,12 @@ static void check_choice_bind(Checker *c, Stmt *s, FlowState *fs) {
                 } else if (vd->field_count > 0) {
                     sc->binding_field_names = (char **)calloc(vd->field_count, sizeof(char *));
                     sc->binding_types = (TypeRef **)calloc(vd->field_count, sizeof(TypeRef *));
+                    sc->binding_is_reassign = (bool *)calloc(vd->field_count, sizeof(bool));
                     for (size_t b = 0; b < vd->field_count; b++) {
                         FieldDecl *fd = &vd->fields[b];
                         sc->binding_field_names[b] = ce_strdup(fd->name);
                         sc->binding_types[b] = typeref_clone(fd->type);
-
-                        TypeSym *fts = find_type(c, fd->type->base_name);
-                        uint64_t fmask = subst_state_mask(
-                            resolve_state_mask(c, fd->type, fts, fd->line),
-                            &sv.subst);
-                        bool flin = is_type_linear(c, fd->type, false);
-                        add_var_slot(c, &cstate, sc->bindings[b], fd->type, flin, false,
-                                     fmask, VSTATE_LIVE, fmask, sc->line);
+                        sc->binding_is_reassign[b] = bind_or_reassign_choice_var(c, &cstate, sc->bindings[b], fd, &sv.subst, sc->line);
                     }
                 }
             }
@@ -1488,17 +1522,11 @@ static void check_choice_bind(Checker *c, Stmt *s, FlowState *fs) {
     free(covered);
     flow_free(&base_state);
 
-    /* Bind happy-path variables into the enclosing scope */
+    /* Bind or re-assign happy-path variables into the enclosing scope */
     if (happy_vd && bc->binding_count == happy_vd->field_count) {
         for (size_t b = 0; b < happy_vd->field_count; b++) {
             FieldDecl *fd = &happy_vd->fields[b];
-            TypeSym *fts = find_type(c, fd->type->base_name);
-            uint64_t fmask = subst_state_mask(
-                resolve_state_mask(c, fd->type, fts, fd->line),
-                &sv.subst);
-            bool flin = is_type_linear(c, fd->type, false);
-            add_var_slot(c, fs, bc->bindings[b], fd->type, flin, false,
-                         fmask, VSTATE_LIVE, fmask, bc->line);
+            bc->binding_is_reassign[b] = bind_or_reassign_choice_var(c, fs, bc->bindings[b], fd, &sv.subst, bc->line);
         }
     }
     flow_grow(fs, c->var_count);

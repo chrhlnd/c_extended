@@ -76,7 +76,7 @@ socket_write(Socket<Writeable> s, const []char data) {
 }
 ```
 
-Handle results exhaustively with `switch`, or destructure the happy path flatly in the current scope with `Variant(x) = expr else { case ... };` (every `else` arm must cover the remaining variants exhaustively and diverge via `return`, `break`, `continue`, or `goto`):
+Handle results exhaustively with `switch`, or destructure the happy path flatly in the current scope with `Variant(x) = expr else { case ... };` (for 1-variant choices, `else {}` can be omitted: `Ok(dev, fmt) = query(dev);`; existing consumed linear locals like `dev` are automatically re-bound in place without shadowing):
 
 ```c
 Ok(ctx) = init_video() else {

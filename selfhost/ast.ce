@@ -241,6 +241,7 @@ struct SwitchCase {
     char *resolved_choice_name;
     char **binding_field_names;
     TypeRef **binding_types;
+    bool *binding_is_reassign;
 
     Expr *case_expr;
 
