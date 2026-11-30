@@ -171,6 +171,23 @@ Each `.ce` file is a module (`import "arena.ce";`) that auto-emits its sibling `
 
 ---
 
+## Real-World Architectural Patterns
+
+Distilled from wrapping real C APIs (such as SDL3 GPU/audio/windowing in `ce_sdl3_wrap`):
+
+- **Wrap every external handle/allocation in a linear type:** Keep OS/library handles (`FILE *`, sockets, GPU/audio handles, `malloc` blocks) behind encapsulated `linear struct`s in thin boundary modules so app code never holds raw resource pointers.
+- **Co-locating coupled typestate resources vs. cross-module wrapping:** Keep resources sharing joint C-handle state transitions (e.g. `SdlWindow<Unclaimed, Claimed>` + `GpuDevice`) in the same `.ce` module; when scaling across multiple independent backends, wrap the resource in a backend-private `linear struct` (e.g. `GpuClaimedWindow`) that consumes `SdlWindow` on claim and returns it on release.
+- **Scoped pass tokens (`Begin*`/`End*`):** `begin_pass(Parent p)` consumes `p` into a `PassToken` and `end_pass(PassToken t)` returns `Parent` — statically preventing forgotten `EndPass`, nested passes, or mid-pass submission at zero runtime cost.
+- **Safe C-buffer mapping via typestate + spans:** Pair `linear struct TransferBuf<Unmapped, Mapped>` with a bounds-checked `[]uint8_t` span returned by `map` (`release` requires `Unmapped`).
+- **Owner / View split only for shared read-only assets:** Prefer pure linear consume-and-return + exit-point LIFO `defer` for parent handles (`GpuDevice`, `SdlAudio`) to enforce parent-child teardown order; reserve `Owner + Ref` for shared read-only assets bound in tight loops.
+- **Transactional multi-resource init:** Register named `defer(dN)` after each fallible step; on final success, `cancel(dN)` each and move all owners into the returned struct.
+- **`defer return <expr>;` for middle-layer helpers:** Run active LIFO `defer`s to release children back into a linear parent `dev` *before* evaluating `Error { .dev = dev, .msg = err }` (capture thread-local C error strings like `SDL_GetError()` before `defer return` so cleanup doesn't clobber them).
+- **Reuse `<fn>.Result` across sibling builders:** Declare sibling builders to return `mesh_upload.Result` (or a shared named `choice`) for zero-boilerplate tail-return delegation.
+- **Linear swap-on-resize inside loops:** Create the new resource first; only on `Ok`, release the old one and immediately re-assign so loop linear-state invariance holds on both success and failure.
+- **Contagiously linear state bundles & `enum` module constants:** Group loop-threaded linear handles into one `struct FrameState` (leveraging per-field move-out/put-back), and use `enum { MAX_ENEMIES = 128 };` instead of `#define` for cross-module integer constants (since `#define` stays in `.c` while `enum` exports into `.h`).
+
+---
+
 ## Language Reference (Additions Over C99)
 
 - **Keywords:** `linear`, `choice`, `boundary`, `import`, `defer`, `cancel`, `forget`, `transition` (plus contextual `extern [linear] type Name[<S1, S2>];`)

@@ -154,7 +154,49 @@ Standalone tagged unions (`choice ExprData { Int { char *lit; }; Binary { ... };
 ### 8. Modules (`import`) & Encapsulation
 `import "arena.ce";` imports declarations and auto-emits sibling `.h` headers. Primitive `linear struct` fields, construction, `transition()`, and `forget()` are private to their defining `.ce` file; composite structs remain public with per-field linear move-out/put-back.
 
+---
+
+## Real-World Architectural Patterns
+
+Distilled from wrapping real C APIs (such as SDL3 GPU/audio/windowing in `ce_sdl3_wrap`):
+
+1. **Wrap Every External Handle or Allocation in a Linear Type:** Keep every OS/library handle (`FILE *`, sockets, GPU/audio handles, `malloc` blocks) behind an encapsulated `linear struct` in a thin boundary module so application code never holds raw resource pointers (e.g., `File<Read, Write>` with `file_read_line(File<Read>, []char)`, `file_write_span(File<Write>, const []char)`, and `file_close(File<_>)`).
+2. **Co-Locating Coupled Typestate Resources vs. Cross-Module Linear Wrapping:**
+   - **Tightly coupled pair:** Place resources that share low-level C-handle state transitions (e.g. `SdlWindow<Unclaimed, Claimed>` and `GpuDevice`) in the same `.ce` module since `transition()` and fields are module-private.
+   - **Multi-backend scaling:** When one resource (`SdlWindow`) may be claimed by multiple independent backends (`sdl_gpu.ce`, `sdl_gl.ce`), have each backend define a private `linear struct` (e.g. `GpuClaimedWindow`) that **consumes** `SdlWindow` on claim and **returns** `SdlWindow` on release — statically preventing `sdl_destroy_window(win)` while wrapped across module boundaries.
+3. **Scoped Pass Tokens (`Begin*` / `End*` Nested Lifetimes):** For paired APIs (`BeginRenderPass`/`EndRenderPass`, `BeginCopyPass`/`EndCopyPass`, DB transactions, mutex guards), have `begin_pass(Parent p)` consume `p` (storing its raw pointer inside the pass token and calling `forget(p)`) and `end_pass(PassToken t)` return `Parent`:
+   ```c
+   linear struct GpuCmdBuf     { SDL_GPUCommandBuffer *ptr; };
+   linear struct GpuRenderPass { SDL_GPUCommandBuffer *cb_ptr; SDL_GPURenderPass *rp_ptr; };
+
+   linear choice { Ok { GpuRenderPass rp; }; Error { GpuCmdBuf cb; const char *msg; }; }
+   gpu_begin_render_pass(GpuCmdBuf cb, ...);
+
+   GpuCmdBuf gpu_end_render_pass(GpuRenderPass rp);
+   ```
+   Statically prevents forgetting `EndRenderPass`, nesting two passes, or submitting mid-pass, while chaining passes cleanly (`GpuCmdBuf` -> `GpuCopyPass` -> `GpuCmdBuf` -> `GpuRenderPass` -> `GpuCmdBuf` -> `submit`).
+4. **Safe C-Buffer Mapping via Typestate + Spans:** Pair a two-state `linear struct GpuTransferBuf<Unmapped, Mapped>` with a bounds-checked `[]uint8_t` span returned by `map` (`unmap` transitions `Mapped` -> `Unmapped`; `release` requires `Unmapped`, statically rejecting double-mapping or releasing while mapped).
+5. **Owner / View Split Only for Shared Read-Only Assets:** Prefer **pure linear consume-and-return + exit-point LIFO `defer`** for parent/session handles (`GpuDevice`, `SdlAudio`) so parent-child teardown order is statically verified with zero aliasing. Reserve the `Owner + Ref` split only for shared read-only assets bound repeatedly in tight draw loops.
+6. **Transactional Multi-Resource Init (`defer(dN)` + `cancel(dN)`):** Register a named `defer(dN)` immediately after each fallible init step succeeds. On final success, `cancel(dN)` each defer and move all owners into the returned composite struct — zero runtime flags and zero duplicated cleanup.
+7. **`defer return <expr>;` for Returning a Linear Parent After Child Cleanup:** In helpers that take a linear parent `dev`, create temporary children, and return `dev` on `Ok` and `Error`, use `defer return <expr>;` so active LIFO `defer`s release children back into `dev` *before* `<expr>` is evaluated:
+   ```c
+   Ok(dev, tb) = gpu_create_upload_transfer_buf(dev, sz) else {
+       case Error(dev, msg): return Error { .dev = dev, .msg = msg };
+   };
+   defer dev = gpu_release_transfer_buf(dev, tb);
+   ...
+   defer return Ok { .dev = dev };
+   ```
+   *(Tip: if `<expr>` reads thread-local C error state like `SDL_GetError()`, capture `const char *err = SDL_GetError();` before `defer return` so cleanup calls don't overwrite it.)*
+8. **Reusing `<fn>.Result` Across Sibling Builders:** Anonymous `linear choice { ... } fn(...)` creates a distinct nominal type `<fn>.Result`. Declare sibling builders to return `mesh_upload.Result` (or a shared named `choice`) directly for zero-boilerplate tail-return delegation (`return mesh_upload(dev, &mb);`).
+9. **Linear Resource Swap-on-Resize Inside Loops:** To recreate a linear resource (e.g., a depth texture on window resize) inside a loop without breaking loop invariance, allocate the new resource first; only on `Ok(dev, new_owner, new_ref)`, release the old one and immediately re-assign (`dev = gpu_release_texture(dev, depth_owner); depth_owner = new_owner;`). On error, the old owner stays live and intact.
+10. **Contagiously Linear State Bundles & `enum` Module Constants:**
+    - Group loop-threaded linear handles (`dev`, `audio`, `win`, `depth_owner`) into one contagiously linear `struct FrameState` so loop/render functions pass and return one value while `ce` tracks each field independently via per-field move-out and put-back.
+    - `#define` stays in the emitted `.c` file; declare cross-module integer constants and array capacities with `enum { MAX_ENEMIES = 128 };` so `ce` exports them into the generated `.h` header.
+
+---
+
 ### Keywords & Built-ins Summary
 - **Keywords:** `linear`, `choice`, `boundary`, `import`, `defer`, `cancel`, `forget`, `transition`, contextual `extern [linear] type`
 - **Built-ins:** `span_str`, `span_array`, `span_from`
-- **Syntax:** `[]T`, `const []T`, `s[a..b]`, `<S1 | S2>`, `<?var>`, `<_>`, `<fn>.Result`
+- **Syntax:** `[]T`, `const []T`, `s[a..b]`, `<S1 | S2>`, `<?var>`, `<_>`, `<fn>.Result`, `Variant(x) = expr [else { case ... }];`, `defer return <expr>;`
