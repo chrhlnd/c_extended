@@ -1,14 +1,28 @@
 CC = gcc
 CFLAGS = -std=c11 -Wall -Wextra -Werror -O2
 SRCS = src/lexer.c src/parser.c src/checker.c src/codegen.c src/main.c
+SELFHOST_SRCS = selfhost/arena.ce selfhost/file.ce selfhost/ast.ce selfhost/lexer.ce \
+                selfhost/parser.ce selfhost/checker.ce selfhost/codegen.ce selfhost/main.ce
+
+STAGE0 = build/ce_stage0.exe
+STAGE1 = build/ce_stage1.exe
 TARGET = ce.exe
 
 all: $(TARGET)
 
-$(TARGET): $(SRCS) src/ce.h
-	$(CC) $(CFLAGS) -o $(TARGET) $(SRCS)
+stage0: $(STAGE0)
+
+$(STAGE0): $(SRCS) src/ce.h
+	@if not exist build mkdir build
+	$(CC) $(CFLAGS) -o $(STAGE0) $(SRCS)
+
+$(STAGE1): $(STAGE0) $(SELFHOST_SRCS)
+	$(STAGE0) build selfhost/main.ce -o $(STAGE1) -O2
+
+$(TARGET): $(STAGE1) $(SELFHOST_SRCS)
+	$(STAGE1) build selfhost/main.ce -o $(TARGET) -O2
 
 clean:
-	rm -f $(TARGET) build/*.c build/*.exe
+	rm -f $(TARGET) build/*.c build/*.h build/*.exe
 
-.PHONY: all clean
+.PHONY: all stage0 clean
