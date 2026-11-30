@@ -22,7 +22,10 @@ $(STAGE1): $(STAGE0) $(SELFHOST_SRCS)
 $(TARGET): $(STAGE1) $(SELFHOST_SRCS)
 	$(STAGE1) build selfhost/main.ce -o $(TARGET) -O2
 
+sdk: $(TARGET) sdk/README.md build_sdk.ps1
+	powershell -ExecutionPolicy Bypass -File ./build_sdk.ps1
+
 clean:
 	rm -f $(TARGET) build/*.c build/*.h build/*.exe
 
-.PHONY: all stage0 clean
+.PHONY: all stage0 sdk clean
