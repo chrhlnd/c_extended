@@ -93,6 +93,37 @@ int run_transaction(int id, int should_fail) {
     return 0;
 }
 
+linear choice {
+    Ok    { Handle h; };
+    Error {};
+}
+try_open_handle(int id, int should_fail) {
+    if (should_fail) return Error {};
+    return Ok { .h = open_handle(id) };
+}
+
+/* Regression test for Issue #1: nested returning choice switch + defer, no trailing break */
+boundary int test_nested_choice_defer(int fail_b) {
+    try_open_handle.Result ra = try_open_handle(200, 0);
+    switch (ra) {
+        case Error:
+            return 1;
+        case Ok(a): {
+            defer close_handle(a);
+
+            try_open_handle.Result rb = try_open_handle(201, fail_b);
+            switch (rb) {
+                case Error:
+                    return 2;
+                case Ok(b): {
+                    defer close_handle(b);
+                    return 0;
+                }
+            }
+        }
+    }
+}
+
 boundary int main(void) {
     printf("--- Early return (fail_at=2) ---\n");
     int r1 = test_early_return(2);
@@ -104,8 +135,12 @@ boundary int main(void) {
     int t1 = run_transaction(100, 1); /* rollback */
     int t2 = run_transaction(101, 0); /* cancel + commit */
 
-    printf("\nClosed handles: %d (expected 5), commits=%d, rollbacks=%d\n",
+    printf("\n--- Nested choice switch + defer (Issue #1) ---\n");
+    int n1 = test_nested_choice_defer(0);
+    int n2 = test_nested_choice_defer(1);
+
+    printf("\nClosed handles: %d (expected 8), commits=%d, rollbacks=%d\n",
            g_closed_count, g_commits, g_rollbacks);
-    return (r1 == -2 && r2 == 0 && t1 == -1 && t2 == 0 &&
-            g_closed_count == 5 && g_commits == 1 && g_rollbacks == 1) ? 0 : 1;
+    return (r1 == -2 && r2 == 0 && t1 == -1 && t2 == 0 && n1 == 0 && n2 == 2 &&
+            g_closed_count == 8 && g_commits == 1 && g_rollbacks == 1) ? 0 : 1;
 }

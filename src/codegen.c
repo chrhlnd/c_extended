@@ -340,10 +340,38 @@ static void emit_expr(Codegen *cg, const Expr *e) {
     }
 }
 
-static bool stmt_terminates(const Stmt *s) {
+static bool stmt_terminates(const Stmt *s, bool allow_break) {
     if (!s) return false;
-    return s->kind == STMT_RETURN || s->kind == STMT_BREAK ||
-           s->kind == STMT_CONTINUE || s->kind == STMT_GOTO;
+    switch (s->kind) {
+        case STMT_RETURN:
+        case STMT_CONTINUE:
+        case STMT_GOTO:
+            return true;
+        case STMT_BREAK:
+            return allow_break;
+        case STMT_BLOCK:
+            for (size_t i = 0; i < s->u.block.count; i++) {
+                if (stmt_terminates(s->u.block.stmts[i], allow_break)) return true;
+            }
+            return false;
+        case STMT_IF:
+            return s->u.if_s.else_s != NULL &&
+                   stmt_terminates(s->u.if_s.then_s, allow_break) &&
+                   stmt_terminates(s->u.if_s.else_s, allow_break);
+        case STMT_SWITCH:
+            if (!s->u.switch_s.is_choice_switch || s->u.switch_s.case_count == 0) return false;
+            for (size_t i = 0; i < s->u.switch_s.case_count; i++) {
+                const SwitchCase *sc = &s->u.switch_s.cases[i];
+                bool ct = false;
+                for (size_t j = 0; j < sc->stmt_count; j++) {
+                    if (stmt_terminates(sc->stmts[j], false)) { ct = true; break; }
+                }
+                if (!ct) return false;
+            }
+            return true;
+        default:
+            return false;
+    }
 }
 
 static void cg_emit_defers(Codegen *cg, int min_depth) {
@@ -380,7 +408,7 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
             bool terminated = false;
             for (size_t i = 0; i < s->u.block.count; i++) {
                 emit_stmt(cg, s->u.block.stmts[i]);
-                if (stmt_terminates(s->u.block.stmts[i])) terminated = true;
+                if (stmt_terminates(s->u.block.stmts[i], true)) terminated = true;
             }
             if (!terminated) {
                 cg_emit_defers(cg, cg->scope_depth);
@@ -455,7 +483,7 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
                 emit_indent(cg);
                 fputs("else\n", cg->out);
                 emit_stmt(cg, s->u.if_s.else_s);
-                if (!stmt_terminates(s->u.if_s.then_s)) {
+                if (!stmt_terminates(s->u.if_s.then_s, true)) {
                     cg->defer_active_mask = then_mask;
                 }
             } else {
@@ -559,10 +587,12 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
                     bool case_term = false;
                     for (size_t j = 0; j < sc->stmt_count; j++) {
                         emit_stmt(cg, sc->stmts[j]);
-                        if (stmt_terminates(sc->stmts[j])) case_term = true;
+                        if (stmt_terminates(sc->stmts[j], true)) case_term = true;
                     }
                     if (!case_term) {
                         cg_emit_defers(cg, cg->scope_depth);
+                        emit_indent(cg);
+                        fputs("break;\n", cg->out);
                     }
                     while (cg->defer_count > 0 && cg->defers[cg->defer_count - 1].scope_depth == cg->scope_depth) {
                         cg->defer_count--;
