@@ -55,16 +55,14 @@ linear choice {
     Closed { int err; };
 }
 session_read_once(ClientSession sess) {
-    socket_read.Result res = socket_read(sess.reader);
-    switch (res) {
-        case Data(r, n):
-            sess.reader = r; /* put reader back -> sess is whole again! */
-            return Ok { .sess = sess, .bytes = n };
+    Data(r, n) = socket_read(sess.reader) else {
         case Errored(es, err):
             socket_close_err(es);
             socket_close_write(sess.writer); /* consume remaining field */
             return Closed { .err = err };
-    }
+    };
+    sess.reader = r; /* put reader back -> sess is whole again! */
+    return Ok { .sess = sess, .bytes = n };
 }
 
 boundary int main(void) {
@@ -74,25 +72,21 @@ boundary int main(void) {
         .writer = Socket<Writeable>{ .fd = 42, .reads_left = 0 }
     };
 
-    /* First read succeeds -> sess is returned whole */
-    session_read_once.Result r1 = session_read_once(s);
-    switch (r1) {
+    /* First read succeeds -> sess is returned whole (re-bound in place) */
+    Ok(s, n) = session_read_once(s) else {
         case Closed(err):
             printf("unexpected close: %d\n", err);
             return 1;
-        case Ok(s1, n): {
-            printf("Session #%d read %d bytes\n", s1.id, n);
-            /* Second read triggers Errored -> closes both halves cleanly */
-            session_read_once.Result r2 = session_read_once(s1);
-            switch (r2) {
-                case Ok(s2, n2):
-                    (void)n2;
-                    close_session(s2);
-                    return 1;
-                case Closed(err):
-                    printf("Session cleanly closed on error=%d\n", err);
-                    return 0;
-            }
-        }
-    }
+    };
+    printf("Session #%d read %d bytes\n", s.id, n);
+
+    /* Second read triggers Errored -> closes both halves cleanly */
+    Closed(err) = session_read_once(s) else {
+        case Ok(s, n2):
+            (void)n2;
+            close_session(s);
+            return 1;
+    };
+    printf("Session cleanly closed on error=%d\n", err);
+    return 0;
 }

@@ -91,25 +91,20 @@ linear choice {
     Oom { Arena<?own> arena; };
 }
 do_work(Arena<?own> a) {
-    arena_alloc.Result r1 = arena_alloc(a, 64);
-    switch (r1) {
-        case Oom(a_oom):
-            return Oom { .arena = a_oom };
-        case Ok(a1, b1): {
-            arena_alloc.Result r2 = arena_alloc(a1, 128);
-            switch (r2) {
-                case Oom(a_oom2):
-                    printf("second alloc OOM (freeing b1 first)\n");
-                    a_oom2 = arena_free(a_oom2, b1);
-                    return Oom { .arena = a_oom2 };
-                case Ok(a2, b2):
-                    printf("Allocated blocks: %zu and %zu bytes\n", b1.len, b2.len);
-                    a2 = arena_free(a2, b2);
-                    a2 = arena_free(a2, b1);
-                    return Ok { .arena = a2 };
-            }
-        }
-    }
+    Ok(a, b1) = arena_alloc(a, 64) else {
+        case Oom(a): return Oom { .arena = a };
+    };
+    defer a = arena_free(a, b1);
+
+    Ok(a, b2) = arena_alloc(a, 128) else {
+        case Oom(a):
+            printf("second alloc OOM (freeing b1 first)\n");
+            defer return Oom { .arena = a };
+    };
+    defer a = arena_free(a, b2);
+
+    printf("Allocated blocks: %zu and %zu bytes\n", b1.len, b2.len);
+    defer return Ok { .arena = a };
 }
 
 static char g_static_backing[512];
@@ -119,39 +114,31 @@ boundary int main(void) {
     int rc2 = -1;
 
     printf("--- 1. Dynamic heap arena (Arena<Owned>) ---\n");
-    arena_create.Result cr = arena_create(1024);
-    switch (cr) {
-        case Oom:
-            printf("arena_create OOM\n");
-            return 1;
-        case Ok(heap_arena): {
-            do_work.Result w = do_work(heap_arena);
-            switch (w) {
-                case Ok(a):
-                    arena_destroy(a); /* Owned -> must destroy */
-                    rc1 = 0;
-                    break;
-                case Oom(a):
-                    arena_destroy(a);
-                    rc1 = -1;
-                    break;
-            }
-            break;
-        }
+    {
+        Ok(heap_arena) = arena_create(1024) else {
+            case Oom:
+                printf("arena_create OOM\n");
+                return 1;
+        };
+        defer arena_destroy(heap_arena); /* Owned -> must destroy */
+
+        Ok(heap_arena) = do_work(heap_arena) else {
+            case Oom(heap_arena):
+                return 1;
+        };
+        rc1 = 0;
     }
 
     printf("\n--- 2. Static pre-allocated arena (Arena<External>) ---\n");
-    Arena<External> ext_arena = arena_from_buffer(g_static_backing, sizeof(g_static_backing));
-    do_work.Result w2 = do_work(ext_arena);
-    switch (w2) {
-        case Ok(a):
-            arena_release(a); /* External -> must release, CANNOT call arena_destroy! */
-            rc2 = 0;
-            break;
-        case Oom(a):
-            arena_release(a);
-            rc2 = -1;
-            break;
+    {
+        Arena<External> ext_arena = arena_from_buffer(g_static_backing, sizeof(g_static_backing));
+        defer arena_release(ext_arena); /* External -> must release, CANNOT call arena_destroy! */
+
+        Ok(ext_arena) = do_work(ext_arena) else {
+            case Oom(ext_arena):
+                return 1;
+        };
+        rc2 = 0;
     }
 
     printf("\nDone: rc1=%d rc2=%d\n", rc1, rc2);

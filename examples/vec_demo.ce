@@ -122,40 +122,29 @@ poll_all_sessions(ClientVec<?own> vec) {
     size_t processed = 0;
 
     while (processed < remaining) {
-        client_vec_take.Result tr = client_vec_take(vec, 0);
-        switch (tr) {
-            case Empty(v):
-                vec = v;
-                processed = remaining;
+        Taken(vec, sess) = client_vec_take(vec, 0) else {
+            case Empty(vec):
                 break;
-            case Taken(v, sess): {
-                socket_read.Result rr = socket_read(sess.reader);
-                switch (rr) {
-                    case Data(r, n):
-                        printf("Session #%d read %d bytes (keeping active)\n", sess.id, n);
-                        sess.reader = r;
-                        client_vec_push.Result pr = client_vec_push(v, sess);
-                        switch (pr) {
-                            case Ok(v2):
-                                vec = v2;
-                                break;
-                            case Full(v2, dropped):
-                                close_session(dropped);
-                                vec = v2;
-                                break;
-                        }
-                        break;
-                    case Errored(es, err):
-                        printf("Session #%d errored (%d) -> removing & closing\n", sess.id, err);
-                        socket_close_err(es);
-                        socket_close_write(sess.writer);
-                        vec = v;
-                        break;
-                }
+        };
+
+        Data(r, n) = socket_read(sess.reader) else {
+            case Errored(es, err):
+                printf("Session #%d errored (%d) -> removing & closing\n", sess.id, err);
+                socket_close_err(es);
+                socket_close_write(sess.writer);
                 processed = processed + 1;
-                break;
-            }
-        }
+                continue;
+        };
+
+        printf("Session #%d read %d bytes (keeping active)\n", sess.id, n);
+        sess.reader = r;
+        Ok(vec) = client_vec_push(vec, sess) else {
+            case Full(vec, dropped):
+                close_session(dropped);
+                processed = processed + 1;
+                continue;
+        };
+        processed = processed + 1;
     }
 
     int active = (int)vec.len;
@@ -166,6 +155,7 @@ static char g_vec_backing[1024];
 
 boundary int main(void) {
     ClientVec<External> vec = client_vec_from_buffer(g_vec_backing, sizeof(g_vec_backing));
+    defer client_vec_release(vec);
 
     /* Push 2 sessions: #1 has 2 reads left, #2 has 0 reads left (will error on tick 1) */
     ClientSession s1 = ClientSession {
@@ -173,35 +163,27 @@ boundary int main(void) {
         .reader = Socket<Readable> { .fd = 101, .reads_left = 2 },
         .writer = Socket<Writeable>{ .fd = 101, .reads_left = 0 }
     };
-    client_vec_push.Result p1 = client_vec_push(vec, s1);
-    switch (p1) {
-        case Ok(v): vec = v; break;
-        case Full(v, s): close_session(s); vec = v; break;
-    }
+    Ok(vec) = client_vec_push(vec, s1) else {
+        case Full(vec, s):
+            close_session(s);
+            return 1;
+    };
 
     ClientSession s2 = ClientSession {
         .id = 2,
         .reader = Socket<Readable> { .fd = 102, .reads_left = 0 },
         .writer = Socket<Writeable>{ .fd = 102, .reads_left = 0 }
     };
-    client_vec_push.Result p2 = client_vec_push(vec, s2);
-    switch (p2) {
-        case Ok(v): vec = v; break;
-        case Full(v, s): close_session(s); vec = v; break;
-    }
+    Ok(vec) = client_vec_push(vec, s2) else {
+        case Full(vec, s):
+            close_session(s);
+            return 1;
+    };
 
     printf("--- Tick 1 ---\n");
-    int active1 = -1;
-    poll_all_sessions.Result t1 = poll_all_sessions(vec);
-    switch (t1) {
-        case Done(v, act):
-            vec = v;
-            active1 = act;
-            break;
-    }
+    Done(vec, active1) = poll_all_sessions(vec);
     printf("Active after tick 1: %d\n", active1);
 
     printf("\n--- Release remaining ---\n");
-    client_vec_release(vec);
     return (active1 == 1) ? 0 : 1;
 }

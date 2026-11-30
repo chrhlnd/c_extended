@@ -9,20 +9,14 @@ static char g_sub_buf[256];
 
 boundary int main(void) {
     Arena<External> a = arena_from_buffer(g_sub_buf, sizeof(g_sub_buf));
-    arena_alloc.Result r = arena_alloc(a, 64);
-    switch (r) {
-        case Oom(a1):
-            arena_release(a1);
-            return 1;
-        case Ok(a1, blk): {
-            block_len.Result lr = block_len(blk);
-            switch (lr) {
-                case Ok(blk2, n):
-                    printf("[subdir_main.ce] allocated %zu bytes via relative import '../arena.ce'\n", n);
-                    a1 = arena_free(a1, blk2);
-                    arena_release(a1);
-                    return (n == 64) ? 0 : 1;
-            }
-        }
-    }
+    defer arena_release(a);
+
+    Ok(a, blk) = arena_alloc(a, 64) else {
+        case Oom(a): return 1;
+    };
+    defer a = arena_free(a, blk);
+
+    Ok(blk, n) = block_len(blk);
+    printf("[subdir_main.ce] allocated %zu bytes via relative import '../arena.ce'\n", n);
+    return (n == 64) ? 0 : 1;
 }
