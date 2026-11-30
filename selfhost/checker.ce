@@ -11,7 +11,6 @@ extern int strcmp(const char *a, const char *b);
 extern int strncmp(const char *a, const char *b, size_t n);
 extern char *strncat(char *dst, const char *src, size_t n);
 extern int fputc(int c, FILE *f);
-extern void *calloc(size_t n, size_t sz);
 
 /* =========================================================================
  * Symbol Tables & Dataflow Types
@@ -111,6 +110,7 @@ struct DeferEntry {
 
 struct Checker {
     CeArena *arena;
+    CeArena *scratch;
     const char *filename;
     const char *source;
     int err_count;
@@ -377,24 +377,27 @@ static int struct_find_field(const TypeSym *ts, const char *fname) {
 /* =========================================================================
  * FlowState Helpers
  * ========================================================================= */
-static FlowState flow_clone(const FlowState *fs) {
+static FlowState flow_clone(Checker *c, const FlowState *fs) {
     FlowState out = { .slots = NULL, .count = fs->count, .defer_active_mask = fs->defer_active_mask, .terminated = fs->terminated };
     if (fs->count > 0) {
-        out.slots = (SlotState *)malloc(fs->count * sizeof(SlotState));
+        out.slots = (SlotState *)arena_alloc(c->scratch, fs->count * sizeof(SlotState));
         memcpy(out.slots, fs->slots, fs->count * sizeof(SlotState));
     }
     return out;
 }
 
 static void flow_free(FlowState *fs) {
-    free(fs->slots);
     fs->slots = NULL;
     fs->count = 0;
 }
 
-static void flow_grow(FlowState *fs, size_t new_count) {
+static void flow_grow(Checker *c, FlowState *fs, size_t new_count) {
     if (new_count <= fs->count) return;
-    fs->slots = (SlotState *)realloc(fs->slots, new_count * sizeof(SlotState));
+    SlotState *ns = (SlotState *)arena_alloc(c->scratch, new_count * sizeof(SlotState));
+    if (fs->slots && fs->count > 0) {
+        memcpy(ns, fs->slots, fs->count * sizeof(SlotState));
+    }
+    fs->slots = ns;
     for (size_t i = fs->count; i < new_count; i = i + 1) {
         fs->slots[i].status = VSTATE_UNINIT;
         fs->slots[i].state_mask = 0;
@@ -410,10 +413,10 @@ static int add_var_slot(Checker *c, FlowState *fs, const char *name, TypeRef *ty
     VarSlot vs = { .name = arena_strdup(c->arena, name), .type = type, .tsym = type ? find_type(c, type->base_name) : NULL,
                    .is_linear = is_linear, .declared_mask = decl_mask, .scope_depth = c->scope_depth, .decl_line = line };
     int idx = (int)c->var_count;
-    c->vars = (VarSlot *)da_grow(c->vars, c->var_count, &c->var_cap, sizeof(VarSlot));
+    c->vars = (VarSlot *)arena_da_grow(c->scratch, c->vars, c->var_count, &c->var_cap, sizeof(VarSlot));
     c->vars[c->var_count] = vs;
     c->var_count = c->var_count + 1;
-    flow_grow(fs, c->var_count);
+    flow_grow(c, fs, c->var_count);
     fs->slots[idx].status = init_status;
     fs->slots[idx].state_mask = init_mask;
     fs->slots[idx].field_live_mask = (init_status == VSTATE_LIVE) ? struct_linear_fields_mask(c, vs.tsym) : 0;
@@ -691,7 +694,7 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
         case EXPR_BINARY: {
             check_expr(c, e->lhs, fs);
             if (e->op == TOK_AND || e->op == TOK_OR) {
-                FlowState rhs_state = flow_clone(fs);
+                FlowState rhs_state = flow_clone(c, fs);
                 check_expr(c, e->rhs, &rhs_state);
                 verify_states_match(c, fs, &rhs_state, c->var_count, e->line,
                                     e->op == TOK_AND ? "short-circuit '&&'" : "short-circuit '||'");
@@ -704,8 +707,8 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
 
         case EXPR_TERNARY: {
             check_expr(c, e->lhs, fs);
-            FlowState s1 = flow_clone(fs);
-            FlowState s2 = flow_clone(fs);
+            FlowState s1 = flow_clone(c, fs);
+            FlowState s2 = flow_clone(c, fs);
             ExprVal v1 = check_expr(c, e->rhs, &s1);
             check_expr(c, e->third, &s2);
             verify_states_match(c, &s1, &s2, c->var_count, e->line, "ternary expression");
@@ -1129,21 +1132,21 @@ static void check_choice_switch(Checker *c, Stmt *s, ExprVal *sv, FlowState *fs)
     if (sv->is_linear) consume_val(c, sv, fs, 0, cs, s->line, "switch");
 
     size_t vcount = cd->variant_count;
-    bool *covered = (bool *)calloc(vcount ? vcount : 1, sizeof(bool));
+    bool *covered = (bool *)arena_alloc(c->scratch, (vcount ? vcount : 1) * sizeof(bool));
     bool has_default = false;
 
     size_t outer_var_count = c->var_count;
-    FlowState base_state = flow_clone(fs);
+    FlowState base_state = flow_clone(c, fs);
 
     FlowState *exit_states = NULL;
     size_t exit_count = 0, exit_cap = 0;
 
     for (size_t i = 0; i < s->case_count; i = i + 1) {
         SwitchCase *sc = &s->cases[i];
-        FlowState cstate = flow_clone(&base_state);
+        FlowState cstate = flow_clone(c, &base_state);
 
         ControlCtx ctx = { .loop_scope_depth = c->scope_depth + 1, .is_switch = true };
-        c->ctx_stack = (ControlCtx *)da_grow(c->ctx_stack, c->ctx_count, &c->ctx_cap, sizeof(ControlCtx));
+        c->ctx_stack = (ControlCtx *)arena_da_grow(c->scratch, c->ctx_stack, c->ctx_count, &c->ctx_cap, sizeof(ControlCtx));
         c->ctx_stack[c->ctx_count] = ctx;
         c->ctx_count = c->ctx_count + 1;
         c->scope_depth = c->scope_depth + 1;
@@ -1199,15 +1202,13 @@ static void check_choice_switch(Checker *c, Stmt *s, ExprVal *sv, FlowState *fs)
         c->ctx_count = c->ctx_count - 1;
         ControlCtx popped = c->ctx_stack[c->ctx_count];
         for (size_t b = 0; b < popped.break_count; b = b + 1) {
-            exit_states = (FlowState *)da_grow(exit_states, exit_count, &exit_cap, sizeof(FlowState));
+            exit_states = (FlowState *)arena_da_grow(c->scratch, exit_states, exit_count, &exit_cap, sizeof(FlowState));
             exit_states[exit_count] = popped.break_states[b];
             exit_count = exit_count + 1;
         }
-        free(popped.break_states);
-        free(popped.cont_states);
 
         if (!cstate.terminated) {
-            exit_states = (FlowState *)da_grow(exit_states, exit_count, &exit_cap, sizeof(FlowState));
+            exit_states = (FlowState *)arena_da_grow(c->scratch, exit_states, exit_count, &exit_cap, sizeof(FlowState));
             exit_states[exit_count] = cstate;
             exit_count = exit_count + 1;
         } else {
@@ -1234,22 +1235,20 @@ static void check_choice_switch(Checker *c, Stmt *s, ExprVal *sv, FlowState *fs)
         }
     }
 
-    free(covered);
     flow_free(&base_state);
     flow_free(fs);
     if (exit_count == 0) {
         FlowState empty_fs = { .slots = NULL, .count = 0, .defer_active_mask = 0, .terminated = true };
         *fs = empty_fs;
-        flow_grow(fs, c->var_count);
+        flow_grow(c, fs, c->var_count);
     } else {
         for (size_t i = 1; i < exit_count; i = i + 1) {
             verify_states_match(c, &exit_states[0], &exit_states[i], outer_var_count, s->line, "switch merge");
             flow_free(&exit_states[i]);
         }
         *fs = exit_states[0];
-        flow_grow(fs, c->var_count);
+        flow_grow(c, fs, c->var_count);
     }
-    free(exit_states);
 }
 
 static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
@@ -1340,7 +1339,7 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
         case STMT_DEFER: {
             DeferEntry de = { .name = s->name, .stmt = s->stmt1, .scope_depth = c->scope_depth };
             size_t idx = c->defer_count;
-            c->defers = (DeferEntry *)da_grow(c->defers, c->defer_count, &c->defer_cap, sizeof(DeferEntry));
+            c->defers = (DeferEntry *)arena_da_grow(c->scratch, c->defers, c->defer_count, &c->defer_cap, sizeof(DeferEntry));
             c->defers[c->defer_count] = de;
             c->defer_count = c->defer_count + 1;
             if (idx < 64) fs->defer_active_mask |= ((uint64_t)1) << idx;
@@ -1398,8 +1397,8 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
         case STMT_IF: {
             check_expr(c, s->expr1, fs);
             size_t outer_vars = c->var_count;
-            FlowState s_then = flow_clone(fs);
-            FlowState s_else = flow_clone(fs);
+            FlowState s_then = flow_clone(c, fs);
+            FlowState s_else = flow_clone(c, fs);
             check_stmt(c, s->stmt1, &s_then);
             if (s->stmt2) check_stmt(c, s->stmt2, &s_else);
             flow_free(fs);
@@ -1418,21 +1417,21 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
                 fs->terminated = true;
                 flow_free(&s_else);
             }
-            flow_grow(fs, c->var_count);
+            flow_grow(c, fs, c->var_count);
             return;
         }
 
         case STMT_WHILE: {
             check_expr(c, s->expr1, fs);
             size_t outer_vars = c->var_count;
-            FlowState entry_state = flow_clone(fs);
+            FlowState entry_state = flow_clone(c, fs);
 
             ControlCtx ctx = { .loop_scope_depth = c->scope_depth + 1, .is_switch = false };
-            c->ctx_stack = (ControlCtx *)da_grow(c->ctx_stack, c->ctx_count, &c->ctx_cap, sizeof(ControlCtx));
+            c->ctx_stack = (ControlCtx *)arena_da_grow(c->scratch, c->ctx_stack, c->ctx_count, &c->ctx_cap, sizeof(ControlCtx));
             c->ctx_stack[c->ctx_count] = ctx;
             c->ctx_count = c->ctx_count + 1;
 
-            FlowState body_state = flow_clone(&entry_state);
+            FlowState body_state = flow_clone(c, &entry_state);
             check_stmt(c, s->stmt1, &body_state);
 
             c->ctx_count = c->ctx_count - 1;
@@ -1449,28 +1448,26 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
                 verify_states_match(c, &entry_state, &popped.break_states[i], outer_vars, s->line, "while break merge");
                 flow_free(&popped.break_states[i]);
             }
-            free(popped.break_states);
-            free(popped.cont_states);
             flow_free(&body_state);
             flow_free(fs);
             *fs = entry_state;
             if (s->expr1 && s->expr1->kind == EXPR_INT && strcmp(s->expr1->lit, "0") != 0 && popped.break_count == 0) {
                 fs->terminated = true;
             }
-            flow_grow(fs, c->var_count);
+            flow_grow(c, fs, c->var_count);
             return;
         }
 
         case STMT_DO_WHILE: {
             size_t outer_vars = c->var_count;
-            FlowState entry_state = flow_clone(fs);
+            FlowState entry_state = flow_clone(c, fs);
 
             ControlCtx ctx = { .loop_scope_depth = c->scope_depth + 1, .is_switch = false };
-            c->ctx_stack = (ControlCtx *)da_grow(c->ctx_stack, c->ctx_count, &c->ctx_cap, sizeof(ControlCtx));
+            c->ctx_stack = (ControlCtx *)arena_da_grow(c->scratch, c->ctx_stack, c->ctx_count, &c->ctx_cap, sizeof(ControlCtx));
             c->ctx_stack[c->ctx_count] = ctx;
             c->ctx_count = c->ctx_count + 1;
 
-            FlowState body_state = flow_clone(&entry_state);
+            FlowState body_state = flow_clone(c, &entry_state);
             check_stmt(c, s->stmt1, &body_state);
             if (!body_state.terminated && s->expr1) check_expr(c, s->expr1, &body_state);
 
@@ -1488,15 +1485,13 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
                 verify_states_match(c, &entry_state, &popped.break_states[i], outer_vars, s->line, "do-while break merge");
                 flow_free(&popped.break_states[i]);
             }
-            free(popped.break_states);
-            free(popped.cont_states);
             flow_free(&body_state);
             flow_free(fs);
             *fs = entry_state;
             if (s->expr1 && s->expr1->kind == EXPR_INT && strcmp(s->expr1->lit, "0") != 0 && popped.break_count == 0) {
                 fs->terminated = true;
             }
-            flow_grow(fs, c->var_count);
+            flow_grow(c, fs, c->var_count);
             return;
         }
 
@@ -1505,14 +1500,14 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
             if (s->stmt1) check_stmt(c, s->stmt1, fs);
             if (s->expr1) check_expr(c, s->expr1, fs);
             size_t outer_vars = c->var_count;
-            FlowState entry_state = flow_clone(fs);
+            FlowState entry_state = flow_clone(c, fs);
 
             ControlCtx ctx = { .loop_scope_depth = c->scope_depth + 1, .is_switch = false };
-            c->ctx_stack = (ControlCtx *)da_grow(c->ctx_stack, c->ctx_count, &c->ctx_cap, sizeof(ControlCtx));
+            c->ctx_stack = (ControlCtx *)arena_da_grow(c->scratch, c->ctx_stack, c->ctx_count, &c->ctx_cap, sizeof(ControlCtx));
             c->ctx_stack[c->ctx_count] = ctx;
             c->ctx_count = c->ctx_count + 1;
 
-            FlowState body_state = flow_clone(&entry_state);
+            FlowState body_state = flow_clone(c, &entry_state);
             check_stmt(c, s->stmt2, &body_state);
             if (!body_state.terminated && s->expr2) check_expr(c, s->expr2, &body_state);
 
@@ -1530,13 +1525,11 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
                 verify_states_match(c, &entry_state, &popped.break_states[i], outer_vars, s->line, "for break merge");
                 flow_free(&popped.break_states[i]);
             }
-            free(popped.break_states);
-            free(popped.cont_states);
             flow_free(&body_state);
             flow_free(fs);
             *fs = entry_state;
             if (!s->expr1 && popped.break_count == 0) fs->terminated = true;
-            flow_grow(fs, c->var_count);
+            flow_grow(c, fs, c->var_count);
             pop_scope(c, fs, s->line, "end of for loop");
             return;
         }
@@ -1548,16 +1541,16 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
                 return;
             }
             size_t outer_vars = c->var_count;
-            FlowState base = flow_clone(fs);
+            FlowState base = flow_clone(c, fs);
             FlowState *exits = NULL;
             size_t exit_count = 0, exit_cap = 0;
             bool has_default = false;
             for (size_t i = 0; i < s->case_count; i = i + 1) {
                 SwitchCase *sc = &s->cases[i];
                 if (sc->is_default) has_default = true;
-                FlowState cs = flow_clone(&base);
+                FlowState cs = flow_clone(c, &base);
                 ControlCtx ctx = { .loop_scope_depth = c->scope_depth + 1, .is_switch = true };
-                c->ctx_stack = (ControlCtx *)da_grow(c->ctx_stack, c->ctx_count, &c->ctx_cap, sizeof(ControlCtx));
+                c->ctx_stack = (ControlCtx *)arena_da_grow(c->scratch, c->ctx_stack, c->ctx_count, &c->ctx_cap, sizeof(ControlCtx));
                 c->ctx_stack[c->ctx_count] = ctx;
                 c->ctx_count = c->ctx_count + 1;
                 c->scope_depth = c->scope_depth + 1;
@@ -1566,14 +1559,12 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
                 c->ctx_count = c->ctx_count - 1;
                 ControlCtx popped = c->ctx_stack[c->ctx_count];
                 for (size_t b = 0; b < popped.break_count; b = b + 1) {
-                    exits = (FlowState *)da_grow(exits, exit_count, &exit_cap, sizeof(FlowState));
+                    exits = (FlowState *)arena_da_grow(c->scratch, exits, exit_count, &exit_cap, sizeof(FlowState));
                     exits[exit_count] = popped.break_states[b];
                     exit_count = exit_count + 1;
                 }
-                free(popped.break_states);
-                free(popped.cont_states);
                 if (!cs.terminated) {
-                    exits = (FlowState *)da_grow(exits, exit_count, &exit_cap, sizeof(FlowState));
+                    exits = (FlowState *)arena_da_grow(c->scratch, exits, exit_count, &exit_cap, sizeof(FlowState));
                     exits[exit_count] = cs;
                     exit_count = exit_count + 1;
                 } else {
@@ -1581,8 +1572,8 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
                 }
             }
             if (!has_default) {
-                exits = (FlowState *)da_grow(exits, exit_count, &exit_cap, sizeof(FlowState));
-                exits[exit_count] = flow_clone(&base);
+                exits = (FlowState *)arena_da_grow(c->scratch, exits, exit_count, &exit_cap, sizeof(FlowState));
+                exits[exit_count] = flow_clone(c, &base);
                 exit_count = exit_count + 1;
             }
             flow_free(&base);
@@ -1590,16 +1581,15 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
             if (exit_count == 0) {
                 FlowState empty_fs = { .slots = NULL, .count = 0, .defer_active_mask = 0, .terminated = true };
                 *fs = empty_fs;
-                flow_grow(fs, c->var_count);
+                flow_grow(c, fs, c->var_count);
             } else {
                 for (size_t i = 1; i < exit_count; i = i + 1) {
                     verify_states_match(c, &exits[0], &exits[i], outer_vars, s->line, "switch merge");
                     flow_free(&exits[i]);
                 }
                 *fs = exits[0];
-                flow_grow(fs, c->var_count);
+                flow_grow(c, fs, c->var_count);
             }
-            free(exits);
             return;
         }
 
@@ -1628,8 +1618,8 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
             ControlCtx *ctx = &c->ctx_stack[c->ctx_count - 1];
             run_defers_down_to(c, fs, ctx->loop_scope_depth);
             check_scope_leaks(c, fs, ctx->loop_scope_depth, s->line, "break");
-            ctx->break_states = (FlowState *)da_grow(ctx->break_states, ctx->break_count, &ctx->break_cap, sizeof(FlowState));
-            ctx->break_states[ctx->break_count] = flow_clone(fs);
+            ctx->break_states = (FlowState *)arena_da_grow(c->scratch, ctx->break_states, ctx->break_count, &ctx->break_cap, sizeof(FlowState));
+            ctx->break_states[ctx->break_count] = flow_clone(c, fs);
             ctx->break_count = ctx->break_count + 1;
             fs->terminated = true;
             return;
@@ -1646,16 +1636,16 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
             ControlCtx *ctx = &c->ctx_stack[k];
             run_defers_down_to(c, fs, ctx->loop_scope_depth);
             check_scope_leaks(c, fs, ctx->loop_scope_depth, s->line, "continue");
-            ctx->cont_states = (FlowState *)da_grow(ctx->cont_states, ctx->cont_count, &ctx->cont_cap, sizeof(FlowState));
-            ctx->cont_states[ctx->cont_count] = flow_clone(fs);
+            ctx->cont_states = (FlowState *)arena_da_grow(c->scratch, ctx->cont_states, ctx->cont_count, &ctx->cont_cap, sizeof(FlowState));
+            ctx->cont_states[ctx->cont_count] = flow_clone(c, fs);
             ctx->cont_count = ctx->cont_count + 1;
             fs->terminated = true;
             return;
         }
 
         case STMT_GOTO: {
-            GotoRecord gr = { .label = arena_strdup(c->arena, s->name), .line = s->line, .state = flow_clone(fs) };
-            c->gotos = (GotoRecord *)da_grow(c->gotos, c->goto_count, &c->goto_cap, sizeof(GotoRecord));
+            GotoRecord gr = { .label = arena_strdup(c->arena, s->name), .line = s->line, .state = flow_clone(c, fs) };
+            c->gotos = (GotoRecord *)arena_da_grow(c->scratch, c->gotos, c->goto_count, &c->goto_cap, sizeof(GotoRecord));
             c->gotos[c->goto_count] = gr;
             c->goto_count = c->goto_count + 1;
             fs->terminated = true;
@@ -1664,12 +1654,12 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
 
         case STMT_LABEL: {
             bool has_incoming = !fs->terminated;
-            FlowState merged = flow_clone(fs);
+            FlowState merged = flow_clone(c, fs);
             for (size_t i = 0; i < c->goto_count; i = i + 1) {
                 if (strcmp(c->gotos[i].label, s->name) == 0) {
                     if (!has_incoming) {
                         flow_free(&merged);
-                        merged = flow_clone(&c->gotos[i].state);
+                        merged = flow_clone(c, &c->gotos[i].state);
                         merged.terminated = false;
                         has_incoming = true;
                     } else {
@@ -1679,10 +1669,10 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
             }
             flow_free(fs);
             *fs = merged;
-            flow_grow(fs, c->var_count);
+            flow_grow(c, fs, c->var_count);
 
-            LabelRecord lr = { .label = arena_strdup(c->arena, s->name), .line = s->line, .entry_state = flow_clone(fs) };
-            c->labels = (LabelRecord *)da_grow(c->labels, c->label_count, &c->label_cap, sizeof(LabelRecord));
+            LabelRecord lr = { .label = arena_strdup(c->arena, s->name), .line = s->line, .entry_state = flow_clone(c, fs) };
+            c->labels = (LabelRecord *)arena_da_grow(c->scratch, c->labels, c->label_count, &c->label_cap, sizeof(LabelRecord));
             c->labels[c->label_count] = lr;
             c->label_count = c->label_count + 1;
 
@@ -1752,8 +1742,8 @@ static void check_function(Checker *c, Decl *fd) {
     flow_free(&fs);
 }
 
-int ce_check(CeArena *arena, Program *prog) {
-    Checker c = { .arena = arena, .filename = prog->filename, .source = prog->source, .err_count = 0 };
+static int ce_check_with_scratch(CeArena *arena, CeArena *scratch, Program *prog) {
+    Checker c = { .arena = arena, .scratch = scratch, .filename = prog->filename, .source = prog->source, .err_count = 0 };
 
     for (size_t i = 0; i < prog->count; i = i + 1) {
         Decl *d = prog->decls[i];
@@ -1762,7 +1752,7 @@ int ce_check(CeArena *arena, Program *prog) {
                 if (find_type(&c, d->name)) break;
                 TypeSym ts = { .name = d->name, .kind = TSYM_EXTERN, .is_linear = d->is_linear,
                                .states = d->states, .state_count = d->state_count, .decl = d };
-                c.types = (TypeSym *)da_grow(c.types, c.type_count, &c.type_cap, sizeof(TypeSym));
+                c.types = (TypeSym *)arena_da_grow(c.scratch, c.types, c.type_count, &c.type_cap, sizeof(TypeSym));
                 c.types[c.type_count] = ts;
                 c.type_count = c.type_count + 1;
                 break;
@@ -1783,7 +1773,7 @@ int ce_check(CeArena *arena, Program *prog) {
                 }
                 TypeSym ts = { .name = d->name, .kind = TSYM_STRUCT, .is_linear = d->is_linear,
                                .is_explicit_linear = d->is_linear, .states = d->states, .state_count = d->state_count, .decl = d };
-                c.types = (TypeSym *)da_grow(c.types, c.type_count, &c.type_cap, sizeof(TypeSym));
+                c.types = (TypeSym *)arena_da_grow(c.scratch, c.types, c.type_count, &c.type_cap, sizeof(TypeSym));
                 c.types[c.type_count] = ts;
                 c.type_count = c.type_count + 1;
                 break;
@@ -1791,7 +1781,7 @@ int ce_check(CeArena *arena, Program *prog) {
             case DECL_CHOICE: {
                 if (find_type(&c, d->name)) break;
                 TypeSym ts = { .name = d->name, .kind = TSYM_CHOICE, .is_linear = d->is_linear, .decl = d };
-                c.types = (TypeSym *)da_grow(c.types, c.type_count, &c.type_cap, sizeof(TypeSym));
+                c.types = (TypeSym *)arena_da_grow(c.scratch, c.types, c.type_count, &c.type_cap, sizeof(TypeSym));
                 c.types[c.type_count] = ts;
                 c.type_count = c.type_count + 1;
                 break;
@@ -1799,7 +1789,7 @@ int ce_check(CeArena *arena, Program *prog) {
             case DECL_TYPEDEF: {
                 if (find_type(&c, d->name)) break;
                 TypeSym ts = { .name = d->name, .kind = TSYM_TYPEDEF, .decl = d };
-                c.types = (TypeSym *)da_grow(c.types, c.type_count, &c.type_cap, sizeof(TypeSym));
+                c.types = (TypeSym *)arena_da_grow(c.scratch, c.types, c.type_count, &c.type_cap, sizeof(TypeSym));
                 c.types[c.type_count] = ts;
                 c.type_count = c.type_count + 1;
                 break;
@@ -1807,13 +1797,13 @@ int ce_check(CeArena *arena, Program *prog) {
             case DECL_ENUM: {
                 if (d->name && !find_type(&c, d->name)) {
                     TypeSym ts = { .name = d->name, .kind = TSYM_ENUM, .decl = d };
-                    c.types = (TypeSym *)da_grow(c.types, c.type_count, &c.type_cap, sizeof(TypeSym));
+                    c.types = (TypeSym *)arena_da_grow(c.scratch, c.types, c.type_count, &c.type_cap, sizeof(TypeSym));
                     c.types[c.type_count] = ts;
                     c.type_count = c.type_count + 1;
                 }
                 for (size_t k = 0; k < d->enum_count; k = k + 1) {
                     GlobalSym gs = { .name = d->enum_items[k], .type = NULL };
-                    c.globals = (GlobalSym *)da_grow(c.globals, c.global_count, &c.global_cap, sizeof(GlobalSym));
+                    c.globals = (GlobalSym *)arena_da_grow(c.scratch, c.globals, c.global_count, &c.global_cap, sizeof(GlobalSym));
                     c.globals[c.global_count] = gs;
                     c.global_count = c.global_count + 1;
                 }
@@ -1825,7 +1815,7 @@ int ce_check(CeArena *arena, Program *prog) {
                     if (d->body) existing->decl = d;
                 } else {
                     FuncSym fs = { .name = d->name, .decl = d };
-                    c.funcs = (FuncSym *)da_grow(c.funcs, c.func_count, &c.func_cap, sizeof(FuncSym));
+                    c.funcs = (FuncSym *)arena_da_grow(c.scratch, c.funcs, c.func_count, &c.func_cap, sizeof(FuncSym));
                     c.funcs[c.func_count] = fs;
                     c.func_count = c.func_count + 1;
                 }
@@ -1833,7 +1823,7 @@ int ce_check(CeArena *arena, Program *prog) {
             }
             case DECL_GLOBAL_VAR: {
                 GlobalSym gs = { .name = d->name, .type = d->type };
-                c.globals = (GlobalSym *)da_grow(c.globals, c.global_count, &c.global_cap, sizeof(GlobalSym));
+                c.globals = (GlobalSym *)arena_da_grow(c.scratch, c.globals, c.global_count, &c.global_cap, sizeof(GlobalSym));
                 c.globals[c.global_count] = gs;
                 c.global_count = c.global_count + 1;
                 break;
@@ -1922,4 +1912,17 @@ int ce_check(CeArena *arena, Program *prog) {
     }
 
     return c.err_count;
+}
+
+boundary int ce_check(CeArena *arena, Program *prog) {
+    arena_create.Result sr = arena_create();
+    switch (sr) {
+        case Error:
+            fprintf(stderr, "ce: out of memory\n");
+            return 1;
+        case Ok(scratch_owner, scratch): {
+            defer arena_destroy(scratch_owner);
+            return ce_check_with_scratch(arena, scratch, prog);
+        }
+    }
 }

@@ -25,6 +25,7 @@ struct CgCtrl {
 };
 
 struct Codegen {
+    CeArena *scratch;
     FILE *out;
     const char *filename;
     int indent;
@@ -416,7 +417,7 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
         case STMT_DEFER: {
             CgDefer d = { .name = s->name, .stmt = s->stmt1, .scope_depth = cg->scope_depth };
             size_t idx = cg->defer_count;
-            cg->defers = (CgDefer *)da_grow(cg->defers, cg->defer_count, &cg->defer_cap, sizeof(CgDefer));
+            cg->defers = (CgDefer *)arena_da_grow(cg->scratch, cg->defers, cg->defer_count, &cg->defer_cap, sizeof(CgDefer));
             cg->defers[cg->defer_count] = d;
             cg->defer_count = cg->defer_count + 1;
             if (idx < 64) cg->defer_active_mask = cg->defer_active_mask | (((uint64_t)1) << idx);
@@ -468,7 +469,7 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
             emit_expr(cg, s->expr1);
             fputs(")\n", cg->out);
             CgCtrl ctrl = { .scope_depth = cg->scope_depth + 1, .is_switch = false };
-            cg->ctrls = (CgCtrl *)da_grow(cg->ctrls, cg->ctrl_count, &cg->ctrl_cap, sizeof(CgCtrl));
+            cg->ctrls = (CgCtrl *)arena_da_grow(cg->scratch, cg->ctrls, cg->ctrl_count, &cg->ctrl_cap, sizeof(CgCtrl));
             cg->ctrls[cg->ctrl_count] = ctrl;
             cg->ctrl_count = cg->ctrl_count + 1;
             emit_stmt(cg, s->stmt1);
@@ -480,7 +481,7 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
             emit_indent(cg);
             fputs("do\n", cg->out);
             CgCtrl ctrl = { .scope_depth = cg->scope_depth + 1, .is_switch = false };
-            cg->ctrls = (CgCtrl *)da_grow(cg->ctrls, cg->ctrl_count, &cg->ctrl_cap, sizeof(CgCtrl));
+            cg->ctrls = (CgCtrl *)arena_da_grow(cg->scratch, cg->ctrls, cg->ctrl_count, &cg->ctrl_cap, sizeof(CgCtrl));
             cg->ctrls[cg->ctrl_count] = ctrl;
             cg->ctrl_count = cg->ctrl_count + 1;
             emit_stmt(cg, s->stmt1);
@@ -512,7 +513,7 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
             if (s->expr2) emit_expr(cg, s->expr2);
             fputs(")\n", cg->out);
             CgCtrl ctrl = { .scope_depth = cg->scope_depth + 1, .is_switch = false };
-            cg->ctrls = (CgCtrl *)da_grow(cg->ctrls, cg->ctrl_count, &cg->ctrl_cap, sizeof(CgCtrl));
+            cg->ctrls = (CgCtrl *)arena_da_grow(cg->scratch, cg->ctrls, cg->ctrl_count, &cg->ctrl_cap, sizeof(CgCtrl));
             cg->ctrls[cg->ctrl_count] = ctrl;
             cg->ctrl_count = cg->ctrl_count + 1;
             emit_stmt(cg, s->stmt2);
@@ -551,7 +552,7 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
                     cg->scope_depth = cg->scope_depth + 1;
                     uint64_t case_saved_mask = cg->defer_active_mask;
                     CgCtrl ctrl = { .scope_depth = cg->scope_depth, .is_switch = true };
-                    cg->ctrls = (CgCtrl *)da_grow(cg->ctrls, cg->ctrl_count, &cg->ctrl_cap, sizeof(CgCtrl));
+                    cg->ctrls = (CgCtrl *)arena_da_grow(cg->scratch, cg->ctrls, cg->ctrl_count, &cg->ctrl_cap, sizeof(CgCtrl));
                     cg->ctrls[cg->ctrl_count] = ctrl;
                     cg->ctrl_count = cg->ctrl_count + 1;
 
@@ -794,7 +795,7 @@ static void emit_decl(Codegen *cg, const Decl *d) {
 
         case DECL_TYPEDEF:
             if (d->name && d->type->is_struct_kw) {
-                cg->fwd_typedefs = (const char **)da_grow(cg->fwd_typedefs, cg->fwd_count, &cg->fwd_cap, sizeof(const char *));
+                cg->fwd_typedefs = (const char **)arena_da_grow(cg->scratch, cg->fwd_typedefs, cg->fwd_count, &cg->fwd_cap, sizeof(const char *));
                 cg->fwd_typedefs[cg->fwd_count] = d->name;
                 cg->fwd_count = cg->fwd_count + 1;
             }
@@ -879,6 +880,7 @@ static void emit_decl(Codegen *cg, const Decl *d) {
 }
 
 struct SliceSet {
+    CeArena *scratch;
     const TypeRef **items;
     size_t count;
     size_t cap;
@@ -893,7 +895,7 @@ static void collect_slice_type(SliceSet *ss, const TypeRef *tr) {
         ce_slice_mangle(ss->items[i], existing, 128);
         if (strcmp(mbuf, existing) == 0) return;
     }
-    ss->items = (const TypeRef **)da_grow(ss->items, ss->count, &ss->cap, sizeof(const TypeRef *));
+    ss->items = (const TypeRef **)arena_da_grow(ss->scratch, ss->items, ss->count, &ss->cap, sizeof(const TypeRef *));
     ss->items[ss->count] = tr;
     ss->count = ss->count + 1;
 }
@@ -973,8 +975,8 @@ static void collect_slices_prog(SliceSet *ss, const Program *prog) {
     }
 }
 
-static void emit_slice_preamble(const Program *prog, FILE *out, bool include_checks) {
-    SliceSet ss = { .items = NULL, .count = 0, .cap = 0 };
+static void emit_slice_preamble(CeArena *scratch, const Program *prog, FILE *out, bool include_checks) {
+    SliceSet ss = { .scratch = scratch, .items = NULL, .count = 0, .cap = 0 };
     collect_slices_prog(&ss, prog);
     if (ss.count == 0) return;
 
@@ -1017,92 +1019,103 @@ static void emit_slice_preamble(const Program *prog, FILE *out, bool include_che
         fputs("#endif\n", out);
     }
     fputc('\n', out);
-    free(ss.items);
 }
 
-int ce_codegen(const Program *prog, FILE *out) {
-    Codegen cg = { .out = out, .filename = prog->filename };
+boundary int ce_codegen(const Program *prog, FILE *out) {
+    arena_create.Result sr = arena_create();
+    switch (sr) {
+        case Error:
+            fprintf(stderr, "ce: out of memory\n");
+            return 1;
+        case Ok(scratch_owner, scratch): {
+            defer arena_destroy(scratch_owner);
+            Codegen cg = { .scratch = scratch, .out = out, .filename = prog->filename };
 
-    fprintf(out, "/* Generated by ce (C Extended: Higher RAII + Typestate) from %s */\n", prog->filename);
-    fputs("#if defined(__GNUC__) || defined(__clang__)\n", out);
-    fputs("#define CE_UNREACHABLE() __builtin_unreachable()\n", out);
-    fputs("#elif defined(_MSC_VER)\n", out);
-    fputs("#define CE_UNREACHABLE() __assume(0)\n", out);
-    fputs("#else\n", out);
-    fputs("#define CE_UNREACHABLE() ((void)0)\n", out);
-    fputs("#endif\n\n", out);
+            fprintf(out, "/* Generated by ce (C Extended: Higher RAII + Typestate) from %s */\n", prog->filename);
+            fputs("#if defined(__GNUC__) || defined(__clang__)\n", out);
+            fputs("#define CE_UNREACHABLE() __builtin_unreachable()\n", out);
+            fputs("#elif defined(_MSC_VER)\n", out);
+            fputs("#define CE_UNREACHABLE() __assume(0)\n", out);
+            fputs("#else\n", out);
+            fputs("#define CE_UNREACHABLE() ((void)0)\n", out);
+            fputs("#endif\n\n", out);
 
-    for (size_t i = 0; i < prog->count; i = i + 1) {
-        if (!prog->decls[i]->is_imported &&
-            (prog->decls[i]->kind == DECL_PREPROC || prog->decls[i]->kind == DECL_IMPORT)) {
-            emit_decl(&cg, prog->decls[i]);
-        }
-    }
-    emit_slice_preamble(prog, out, true);
-
-    for (size_t i = 0; i < prog->count; i = i + 1) {
-        if (prog->decls[i]->kind == DECL_PREPROC || prog->decls[i]->kind == DECL_IMPORT) continue;
-        emit_decl(&cg, prog->decls[i]);
-    }
-    free(cg.defers);
-    free(cg.ctrls);
-    free(cg.fwd_typedefs);
-    return 0;
-}
-
-int ce_codegen_header(const Program *prog, FILE *out) {
-    Codegen cg = { .out = out, .filename = prog->filename };
-
-    fprintf(out, "/* Generated header by ce from %s */\n", prog->filename);
-    fputs("#pragma once\n\n", out);
-
-    for (size_t i = 0; i < prog->count; i = i + 1) {
-        const Decl *d = prog->decls[i];
-        if (d->is_imported) continue;
-        if (d->kind == DECL_PREPROC && strstr(d->name, "#include") != NULL) {
-            fprintf(out, "%s\n", d->name);
-        } else if (d->kind == DECL_IMPORT) {
-            emit_import_include(&cg, d->name);
-        }
-    }
-    emit_slice_preamble(prog, out, false);
-
-    for (size_t i = 0; i < prog->count; i = i + 1) {
-        const Decl *d = prog->decls[i];
-        if (d->is_imported) continue;
-        switch (d->kind) {
-            case DECL_STRUCT:
-            case DECL_CHOICE:
-            case DECL_TYPEDEF:
-            case DECL_ENUM:
-                emit_decl(&cg, d);
-                break;
-            case DECL_FUNC:
-                if (d->is_static || d->is_extern) break;
-                if (strcmp(d->name, "main") == 0) break;
-                emit_type(&cg, d->type);
-                if (d->type->pointer_depth == 0) fputc(' ', out);
-                fprintf(out, "%s(", d->name);
-                if (d->param_count == 0 && !d->is_variadic) {
-                    fputs("void", out);
-                } else {
-                    for (size_t p = 0; p < d->param_count; p = p + 1) {
-                        if (p > 0) fputs(", ", out);
-                        emit_type_and_name(&cg, d->params[p].type, d->params[p].name);
-                    }
-                    if (d->is_variadic) {
-                        if (d->param_count > 0) fputs(", ", out);
-                        fputs("...", out);
-                    }
+            for (size_t i = 0; i < prog->count; i = i + 1) {
+                if (!prog->decls[i]->is_imported &&
+                    (prog->decls[i]->kind == DECL_PREPROC || prog->decls[i]->kind == DECL_IMPORT)) {
+                    emit_decl(&cg, prog->decls[i]);
                 }
-                fputs(");\n", out);
-                break;
-            default:
-                break;
+            }
+            emit_slice_preamble(scratch, prog, out, true);
+
+            for (size_t i = 0; i < prog->count; i = i + 1) {
+                if (prog->decls[i]->kind == DECL_PREPROC || prog->decls[i]->kind == DECL_IMPORT) continue;
+                emit_decl(&cg, prog->decls[i]);
+            }
+            return 0;
         }
     }
-    free(cg.defers);
-    free(cg.ctrls);
-    free(cg.fwd_typedefs);
-    return 0;
+}
+
+boundary int ce_codegen_header(const Program *prog, FILE *out) {
+    arena_create.Result sr = arena_create();
+    switch (sr) {
+        case Error:
+            fprintf(stderr, "ce: out of memory\n");
+            return 1;
+        case Ok(scratch_owner, scratch): {
+            defer arena_destroy(scratch_owner);
+            Codegen cg = { .scratch = scratch, .out = out, .filename = prog->filename };
+
+            fprintf(out, "/* Generated header by ce from %s */\n", prog->filename);
+            fputs("#pragma once\n\n", out);
+
+            for (size_t i = 0; i < prog->count; i = i + 1) {
+                const Decl *d = prog->decls[i];
+                if (d->is_imported) continue;
+                if (d->kind == DECL_PREPROC && strstr(d->name, "#include") != NULL) {
+                    fprintf(out, "%s\n", d->name);
+                } else if (d->kind == DECL_IMPORT) {
+                    emit_import_include(&cg, d->name);
+                }
+            }
+            emit_slice_preamble(scratch, prog, out, false);
+
+            for (size_t i = 0; i < prog->count; i = i + 1) {
+                const Decl *d = prog->decls[i];
+                if (d->is_imported) continue;
+                switch (d->kind) {
+                    case DECL_STRUCT:
+                    case DECL_CHOICE:
+                    case DECL_TYPEDEF:
+                    case DECL_ENUM:
+                        emit_decl(&cg, d);
+                        break;
+                    case DECL_FUNC:
+                        if (d->is_static || d->is_extern) break;
+                        if (strcmp(d->name, "main") == 0) break;
+                        emit_type(&cg, d->type);
+                        if (d->type->pointer_depth == 0) fputc(' ', out);
+                        fprintf(out, "%s(", d->name);
+                        if (d->param_count == 0 && !d->is_variadic) {
+                            fputs("void", out);
+                        } else {
+                            for (size_t p = 0; p < d->param_count; p = p + 1) {
+                                if (p > 0) fputs(", ", out);
+                                emit_type_and_name(&cg, d->params[p].type, d->params[p].name);
+                            }
+                            if (d->is_variadic) {
+                                if (d->param_count > 0) fputs(", ", out);
+                                fputs("...", out);
+                            }
+                        }
+                        fputs(");\n", out);
+                        break;
+                    default:
+                        break;
+                }
+            }
+            return 0;
+        }
+    }
 }

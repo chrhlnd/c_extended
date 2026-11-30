@@ -41,7 +41,7 @@ static void extract_stem(const char *path, char *out, size_t outsz) {
 }
 
 boundary static int compile_unit(CeArena *arena, const char *in_path, const char *c_out, const char *h_out, Program **out_prog) {
-    char *src = ce_read_file(in_path);
+    char *src = ce_read_file(arena, in_path);
     if (!src) {
         fprintf(stderr, "ce: cannot open '%s'\n", in_path);
         return 1;
@@ -51,14 +51,12 @@ boundary static int compile_unit(CeArena *arena, const char *in_path, const char
     TokenList toks = ce_lex(arena, src, in_path, &err_count);
     if (err_count > 0) {
         fprintf(stderr, "ce: %d lex error(s)\n", err_count);
-        free(src);
         return 1;
     }
 
     Program *prog = ce_parse(arena, &toks, in_path, &err_count);
     if (err_count > 0) {
         fprintf(stderr, "ce: %d parse error(s)\n", err_count);
-        free(src);
         return 1;
     }
     prog->source = src;
@@ -66,7 +64,6 @@ boundary static int compile_unit(CeArena *arena, const char *in_path, const char
     int check_errs = ce_check(arena, prog);
     if (check_errs > 0) {
         fprintf(stderr, "ce: %d check error(s)\n", check_errs);
-        free(src);
         return 1;
     }
 
@@ -75,7 +72,6 @@ boundary static int compile_unit(CeArena *arena, const char *in_path, const char
         switch (wr) {
             case Error:
                 fprintf(stderr, "ce: cannot open output '%s'\n", c_out);
-                free(src);
                 return 1;
             case Ok(fh, fp): {
                 defer file_close(fh);
@@ -90,7 +86,6 @@ boundary static int compile_unit(CeArena *arena, const char *in_path, const char
         switch (hr) {
             case Error:
                 fprintf(stderr, "ce: cannot open header output '%s'\n", h_out);
-                free(src);
                 return 1;
             case Ok(fh, fp): {
                 defer file_close(fh);
@@ -102,8 +97,6 @@ boundary static int compile_unit(CeArena *arena, const char *in_path, const char
 
     if (out_prog) {
         *out_prog = prog;
-    } else {
-        free(src);
     }
     return 0;
 }
@@ -141,23 +134,22 @@ static int run_build_mode(CeArena *arena, int argc, char **argv) {
             keep_c = true;
         } else if (strcmp(argv[i], "--") == 0) {
             for (int j = i + 1; j < argc; j = j + 1) {
-                extra_flags = (const char **)da_grow(extra_flags, extra_count, &extra_cap, sizeof(const char *));
+                extra_flags = (const char **)arena_da_grow(arena, extra_flags, extra_count, &extra_cap, sizeof(const char *));
                 extra_flags[extra_count] = argv[j];
                 extra_count = extra_count + 1;
             }
             break;
         } else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
             usage();
-            free(extra_flags);
             return 0;
         } else if (argv[i][0] == '-') {
-            extra_flags = (const char **)da_grow(extra_flags, extra_count, &extra_cap, sizeof(const char *));
+            extra_flags = (const char **)arena_da_grow(arena, extra_flags, extra_count, &extra_cap, sizeof(const char *));
             extra_flags[extra_count] = argv[i];
             extra_count = extra_count + 1;
         } else if (!entry_path) {
             entry_path = argv[i];
         } else {
-            extra_flags = (const char **)da_grow(extra_flags, extra_count, &extra_cap, sizeof(const char *));
+            extra_flags = (const char **)arena_da_grow(arena, extra_flags, extra_count, &extra_cap, sizeof(const char *));
             extra_flags[extra_count] = argv[i];
             extra_count = extra_count + 1;
         }
@@ -166,7 +158,6 @@ static int run_build_mode(CeArena *arena, int argc, char **argv) {
     if (!entry_path) {
         fprintf(stderr, "ce build: missing entry .ce file\n");
         usage();
-        free(extra_flags);
         return 1;
     }
 
@@ -190,7 +181,6 @@ static int run_build_mode(CeArena *arena, int argc, char **argv) {
 
     Program *entry_prog = NULL;
     if (compile_unit(arena, entry_path, entry_c, entry_h, &entry_prog) != 0) {
-        free(extra_flags);
         return 1;
     }
 
@@ -211,23 +201,20 @@ static int run_build_mode(CeArena *arena, int argc, char **argv) {
         snprintf(mh, 512, "%s/%s.h", tmp_dir, mstem);
 
         if (compile_unit(arena, mpath, mc, mh, NULL) != 0) {
-            free(extra_flags);
-            free(gen_c_files);
-            free(gen_h_files);
             return 1;
         }
-        gen_c_files = (char **)da_grow(gen_c_files, gen_c_count, &gen_c_cap, sizeof(char *));
+        gen_c_files = (char **)arena_da_grow(arena, gen_c_files, gen_c_count, &gen_c_cap, sizeof(char *));
         gen_c_files[gen_c_count] = arena_strdup(arena, mc);
         gen_c_count = gen_c_count + 1;
-        gen_h_files = (char **)da_grow(gen_h_files, gen_h_count, &gen_h_cap, sizeof(char *));
+        gen_h_files = (char **)arena_da_grow(arena, gen_h_files, gen_h_count, &gen_h_cap, sizeof(char *));
         gen_h_files[gen_h_count] = arena_strdup(arena, mh);
         gen_h_count = gen_h_count + 1;
     }
 
-    gen_c_files = (char **)da_grow(gen_c_files, gen_c_count, &gen_c_cap, sizeof(char *));
+    gen_c_files = (char **)arena_da_grow(arena, gen_c_files, gen_c_count, &gen_c_cap, sizeof(char *));
     gen_c_files[gen_c_count] = arena_strdup(arena, entry_c);
     gen_c_count = gen_c_count + 1;
-    gen_h_files = (char **)da_grow(gen_h_files, gen_h_count, &gen_h_cap, sizeof(char *));
+    gen_h_files = (char **)arena_da_grow(arena, gen_h_files, gen_h_count, &gen_h_cap, sizeof(char *));
     gen_h_files[gen_h_count] = arena_strdup(arena, entry_h);
     gen_h_count = gen_h_count + 1;
 
@@ -254,9 +241,6 @@ static int run_build_mode(CeArena *arena, int argc, char **argv) {
         for (size_t i = 0; i < gen_h_count; i = i + 1) remove(gen_h_files[i]);
     }
 
-    free(extra_flags);
-    free(gen_c_files);
-    free(gen_h_files);
     return rc == 0 ? 0 : 1;
 }
 

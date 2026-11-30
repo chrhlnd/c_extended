@@ -377,7 +377,7 @@ TypeRef *typeref_clone(CeArena *a, const TypeRef *t) {
     c->has_state_args = t->has_state_args;
     c->state_wildcard = t->state_wildcard;
     for (size_t i = 0; i < t->state_count; i = i + 1) {
-        c->state_names = (char **)da_grow(c->state_names, c->state_count, &c->state_cap, sizeof(char *));
+        c->state_names = (char **)arena_da_grow(a, c->state_names, c->state_count, &c->state_cap, sizeof(char *));
         c->state_names[c->state_count] = arena_strdup(a, t->state_names[i]);
         c->state_count = c->state_count + 1;
     }

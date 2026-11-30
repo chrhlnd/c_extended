@@ -78,7 +78,7 @@ static void register_type(Parser *p, const char *name) {
     for (size_t i = 0; i < p->type_count; i = i + 1) {
         if (strcmp(p->type_names[i], name) == 0) return;
     }
-    p->type_names = (char **)da_grow(p->type_names, p->type_count, &p->type_cap, sizeof(char *));
+    p->type_names = (char **)arena_da_grow(p->arena, p->type_names, p->type_count, &p->type_cap, sizeof(char *));
     p->type_names[p->type_count] = arena_strdup(p->arena, name);
     p->type_count = p->type_count + 1;
 }
@@ -251,14 +251,14 @@ static TypeRef *parse_type(Parser *p) {
                     if (expect(p, TOK_IDENT, "state variable name after '?'")) {
                         char vbuf[128];
                         snprintf(vbuf, 128, "?%s", st->text);
-                        tr->state_names = (char **)da_grow(tr->state_names, tr->state_count, &tr->state_cap, sizeof(char *));
+                        tr->state_names = (char **)arena_da_grow(p->arena, tr->state_names, tr->state_count, &tr->state_cap, sizeof(char *));
                         tr->state_names[tr->state_count] = arena_strdup(p->arena, vbuf);
                         tr->state_count = tr->state_count + 1;
                     }
                 } else {
                     const Token *st = peek(p);
                     if (expect(p, TOK_IDENT, "state name")) {
-                        tr->state_names = (char **)da_grow(tr->state_names, tr->state_count, &tr->state_cap, sizeof(char *));
+                        tr->state_names = (char **)arena_da_grow(p->arena, tr->state_names, tr->state_count, &tr->state_cap, sizeof(char *));
                         tr->state_names[tr->state_count] = arena_strdup(p->arena, st->text);
                         tr->state_count = tr->state_count + 1;
                     }
@@ -338,7 +338,7 @@ static void parse_field_inits(Parser *p, Expr *target) {
             expect(p, TOK_ASSIGN, "'='");
         }
         fi.value = parse_assign_expr(p);
-        target->inits = (FieldInit *)da_grow(target->inits, target->init_count, &target->init_cap, sizeof(FieldInit));
+        target->inits = (FieldInit *)arena_da_grow(p->arena, target->inits, target->init_count, &target->init_cap, sizeof(FieldInit));
         target->inits[target->init_count] = fi;
         target->init_count = target->init_count + 1;
         if (!match(p, TOK_COMMA)) break;
@@ -488,7 +488,7 @@ static Expr *parse_postfix(Parser *p) {
             if (!check(p, TOK_RPAREN)) {
                 do {
                     Expr *arg = parse_assign_expr(p);
-                    c->args = (Expr **)da_grow(c->args, c->arg_count, &c->arg_cap, sizeof(Expr *));
+                    c->args = (Expr **)arena_da_grow(p->arena, c->args, c->arg_count, &c->arg_cap, sizeof(Expr *));
                     c->args[c->arg_count] = arg;
                     c->arg_count = c->arg_count + 1;
                 } while (match(p, TOK_COMMA));
@@ -662,7 +662,7 @@ static Stmt *parse_var_decl(Parser *p, bool consume_semi) {
 
     if (check(p, TOK_COMMA)) {
         Stmt *multi = new_stmt(p, STMT_MULTI_DECL, start);
-        multi->stmts = (Stmt **)da_grow(multi->stmts, multi->count, &multi->cap, sizeof(Stmt *));
+        multi->stmts = (Stmt **)arena_da_grow(p->arena, multi->stmts, multi->count, &multi->cap, sizeof(Stmt *));
         multi->stmts[multi->count] = first;
         multi->count = multi->count + 1;
         while (match(p, TOK_COMMA)) {
@@ -678,7 +678,7 @@ static Stmt *parse_var_decl(Parser *p, bool consume_semi) {
             if (match(p, TOK_ASSIGN)) {
                 d2->expr1 = parse_expr(p);
             }
-            multi->stmts = (Stmt **)da_grow(multi->stmts, multi->count, &multi->cap, sizeof(Stmt *));
+            multi->stmts = (Stmt **)arena_da_grow(p->arena, multi->stmts, multi->count, &multi->cap, sizeof(Stmt *));
             multi->stmts[multi->count] = d2;
             multi->count = multi->count + 1;
         }
@@ -724,7 +724,7 @@ static Stmt *parse_switch(Parser *p) {
                         do {
                             const Token *b = peek(p);
                             if (expect(p, TOK_IDENT, "binding name")) {
-                                sc.bindings = (char **)da_grow(sc.bindings, sc.binding_count, &sc.binding_cap, sizeof(char *));
+                                sc.bindings = (char **)arena_da_grow(p->arena, sc.bindings, sc.binding_count, &sc.binding_cap, sizeof(char *));
                                 sc.bindings[sc.binding_count] = arena_strdup(p->arena, b->text);
                                 sc.binding_count = sc.binding_count + 1;
                             }
@@ -746,7 +746,7 @@ static Stmt *parse_switch(Parser *p) {
                         do {
                             const Token *b = peek(p);
                             if (expect(p, TOK_IDENT, "binding name")) {
-                                sc.bindings = (char **)da_grow(sc.bindings, sc.binding_count, &sc.binding_cap, sizeof(char *));
+                                sc.bindings = (char **)arena_da_grow(p->arena, sc.bindings, sc.binding_count, &sc.binding_cap, sizeof(char *));
                                 sc.bindings[sc.binding_count] = arena_strdup(p->arena, b->text);
                                 sc.binding_count = sc.binding_count + 1;
                             }
@@ -763,7 +763,7 @@ static Stmt *parse_switch(Parser *p) {
                     do {
                         const Token *b = peek(p);
                         if (expect(p, TOK_IDENT, "binding name")) {
-                            sc.bindings = (char **)da_grow(sc.bindings, sc.binding_count, &sc.binding_cap, sizeof(char *));
+                            sc.bindings = (char **)arena_da_grow(p->arena, sc.bindings, sc.binding_count, &sc.binding_cap, sizeof(char *));
                             sc.bindings[sc.binding_count] = arena_strdup(p->arena, b->text);
                             sc.binding_count = sc.binding_count + 1;
                         }
@@ -784,12 +784,12 @@ static Stmt *parse_switch(Parser *p) {
         while (!check(p, TOK_KW_CASE) && !check(p, TOK_KW_DEFAULT) &&
                !check(p, TOK_RBRACE) && !check(p, TOK_EOF)) {
             Stmt *st = parse_stmt(p);
-            sc.stmts = (Stmt **)da_grow(sc.stmts, sc.stmt_count, &sc.stmt_cap, sizeof(Stmt *));
+            sc.stmts = (Stmt **)arena_da_grow(p->arena, sc.stmts, sc.stmt_count, &sc.stmt_cap, sizeof(Stmt *));
             sc.stmts[sc.stmt_count] = st;
             sc.stmt_count = sc.stmt_count + 1;
         }
 
-        s->cases = (SwitchCase *)da_grow(s->cases, s->case_count, &s->case_cap, sizeof(SwitchCase));
+        s->cases = (SwitchCase *)arena_da_grow(p->arena, s->cases, s->case_count, &s->case_cap, sizeof(SwitchCase));
         s->cases[s->case_count] = sc;
         s->case_count = s->case_count + 1;
     }
@@ -925,7 +925,7 @@ static Stmt *parse_block(Parser *p) {
     Stmt *b = new_stmt(p, STMT_BLOCK, start);
     while (!check(p, TOK_RBRACE) && !check(p, TOK_EOF)) {
         Stmt *st = parse_stmt(p);
-        b->stmts = (Stmt **)da_grow(b->stmts, b->count, &b->cap, sizeof(Stmt *));
+        b->stmts = (Stmt **)arena_da_grow(p->arena, b->stmts, b->count, &b->cap, sizeof(Stmt *));
         b->stmts[b->count] = st;
         b->count = b->count + 1;
     }
@@ -941,7 +941,7 @@ static void parse_state_list(Parser *p, Decl *d) {
         do {
             const Token *st = peek(p);
             if (expect(p, TOK_IDENT, "state name")) {
-                d->states = (char **)da_grow(d->states, d->state_count, &d->state_cap, sizeof(char *));
+                d->states = (char **)arena_da_grow(p->arena, d->states, d->state_count, &d->state_cap, sizeof(char *));
                 d->states[d->state_count] = arena_strdup(p->arena, st->text);
                 d->state_count = d->state_count + 1;
             }
@@ -972,7 +972,7 @@ static Decl *parse_struct_decl(Parser *p, bool is_linear, bool is_typedef, const
             parse_optional_array_suffix(p, fd.type);
         }
         expect(p, TOK_SEMI, "';' after struct field");
-        d->fields = (FieldDecl *)da_grow(d->fields, d->field_count, &d->field_cap, sizeof(FieldDecl));
+        d->fields = (FieldDecl *)arena_da_grow(p->arena, d->fields, d->field_count, &d->field_cap, sizeof(FieldDecl));
         d->fields[d->field_count] = fd;
         d->field_count = d->field_count + 1;
     }
@@ -1001,14 +1001,14 @@ static void parse_choice_variants(Parser *p, Decl *d) {
                 if (expect(p, TOK_IDENT, "variant field name")) fd.name = arena_strdup(p->arena, fn->text);
                 parse_optional_array_suffix(p, fd.type);
                 expect(p, TOK_SEMI, "';' after variant field");
-                vd.fields = (FieldDecl *)da_grow(vd.fields, vd.field_count, &vd.field_cap, sizeof(FieldDecl));
+                vd.fields = (FieldDecl *)arena_da_grow(p->arena, vd.fields, vd.field_count, &vd.field_cap, sizeof(FieldDecl));
                 vd.fields[vd.field_count] = fd;
                 vd.field_count = vd.field_count + 1;
             }
             expect(p, TOK_RBRACE, "'}' after variant fields");
         }
         match(p, TOK_SEMI);
-        d->variants = (VariantDecl *)da_grow(d->variants, d->variant_count, &d->variant_cap, sizeof(VariantDecl));
+        d->variants = (VariantDecl *)arena_da_grow(p->arena, d->variants, d->variant_count, &d->variant_cap, sizeof(VariantDecl));
         d->variants[d->variant_count] = vd;
         d->variant_count = d->variant_count + 1;
     }
@@ -1039,7 +1039,7 @@ static Decl *parse_func_tail(Parser *p, const Token *start, bool is_extern, bool
                     if (check(p, TOK_IDENT)) pd.name = arena_strdup(p->arena, advance(p)->text);
                     parse_optional_array_suffix(p, pd.type);
                 }
-                d->params = (ParamDecl *)da_grow(d->params, d->param_count, &d->param_cap, sizeof(ParamDecl));
+                d->params = (ParamDecl *)arena_da_grow(p->arena, d->params, d->param_count, &d->param_cap, sizeof(ParamDecl));
                 d->params[d->param_count] = pd;
                 d->param_count = d->param_count + 1;
             } while (match(p, TOK_COMMA));
@@ -1055,8 +1055,8 @@ static Decl *parse_func_tail(Parser *p, const Token *start, bool is_extern, bool
     return d;
 }
 
-static void push_decl(Program *prog, Decl *d) {
-    prog->decls = (Decl **)da_grow(prog->decls, prog->count, &prog->cap, sizeof(Decl *));
+static void push_decl(Parser *p, Program *prog, Decl *d) {
+    prog->decls = (Decl **)arena_da_grow(p->arena, prog->decls, prog->count, &prog->cap, sizeof(Decl *));
     prog->decls[prog->count] = d;
     prog->count = prog->count + 1;
 }
@@ -1076,14 +1076,14 @@ static void parse_choice_or_fn_result(Parser *p, Program *prog, bool is_linear, 
         snprintf(cname, 256, "%s_Result", fn_tok->text);
         cd->name = arena_strdup(p->arena, cname);
         register_type(p, cd->name);
-        push_decl(prog, cd);
+        push_decl(p, prog, cd);
 
         TypeRef *ret_ty = new_typeref(p);
         ret_ty->base_name = arena_strdup(p->arena, cname);
 
         expect(p, TOK_LPAREN, "'(' after function name");
         Decl *fd = parse_func_tail(p, fn_tok, is_extern, is_static, is_linear, ret_ty, fn_tok->text);
-        push_decl(prog, fd);
+        push_decl(p, prog, fd);
         return;
     }
 
@@ -1096,7 +1096,7 @@ static void parse_choice_or_fn_result(Parser *p, Program *prog, bool is_linear, 
     }
     parse_choice_variants(p, d);
     expect(p, TOK_SEMI, "';' after choice declaration");
-    push_decl(prog, d);
+    push_decl(p, prog, d);
 }
 
 static Decl *parse_enum_decl(Parser *p, bool is_typedef, const Token *start) {
@@ -1113,9 +1113,13 @@ static Decl *parse_enum_decl(Parser *p, bool is_typedef, const Token *start) {
             Expr *val = NULL;
             if (match(p, TOK_ASSIGN)) val = parse_assign_expr(p);
             size_t old_cap = d->enum_cap;
-            d->enum_items = (char **)da_grow(d->enum_items, d->enum_count, &d->enum_cap, sizeof(char *));
+            d->enum_items = (char **)arena_da_grow(p->arena, d->enum_items, d->enum_count, &d->enum_cap, sizeof(char *));
             if (d->enum_cap != old_cap) {
-                d->enum_values = (Expr **)realloc(d->enum_values, d->enum_cap * sizeof(Expr *));
+                Expr **nv = (Expr **)arena_alloc(p->arena, d->enum_cap * sizeof(Expr *));
+                if (d->enum_values && d->enum_count > 0) {
+                    memcpy(nv, d->enum_values, d->enum_count * sizeof(Expr *));
+                }
+                d->enum_values = nv;
             }
             d->enum_items[d->enum_count] = arena_strdup(p->arena, it->text);
             d->enum_values[d->enum_count] = val;
@@ -1163,7 +1167,7 @@ static void add_imported_path(Parser *p, Program *prog, const char *path) {
     for (size_t i = 0; i < prog->imported_count; i = i + 1) {
         if (strcmp(prog->imported_paths[i], path) == 0) return;
     }
-    prog->imported_paths = (char **)da_grow(prog->imported_paths, prog->imported_count, &prog->imported_cap, sizeof(char *));
+    prog->imported_paths = (char **)arena_da_grow(p->arena, prog->imported_paths, prog->imported_count, &prog->imported_cap, sizeof(char *));
     prog->imported_paths[prog->imported_count] = arena_strdup(p->arena, path);
     prog->imported_count = prog->imported_count + 1;
 }
@@ -1178,16 +1182,16 @@ static void handle_import(Parser *p, Program *prog, const Token *start) {
 
     Decl *imp = new_decl(p, DECL_IMPORT, start);
     imp->name = rel;
-    push_decl(prog, imp);
+    push_decl(p, prog, imp);
 
     char full_path[512];
     resolve_relative_path(p->filename, rel, full_path, 512);
     if (already_imported(p, full_path)) return;
-    p->imported_files = (char **)da_grow(p->imported_files, p->imported_count, &p->imported_cap, sizeof(char *));
+    p->imported_files = (char **)arena_da_grow(p->arena, p->imported_files, p->imported_count, &p->imported_cap, sizeof(char *));
     p->imported_files[p->imported_count] = arena_strdup(p->arena, full_path);
     p->imported_count = p->imported_count + 1;
 
-    char *src = ce_read_file(full_path);
+    char *src = ce_read_file(p->arena, full_path);
     if (!src) {
         fprintf(stderr, "%s:%d:%d: error: cannot open imported module '%s' (resolved '%s')\n",
                 p->filename, ptok->line, ptok->col, rel, full_path);
@@ -1197,7 +1201,6 @@ static void handle_import(Parser *p, Program *prog, const Token *start) {
 
     TokenList itoks = ce_lex(p->arena, src, full_path, p->err_count);
     Program *iprog = ce_parse(p->arena, &itoks, arena_strdup(p->arena, full_path), p->err_count);
-    free(src);
 
     for (size_t i = 0; i < iprog->imported_count; i = i + 1) {
         add_imported_path(p, prog, iprog->imported_paths[i]);
@@ -1216,7 +1219,7 @@ static void handle_import(Parser *p, Program *prog, const Token *start) {
              d->kind == DECL_TYPEDEF || d->kind == DECL_ENUM) && d->name) {
             register_type(p, d->name);
         }
-        push_decl(prog, d);
+        push_decl(p, prog, d);
     }
 }
 
@@ -1226,7 +1229,7 @@ static void parse_decl(Parser *p, Program *prog) {
     if (match(p, TOK_PREPROC)) {
         Decl *d = new_decl(p, DECL_PREPROC, t);
         d->name = arena_strdup(p->arena, t->text);
-        push_decl(prog, d);
+        push_decl(p, prog, d);
         return;
     }
 
@@ -1238,12 +1241,12 @@ static void parse_decl(Parser *p, Program *prog) {
     if (match(p, TOK_KW_TYPEDEF)) {
         if (check(p, TOK_KW_STRUCT) &&
             (peek_n(p, 1)->kind == TOK_LBRACE || peek_n(p, 2)->kind == TOK_LBRACE || peek_n(p, 2)->kind == TOK_LT)) {
-            push_decl(prog, parse_struct_decl(p, false, true, t));
+            push_decl(p, prog, parse_struct_decl(p, false, true, t));
             return;
         }
         if (check(p, TOK_KW_ENUM) &&
             (peek_n(p, 1)->kind == TOK_LBRACE || peek_n(p, 2)->kind == TOK_LBRACE)) {
-            push_decl(prog, parse_enum_decl(p, true, t));
+            push_decl(p, prog, parse_enum_decl(p, true, t));
             return;
         }
         Decl *d = new_decl(p, DECL_TYPEDEF, t);
@@ -1258,14 +1261,14 @@ static void parse_decl(Parser *p, Program *prog) {
             }
         }
         expect(p, TOK_SEMI, "';' after typedef");
-        push_decl(prog, d);
+        push_decl(p, prog, d);
         return;
     }
 
     if (check(p, TOK_KW_LINEAR)) {
         advance(p);
         if (check(p, TOK_KW_STRUCT)) {
-            push_decl(prog, parse_struct_decl(p, true, false, t));
+            push_decl(p, prog, parse_struct_decl(p, true, false, t));
             return;
         }
         if (check(p, TOK_KW_CHOICE)) {
@@ -1278,7 +1281,7 @@ static void parse_decl(Parser *p, Program *prog) {
 
     if (check(p, TOK_KW_STRUCT) &&
         (peek_n(p, 2)->kind == TOK_LBRACE || peek_n(p, 2)->kind == TOK_LT || peek_n(p, 1)->kind == TOK_LBRACE)) {
-        push_decl(prog, parse_struct_decl(p, false, false, t));
+        push_decl(p, prog, parse_struct_decl(p, false, false, t));
         return;
     }
 
@@ -1288,7 +1291,7 @@ static void parse_decl(Parser *p, Program *prog) {
     }
 
     if (check(p, TOK_KW_ENUM) && (peek_n(p, 1)->kind == TOK_LBRACE || peek_n(p, 2)->kind == TOK_LBRACE)) {
-        push_decl(prog, parse_enum_decl(p, false, t));
+        push_decl(p, prog, parse_enum_decl(p, false, t));
         return;
     }
 
@@ -1313,7 +1316,7 @@ static void parse_decl(Parser *p, Program *prog) {
             }
             parse_state_list(p, d);
             expect(p, TOK_SEMI, "';' after extern type");
-            push_decl(prog, d);
+            push_decl(p, prog, d);
             return;
         }
         if (check(p, TOK_KW_CHOICE)) {
@@ -1343,7 +1346,7 @@ static void parse_decl(Parser *p, Program *prog) {
     if (match(p, TOK_LPAREN)) {
         Decl *d = parse_func_tail(p, t, is_extern, is_static, returns_linear, ty, nm->text);
         d->is_boundary = is_boundary;
-        push_decl(prog, d);
+        push_decl(p, prog, d);
         return;
     }
 
@@ -1355,7 +1358,7 @@ static void parse_decl(Parser *p, Program *prog) {
     d->name = arena_strdup(p->arena, nm->text);
     if (match(p, TOK_ASSIGN)) d->init = parse_expr(p);
     expect(p, TOK_SEMI, "';' after global variable");
-    push_decl(prog, d);
+    push_decl(p, prog, d);
 }
 
 Program *ce_parse(CeArena *arena, const TokenList *tokens, const char *filename, int *err_count) {

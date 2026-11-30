@@ -7,7 +7,6 @@
 
 extern type FILE;
 extern void *malloc(size_t size);
-extern void *realloc(void *ptr, size_t size);
 extern void free(void *ptr);
 extern void *memcpy(void *dst, const void *src, size_t n);
 extern void *memset(void *dst, int v, size_t n);
@@ -54,26 +53,6 @@ file_open_write(const char *path) {
 void file_close(FileHandle<_> f) {
     fclose(f.fp);
     forget(f);
-}
-
-boundary char *ce_read_file(const char *path) {
-    file_open_read.Result r = file_open_read(path);
-    switch (r) {
-        case Error:
-            return NULL;
-        case Ok(fh): {
-            defer file_close(fh);
-            fseek(fh.fp, 0, SEEK_END);
-            long sz = ftell(fh.fp);
-            fseek(fh.fp, 0, SEEK_SET);
-            if (sz < 0) return NULL;
-            char *buf = (char *)malloc((size_t)sz + 1);
-            if (!buf) return NULL;
-            size_t nread = fread(buf, 1, (size_t)sz, fh.fp);
-            buf[nread] = '\0';
-            return buf;
-        }
-    }
 }
 
 /* =========================================================================
@@ -152,14 +131,34 @@ char *arena_strdup(CeArena *a, const char *s) {
     return arena_strndup(a, s, strlen(s));
 }
 
-void *da_grow(void *arr, size_t count, size_t *cap, size_t elem_size) {
+void *arena_da_grow(CeArena *a, void *arr, size_t count, size_t *cap, size_t elem_size) {
     if (count >= *cap) {
-        *cap = *cap ? (*cap * 2) : 8;
-        arr = realloc(arr, (*cap) * elem_size);
-        if (!arr) {
-            fprintf(stderr, "ce: out of memory\n");
-            exit(1);
+        size_t new_cap = *cap ? (*cap * 2) : 8;
+        void *new_arr = arena_alloc(a, new_cap * elem_size);
+        if (arr && count > 0) {
+            memcpy(new_arr, arr, count * elem_size);
         }
+        *cap = new_cap;
+        return new_arr;
     }
     return arr;
+}
+
+boundary char *ce_read_file(CeArena *a, const char *path) {
+    file_open_read.Result r = file_open_read(path);
+    switch (r) {
+        case Error:
+            return NULL;
+        case Ok(fh): {
+            defer file_close(fh);
+            fseek(fh.fp, 0, SEEK_END);
+            long sz = ftell(fh.fp);
+            fseek(fh.fp, 0, SEEK_SET);
+            if (sz < 0) return NULL;
+            char *buf = (char *)arena_alloc(a, (size_t)sz + 1);
+            size_t nread = fread(buf, 1, (size_t)sz, fh.fp);
+            buf[nread] = '\0';
+            return buf;
+        }
+    }
 }

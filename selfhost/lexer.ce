@@ -48,7 +48,7 @@ static TokenKind lookup_keyword(const char *s, size_t len) {
 }
 
 static void push_tok(CeArena *arena, TokenList *list, TokenKind kind, const char *start, size_t len, int line, int col) {
-    list->items = (Token *)da_grow(list->items, list->count, &list->cap, sizeof(Token));
+    list->items = (Token *)arena_da_grow(arena, list->items, list->count, &list->cap, sizeof(Token));
     Token t = Token { .kind = kind, .text = arena_strndup(arena, start, len), .line = line, .col = col };
     list->items[list->count] = t;
     list->count = list->count + 1;
