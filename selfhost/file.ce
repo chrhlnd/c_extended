@@ -46,20 +46,17 @@ void file_close(FileHandle<_> f) {
 }
 
 boundary char *ce_read_file(CeArena *a, const char *path) {
-    file_open_read.Result r = file_open_read(path);
-    switch (r) {
-        case Error:
-            return NULL;
-        case Ok(fh): {
-            defer file_close(fh);
-            fseek(fh.fp, 0, SEEK_END);
-            long sz = ftell(fh.fp);
-            fseek(fh.fp, 0, SEEK_SET);
-            if (sz < 0) return NULL;
-            char *buf = (char *)arena_alloc(a, (size_t)sz + 1);
-            size_t nread = fread(buf, 1, (size_t)sz, fh.fp);
-            buf[nread] = '\0';
-            return buf;
-        }
-    }
+    Ok(fh) = file_open_read(path) else {
+        case Error: return NULL;
+    };
+    defer file_close(fh);
+
+    fseek(fh.fp, 0, SEEK_END);
+    long sz = ftell(fh.fp);
+    fseek(fh.fp, 0, SEEK_SET);
+    if (sz < 0) return NULL;
+    char *buf = (char *)arena_alloc(a, (size_t)sz + 1);
+    size_t nread = fread(buf, 1, (size_t)sz, fh.fp);
+    buf[nread] = '\0';
+    return buf;
 }

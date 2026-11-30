@@ -377,6 +377,8 @@ static int struct_find_field(const TypeSym *ts, const char *fname) {
 /* =========================================================================
  * FlowState Helpers
  * ========================================================================= */
+/* FlowState.slots is bump-allocated in c->scratch and freed in one shot
+ * by `defer arena_destroy(scratch_owner)` in ce_check(), so clones need no per-state free. */
 static FlowState flow_clone(Checker *c, const FlowState *fs) {
     FlowState out = { .slots = NULL, .count = fs->count, .defer_active_mask = fs->defer_active_mask, .terminated = fs->terminated };
     if (fs->count > 0) {
@@ -384,11 +386,6 @@ static FlowState flow_clone(Checker *c, const FlowState *fs) {
         memcpy(out.slots, fs->slots, fs->count * sizeof(SlotState));
     }
     return out;
-}
-
-static void flow_free(FlowState *fs) {
-    fs->slots = NULL;
-    fs->count = 0;
 }
 
 static void flow_grow(Checker *c, FlowState *fs, size_t new_count) {
@@ -701,7 +698,6 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                 check_expr(c, rhs, &rhs_state);
                 verify_states_match(c, fs, &rhs_state, c->var_count, e->line,
                                     op == TOK_AND ? "short-circuit '&&'" : "short-circuit '||'");
-                flow_free(&rhs_state);
             } else {
                 check_expr(c, rhs, fs);
             }
@@ -715,9 +711,7 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
             ExprVal v1 = check_expr(c, then_e, &s1);
             check_expr(c, else_e, &s2);
             verify_states_match(c, &s1, &s2, c->var_count, e->line, "ternary expression");
-            flow_free(fs);
             *fs = s1;
-            flow_free(&s2);
             return v1;
         }
 
@@ -1234,8 +1228,6 @@ static void check_choice_switch(Checker *c, Stmt *s, ExprVal *sv, FlowState *fs)
             exit_states = (FlowState *)arena_da_grow(c->scratch, exit_states, exit_count, &exit_cap, sizeof(FlowState));
             exit_states[exit_count] = cstate;
             exit_count = exit_count + 1;
-        } else {
-            flow_free(&cstate);
         }
     }
 
@@ -1258,8 +1250,6 @@ static void check_choice_switch(Checker *c, Stmt *s, ExprVal *sv, FlowState *fs)
         }
     }
 
-    flow_free(&base_state);
-    flow_free(fs);
     if (exit_count == 0) {
         FlowState empty_fs = { .slots = NULL, .count = 0, .defer_active_mask = 0, .terminated = true };
         *fs = empty_fs;
@@ -1267,7 +1257,6 @@ static void check_choice_switch(Checker *c, Stmt *s, ExprVal *sv, FlowState *fs)
     } else {
         for (size_t i = 1; i < exit_count; i = i + 1) {
             verify_states_match(c, &exit_states[0], &exit_states[i], outer_var_count, s->line, "switch merge");
-            flow_free(&exit_states[i]);
         }
         *fs = exit_states[0];
         flow_grow(c, fs, c->var_count);
@@ -1436,7 +1425,6 @@ static void check_choice_bind(Checker *c, Stmt *s, FlowState *fs) {
                     c->filename, sc->line, cs->name, arm_label);
             err_done(c, sc->line);
         }
-        flow_free(&cstate);
     }
 
     for (size_t i = 0; i < vcount; i = i + 1) {
@@ -1458,7 +1446,6 @@ static void check_choice_bind(Checker *c, Stmt *s, FlowState *fs) {
         }
     }
 
-    flow_free(&base_state);
 
     if (happy_vd && bc->binding_count == happy_vd->field_count) {
         for (size_t b = 0; b < happy_vd->field_count; b = b + 1) {
@@ -1634,21 +1621,16 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
             FlowState s_else = flow_clone(c, fs);
             check_stmt(c, s->stmt1, &s_then);
             if (s->stmt2) check_stmt(c, s->stmt2, &s_else);
-            flow_free(fs);
             if (!s_then.terminated && !s_else.terminated) {
                 verify_states_match(c, &s_then, &s_else, outer_vars, s->line, "if/else merge");
                 *fs = s_then;
-                flow_free(&s_else);
             } else if (!s_then.terminated) {
                 *fs = s_then;
-                flow_free(&s_else);
             } else if (!s_else.terminated) {
                 *fs = s_else;
-                flow_free(&s_then);
             } else {
                 *fs = s_then;
                 fs->terminated = true;
-                flow_free(&s_else);
             }
             flow_grow(c, fs, c->var_count);
             return;
@@ -1675,14 +1657,10 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
             }
             for (size_t i = 0; i < popped.cont_count; i = i + 1) {
                 verify_states_match(c, &entry_state, &popped.cont_states[i], outer_vars, s->line, "continue back-edge");
-                flow_free(&popped.cont_states[i]);
             }
             for (size_t i = 0; i < popped.break_count; i = i + 1) {
                 verify_states_match(c, &entry_state, &popped.break_states[i], outer_vars, s->line, "while break merge");
-                flow_free(&popped.break_states[i]);
             }
-            flow_free(&body_state);
-            flow_free(fs);
             *fs = entry_state;
             const char *wlit = expr_int_lit(s->expr1);
             if (wlit && strcmp(wlit, "0") != 0 && popped.break_count == 0) {
@@ -1713,14 +1691,10 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
             }
             for (size_t i = 0; i < popped.cont_count; i = i + 1) {
                 verify_states_match(c, &entry_state, &popped.cont_states[i], outer_vars, s->line, "do-while continue back-edge");
-                flow_free(&popped.cont_states[i]);
             }
             for (size_t i = 0; i < popped.break_count; i = i + 1) {
                 verify_states_match(c, &entry_state, &popped.break_states[i], outer_vars, s->line, "do-while break merge");
-                flow_free(&popped.break_states[i]);
             }
-            flow_free(&body_state);
-            flow_free(fs);
             *fs = entry_state;
             const char *wlit = expr_int_lit(s->expr1);
             if (wlit && strcmp(wlit, "0") != 0 && popped.break_count == 0) {
@@ -1754,14 +1728,10 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
             }
             for (size_t i = 0; i < popped.cont_count; i = i + 1) {
                 verify_states_match(c, &entry_state, &popped.cont_states[i], outer_vars, s->line, "continue back-edge");
-                flow_free(&popped.cont_states[i]);
             }
             for (size_t i = 0; i < popped.break_count; i = i + 1) {
                 verify_states_match(c, &entry_state, &popped.break_states[i], outer_vars, s->line, "for break merge");
-                flow_free(&popped.break_states[i]);
             }
-            flow_free(&body_state);
-            flow_free(fs);
             *fs = entry_state;
             if (!s->expr1 && popped.break_count == 0) fs->terminated = true;
             flow_grow(c, fs, c->var_count);
@@ -1807,8 +1777,6 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
                     exits = (FlowState *)arena_da_grow(c->scratch, exits, exit_count, &exit_cap, sizeof(FlowState));
                     exits[exit_count] = cs;
                     exit_count = exit_count + 1;
-                } else {
-                    flow_free(&cs);
                 }
             }
             if (!has_default) {
@@ -1816,8 +1784,6 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
                 exits[exit_count] = flow_clone(c, &base);
                 exit_count = exit_count + 1;
             }
-            flow_free(&base);
-            flow_free(fs);
             if (exit_count == 0) {
                 FlowState empty_fs = { .slots = NULL, .count = 0, .defer_active_mask = 0, .terminated = true };
                 *fs = empty_fs;
@@ -1825,7 +1791,6 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
             } else {
                 for (size_t i = 1; i < exit_count; i = i + 1) {
                     verify_states_match(c, &exits[0], &exits[i], outer_vars, s->line, "switch merge");
-                    flow_free(&exits[i]);
                 }
                 *fs = exits[0];
                 flow_grow(c, fs, c->var_count);
@@ -1904,7 +1869,6 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
             for (size_t i = 0; i < c->goto_count; i = i + 1) {
                 if (strcmp(c->gotos[i].label, s->name) == 0) {
                     if (!has_incoming) {
-                        flow_free(&merged);
                         merged = flow_clone(c, &c->gotos[i].state);
                         merged.terminated = false;
                         has_incoming = true;
@@ -1913,7 +1877,6 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
                     }
                 }
             }
-            flow_free(fs);
             *fs = merged;
             flow_grow(c, fs, c->var_count);
 
@@ -1971,9 +1934,7 @@ static void check_function(Checker *c, Decl *fd) {
             size_t lim = gr->state.count < lr->entry_state.count ? gr->state.count : lr->entry_state.count;
             verify_states_match(c, &gr->state, &lr->entry_state, lim, gr->line, "goto");
         }
-        flow_free(&gr->state);
     }
-    for (size_t j = 0; j < c->label_count; j = j + 1) flow_free(&c->labels[j].entry_state);
 
     if (!fs.terminated) check_scope_leaks(c, &fs, 0, fd->line, "end of function");
 
@@ -1985,7 +1946,6 @@ static void check_function(Checker *c, Decl *fd) {
             err_done(c, fd->line);
         }
     }
-    flow_free(&fs);
 }
 
 static int ce_check_with_scratch(CeArena *arena, CeArena *scratch, Program *prog) {
@@ -2169,16 +2129,13 @@ static int ce_check_with_scratch(CeArena *arena, CeArena *scratch, Program *prog
 }
 
 boundary int ce_check(CeArena *arena, Program *prog) {
-    arena_create.Result sr = arena_create();
-    switch (sr) {
+    Ok(scratch_owner, scratch) = arena_create() else {
         case Error:
             fprintf(stderr, "ce: out of memory\n");
             return 1;
-        case Ok(scratch_owner, scratch): {
-            defer arena_destroy(scratch_owner);
-            return ce_check_with_scratch(arena, scratch, prog);
-        }
-    }
+    };
+    defer arena_destroy(scratch_owner);
+    return ce_check_with_scratch(arena, scratch, prog);
 }
 
 linear choice {

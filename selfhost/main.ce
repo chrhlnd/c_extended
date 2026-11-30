@@ -56,57 +56,40 @@ boundary static int compile_unit(CeArena *arena, const char *in_path, const char
         return 1;
     }
 
-    ce_parse_unit.Result pr = ce_parse_unit(arena, &toks, in_path, src);
-    switch (pr) {
-        case Error:
-            return 1;
-        case Ok(parsed, prog): {
-            ce_check_unit.Result cr = ce_check_unit(arena, parsed, prog);
-            switch (cr) {
-                case Error:
-                    return 1;
-                case Ok(checked): {
-                    if (c_out) {
-                        file_open_write.Result wr = file_open_write(c_out);
-                        switch (wr) {
-                            case Error:
-                                fprintf(stderr, "ce: cannot open output '%s'\n", c_out);
-                                unit_release(checked);
-                                return 1;
-                            case Ok(fh, fp): {
-                                defer file_close(fh);
-                                checked = ce_codegen_unit(checked, prog, fp);
-                                break;
-                            }
-                        }
-                    } else if (emit_stdout) {
-                        checked = ce_codegen_unit(checked, prog, stdout);
-                    }
+    Ok(parsed, prog) = ce_parse_unit(arena, &toks, in_path, src) else {
+        case Error: return 1;
+    };
+    Ok(checked) = ce_check_unit(arena, parsed, prog) else {
+        case Error: return 1;
+    };
+    defer unit_release(checked);
 
-                    if (h_out) {
-                        file_open_write.Result hr = file_open_write(h_out);
-                        switch (hr) {
-                            case Error:
-                                fprintf(stderr, "ce: cannot open header output '%s'\n", h_out);
-                                unit_release(checked);
-                                return 1;
-                            case Ok(fh, fp): {
-                                defer file_close(fh);
-                                checked = ce_codegen_header_unit(checked, prog, fp);
-                                break;
-                            }
-                        }
-                    }
-
-                    unit_release(checked);
-                    if (out_prog) {
-                        *out_prog = prog;
-                    }
-                    return 0;
-                }
-            }
-        }
+    if (c_out) {
+        Ok(fh, fp) = file_open_write(c_out) else {
+            case Error:
+                fprintf(stderr, "ce: cannot open output '%s'\n", c_out);
+                return 1;
+        };
+        defer file_close(fh);
+        checked = ce_codegen_unit(checked, prog, fp);
+    } else if (emit_stdout) {
+        checked = ce_codegen_unit(checked, prog, stdout);
     }
+
+    if (h_out) {
+        Ok(fh, fp) = file_open_write(h_out) else {
+            case Error:
+                fprintf(stderr, "ce: cannot open header output '%s'\n", h_out);
+                return 1;
+        };
+        defer file_close(fh);
+        checked = ce_codegen_header_unit(checked, prog, fp);
+    }
+
+    if (out_prog) {
+        *out_prog = prog;
+    }
+    return 0;
 }
 
 static void usage(void) {
@@ -253,69 +236,66 @@ static int run_build_mode(CeArena *arena, int argc, char **argv) {
 }
 
 boundary int main(int argc, char **argv) {
-    arena_create.Result ar = arena_create();
-    switch (ar) {
+    Ok(arena_owner, arena) = arena_create() else {
         case Error:
             fprintf(stderr, "ce: out of memory\n");
             return 1;
-        case Ok(arena_owner, arena): {
-            defer arena_destroy(arena_owner);
+    };
+    defer arena_destroy(arena_owner);
 
-            if (argc >= 2 && strcmp(argv[1], "build") == 0) {
-                return run_build_mode(arena, argc, argv);
-            }
+    if (argc >= 2 && strcmp(argv[1], "build") == 0) {
+        return run_build_mode(arena, argc, argv);
+    }
 
-            const char *in_path = NULL;
-            const char *out_path = NULL;
-            const char *hdr_path = NULL;
-            bool check_only = false;
+    const char *in_path = NULL;
+    const char *out_path = NULL;
+    const char *hdr_path = NULL;
+    bool check_only = false;
 
-            for (int i = 1; i < argc; i = i + 1) {
-                if (strcmp(argv[i], "-o") == 0 && i + 1 < argc) {
-                    i = i + 1;
-                    out_path = argv[i];
-                } else if (strcmp(argv[i], "--emit-header") == 0 && i + 1 < argc) {
-                    i = i + 1;
-                    hdr_path = argv[i];
-                } else if (strcmp(argv[i], "--check-only") == 0) {
-                    check_only = true;
-                } else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
-                    usage();
-                    return 0;
-                } else if (!in_path) {
-                    in_path = argv[i];
-                } else {
-                    fprintf(stderr, "ce: unexpected argument '%s'\n", argv[i]);
-                    usage();
-                    return 1;
-                }
-            }
-
-            if (!in_path) {
-                usage();
-                return 1;
-            }
-
-            if (check_only) {
-                return compile_unit(arena, in_path, NULL, NULL, false, NULL);
-            }
-
-            if (!out_path) {
-                return compile_unit(arena, in_path, NULL, hdr_path, true, NULL);
-            }
-
-            char auto_hdr[512];
-            const char *target_hdr = hdr_path;
-            if (!target_hdr) {
-                size_t olen = strlen(out_path);
-                if (olen > 2 && strcmp(out_path + olen - 2, ".c") == 0 && olen < 512) {
-                    memcpy(auto_hdr, out_path, olen - 2);
-                    strcpy(auto_hdr + olen - 2, ".h");
-                    target_hdr = auto_hdr;
-                }
-            }
-
-            return compile_unit(arena, in_path, out_path, target_hdr, false, NULL);
+    for (int i = 1; i < argc; i = i + 1) {
+        if (strcmp(argv[i], "-o") == 0 && i + 1 < argc) {
+            i = i + 1;
+            out_path = argv[i];
+        } else if (strcmp(argv[i], "--emit-header") == 0 && i + 1 < argc) {
+            i = i + 1;
+            hdr_path = argv[i];
+        } else if (strcmp(argv[i], "--check-only") == 0) {
+            check_only = true;
+        } else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
+            usage();
+            return 0;
+        } else if (!in_path) {
+            in_path = argv[i];
+        } else {
+            fprintf(stderr, "ce: unexpected argument '%s'\n", argv[i]);
+            usage();
+            return 1;
         }
     }
+
+    if (!in_path) {
+        usage();
+        return 1;
+    }
+
+    if (check_only) {
+        return compile_unit(arena, in_path, NULL, NULL, false, NULL);
+    }
+
+    if (!out_path) {
+        return compile_unit(arena, in_path, NULL, hdr_path, true, NULL);
+    }
+
+    char auto_hdr[512];
+    const char *target_hdr = hdr_path;
+    if (!target_hdr) {
+        size_t olen = strlen(out_path);
+        if (olen > 2 && strcmp(out_path + olen - 2, ".c") == 0 && olen < 512) {
+            memcpy(auto_hdr, out_path, olen - 2);
+            strcpy(auto_hdr + olen - 2, ".h");
+            target_hdr = auto_hdr;
+        }
+    }
+
+    return compile_unit(arena, in_path, out_path, target_hdr, false, NULL);
 }
