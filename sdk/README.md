@@ -113,21 +113,30 @@ Any function calling a `choice`-returning function must return a `choice` itself
 - `FileHandle<_>` accepts a linear resource in any state (useful for destructors/sinks).
 - `Socket<Unbound | Listening | Errored>` accepts a union of specific states.
 
-### 4. Linear Owner + Non-Linear Handle
-For high-frequency allocators or streams, pair a `linear` owner (enforcing cleanup via `defer`) with a plain non-linear pointer/handle:
+### 4. Non-Consuming `borrow` Parameters & Scoped `borrow(owner)` Aliases
+Prefer `borrow` parameters for non-consuming operations on linear handles (allocators, GPU devices, shared read-only meshes/assets) so callers keep ownership without threading the handle back through every return value:
 
 ```c
-linear choice {
-    Ok    { ArenaOwner owner; CeArena *arena; };
-    Error {};
-}
+linear choice { Ok { Arena<Owned> arena; }; Error {}; }
 arena_create(void);
 
+void *arena_alloc(borrow Arena<_> a, size_t n); // non-consuming; cannot forget/destroy a
+
 // Caller:
-case Ok(owner, arena): {
-    defer arena_destroy(owner); // guaranteed on every exit path
-    // pass plain CeArena* to helper functions
-}
+Ok(arena) = arena_create() else { case Error: return 1; };
+defer arena_destroy(arena); // guaranteed on every exit path
+void *buf = arena_alloc(arena, 256);
+```
+
+When interoperating with raw C APIs (e.g. `FILE *` with `fprintf`), expose a `borrow` accessor and bind a non-escaping local alias with `borrow(owner)`:
+
+```c
+FILE *file_fp(borrow FileHandle<_> f) { return f.fp; }
+
+Ok(fh) = file_open_write(path) else { case Error: return 1; };
+defer file_close(fh);
+borrow(fh) FILE *fp = file_fp(fh);
+fprintf(fp, "hello\n"); // OK: downward calls & dereference; cannot escape via =, &, or return
 ```
 
 ### 5. Spans (`[]T` / `const []T`)
@@ -176,31 +185,33 @@ Distilled from wrapping real C APIs (such as SDL3 GPU/audio/windowing in `ce_sdl
    ```
    Statically prevents forgetting `EndRenderPass`, nesting two passes, or submitting mid-pass, while chaining passes cleanly (`GpuCmdBuf` -> `GpuCopyPass` -> `GpuCmdBuf` -> `GpuRenderPass` -> `GpuCmdBuf` -> `submit`).
 4. **Safe C-Buffer Mapping via Typestate + Spans:** Pair a two-state `linear struct GpuTransferBuf<Unmapped, Mapped>` with a bounds-checked `[]uint8_t` span returned by `map` (`unmap` transitions `Mapped` -> `Unmapped`; `release` requires `Unmapped`, statically rejecting double-mapping or releasing while mapped).
-5. **Owner / View Split Only for Shared Read-Only Assets:** Prefer **pure linear consume-and-return + exit-point LIFO `defer`** for parent/session handles (`GpuDevice`, `SdlAudio`) so parent-child teardown order is statically verified with zero aliasing. Reserve the `Owner + Ref` split only for shared read-only assets bound repeatedly in tight draw loops.
+5. **`borrow` Parameters for Non-Consuming Operations & Shared Assets:** Pass `borrow GpuDevice dev` to resource creation/destruction/queries and `borrow GpuMesh` / `borrow GameMeshes` (with direct field access like `meshes.grunt`) into draw loops. Reserve consuming parameters strictly for operations that destroy or transition typestate (`gpu_destroy_device`, `gpu_release_buffer`, `gpu_map_transfer_buf`, `gpu_begin_render_pass`). This eliminates `*Owner`/`*Ref` aliasing pairs and avoids threading `dev` back through every `Ok`/`Error` return.
 6. **Transactional Multi-Resource Init (`defer(dN)` + `cancel(dN)`):** Register a named `defer(dN)` immediately after each fallible init step succeeds. On final success, `cancel(dN)` each defer and move all owners into the returned composite struct — zero runtime flags and zero duplicated cleanup.
-7. **`defer return <expr>;` for Returning a Linear Parent After Child Cleanup:** In helpers that take a linear parent `dev`, create temporary children, and return `dev` on `Ok` and `Error`, use `defer return <expr>;` so active LIFO `defer`s release children back into `dev` *before* `<expr>` is evaluated:
+7. **`defer return <expr>;` for Returning a Consumed Linear Resource After Child Cleanup:** With `borrow GpuDevice dev`, simple resource-creation helpers don't need to return `dev` at all. When a helper *does* consume and return a linear resource (e.g. typestate transitions, `Arena<?own>` bump-and-free, or `GpuCmdBuf` pass builders that hold temporary children), use `defer return <expr>;` so active LIFO `defer`s release children *before* `<expr>` is evaluated:
    ```c
-   Ok(dev, tb) = gpu_create_upload_transfer_buf(dev, sz) else {
-       case Error(dev, msg): return Error { .dev = dev, .msg = msg };
+   Ok(a, b1) = arena_alloc(a, 64) else {
+       case Oom(a): return Oom { .arena = a };
    };
-   defer dev = gpu_release_transfer_buf(dev, tb);
+   defer a = arena_free(a, b1);
    ...
-   defer return Ok { .dev = dev };
+   defer return Ok { .arena = a };
    ```
    *(Tip: if `<expr>` reads thread-local C error state like `SDL_GetError()`, capture `const char *err = SDL_GetError();` before `defer return` so cleanup calls don't overwrite it.)*
 8. **Reusing `<fn>.Result` Across Sibling Builders:** Anonymous `linear choice { ... } fn(...)` creates a distinct nominal type `<fn>.Result`. Declare sibling builders to return `mesh_upload.Result` (or a shared named `choice`) directly for zero-boilerplate tail-return delegation (`return mesh_upload(dev, &mb);`).
-9. **Linear Resource Swap-on-Resize Inside Loops:** To recreate a linear resource (e.g., a depth texture on window resize) inside a loop without breaking loop invariance, allocate the new resource first; only on `Ok(dev, new_owner, new_ref)`, release the old one and immediately re-assign (`dev = gpu_release_texture(dev, depth_owner); depth_owner = new_owner;`). On error, the old owner stays live and intact.
+9. **Linear Resource Swap-on-Resize Inside Loops:** To recreate a linear resource (e.g., a depth texture on window resize) inside a loop without breaking loop invariance, allocate the new resource first; only on `Ok(new_depth)`, release the old one and immediately re-assign (`gpu_release_texture(dev, depth); depth = new_depth;`). On error, the old handle stays live and intact.
 10. **Contagiously Linear State Bundles & `enum` Module Constants:**
-    - Group loop-threaded linear handles (`dev`, `audio`, `win`, `depth_owner`) into one contagiously linear `struct FrameState` so loop/render functions pass and return one value while `ce` tracks each field independently via per-field move-out and put-back.
+    - Keep long-lived handles (`dev`, `audio`, `win`, `meshes`) in `main()` with `defer` and pass them as `borrow` parameters; put only linear resources that are **swapped or typestate-transitioned** per frame (e.g., `depth`, `overlay_tb`) into a contagiously linear `struct FrameState` (leveraging per-field move-out and put-back).
     - `#define` stays in the emitted `.c` file; declare cross-module integer constants and array capacities with `enum { MAX_ENEMIES = 128 };` so `ce` exports them into the generated `.h` header.
-11. **Scoped `borrow(owner)` Aliases & `borrow` Accessor Parameters:** Keep return structs minimal (`Ok { FileHandle<Write> file; }`) and expose non-consuming raw-pointer accessors via `borrow` parameters (`FILE *file_fp(borrow FileHandle<_> f) { return f.fp; }`). Callers bind a non-escaping local alias tied to the owner:
-    ```c
-    Ok(fh) = file_open_write(path) else { case Error: return 1; };
-    defer file_close(fh);
-    borrow(fh) FILE *fp = file_fp(fh);
-    fprintf(fp, "hello\n"); // OK: downward calls & dereference allowed
-    ```
-    The checker rejects `fp` on the RHS of `=`, in variable/struct/choice initializers, in `return`, under `&`, through casts/pointer arithmetic/ternaries, or after `fh` is consumed (see `examples/borrow_demo.ce`).
+11. **Both Halves of `borrow` (Parameters + Scoped Raw-Pointer Aliases):**
+    - **`borrow T x` parameters:** Use for non-consuming methods, draw-loop asset reads, and composite linear structs (`borrow GameMeshes`, passing `meshes.grunt` directly). Validated for liveness + typestate at call sites without consuming the caller's handle.
+    - **`borrow(owner) T *p = accessor(owner);`:** Use when calling legacy C APIs that require a raw pointer (`FILE *` with `fprintf`, `CeArena *`, etc.) while keeping return choices minimal (`Ok { FileHandle<Write> file; }`):
+      ```c
+      Ok(fh) = file_open_write(path) else { case Error: return 1; };
+      defer file_close(fh);
+      borrow(fh) FILE *fp = file_fp(fh);
+      fprintf(fp, "hello\n"); // OK: downward calls & dereference allowed
+      ```
+      The checker rejects `fp` on the RHS of `=`, in variable/struct/choice initializers, in `return`, under `&`, through casts/pointer arithmetic/ternaries, or after `fh` is consumed (see `examples/borrow_demo.ce`).
 
 ---
 
