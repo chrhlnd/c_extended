@@ -55,6 +55,7 @@ typedef enum {
     TOK_KW_IF,
     TOK_KW_ELSE,
     TOK_KW_WHILE,
+    TOK_KW_DO,
     TOK_KW_FOR,
     TOK_KW_SWITCH,
     TOK_KW_CASE,
@@ -98,6 +99,12 @@ typedef enum {
     TOK_MINUS_EQ,  /* -= */
     TOK_STAR_EQ,   /* *= */
     TOK_SLASH_EQ,  /* /= */
+    TOK_PERCENT_EQ,/* %= */
+    TOK_PIPE_EQ,   /* |= */
+    TOK_AMP_EQ,    /* &= */
+    TOK_CARET_EQ,  /* ^= */
+    TOK_SHL_EQ,    /* <<= */
+    TOK_SHR_EQ,    /* >>= */
 
     TOK_PLUS,      /* + */
     TOK_MINUS,     /* - */
@@ -154,6 +161,10 @@ typedef struct {
     int pointer_depth;     /* number of '*' */
     bool is_array;
     char *array_size_expr; /* optional raw text for fixed array size */
+
+    /* Function pointer type: Ret (*name)(params) */
+    bool is_fn_ptr;
+    char *fn_ptr_params;   /* raw C parameter list text */
 
     /* Typestate arguments: e.g. Socket<Connected | WriteClosed> or Socket<_> */
     bool has_state_args;
@@ -280,9 +291,11 @@ struct Expr {
 typedef enum {
     STMT_BLOCK,
     STMT_VAR_DECL,
+    STMT_MULTI_DECL,
     STMT_EXPR,
     STMT_IF,
     STMT_WHILE,
+    STMT_DO_WHILE,
     STMT_FOR,
     STMT_SWITCH,
     STMT_RETURN,
@@ -337,6 +350,11 @@ struct Stmt {
             char *name;
             Expr *init; /* may be NULL */
         } var_decl;
+        struct {
+            Stmt **decls;
+            size_t count;
+            size_t cap;
+        } multi_decl;
         struct {
             Expr *expr;
         } expr_s;

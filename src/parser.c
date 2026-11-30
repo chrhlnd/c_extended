@@ -141,6 +141,8 @@ TypeRef *typeref_clone(const TypeRef *t) {
     c->pointer_depth = t->pointer_depth;
     c->is_array = t->is_array;
     c->array_size_expr = t->array_size_expr ? ce_strdup(t->array_size_expr) : NULL;
+    c->is_fn_ptr = t->is_fn_ptr;
+    c->fn_ptr_params = t->fn_ptr_params ? ce_strdup(t->fn_ptr_params) : NULL;
     c->has_state_args = t->has_state_args;
     c->state_wildcard = t->state_wildcard;
     for (size_t i = 0; i < t->state_count; i++) {
@@ -276,6 +278,35 @@ static TypeRef *parse_type(Parser *p) {
     }
 
     return tr;
+}
+
+static bool parse_optional_fn_ptr(Parser *p, TypeRef *tr, char **out_name) {
+    /* Matches: (*name)(params...) */
+    if (!check(p, TOK_LPAREN) || peek_n(p, 1)->kind != TOK_STAR) return false;
+    advance(p); /* ( */
+    advance(p); /* * */
+    if (check(p, TOK_IDENT)) {
+        *out_name = ce_strdup(advance(p)->text);
+    }
+    expect(p, TOK_RPAREN, "')' in function pointer declarator");
+    expect(p, TOK_LPAREN, "'(' for function pointer parameters");
+    char buf[256] = {0};
+    int depth = 1;
+    while (depth > 0 && !check(p, TOK_EOF)) {
+        const Token *tk = advance(p);
+        if (tk->kind == TOK_LPAREN) depth++;
+        else if (tk->kind == TOK_RPAREN) {
+            depth--;
+            if (depth == 0) break;
+        }
+        if (buf[0] && tk->kind != TOK_COMMA && tk->kind != TOK_RPAREN && tk->kind != TOK_STAR) {
+            strncat(buf, " ", sizeof(buf) - strlen(buf) - 1);
+        }
+        strncat(buf, tk->text, sizeof(buf) - strlen(buf) - 1);
+    }
+    tr->is_fn_ptr = true;
+    tr->fn_ptr_params = ce_strdup(buf);
+    return true;
 }
 
 static void parse_optional_array_suffix(Parser *p, TypeRef *tr) {
@@ -595,7 +626,9 @@ static Expr *parse_assign_expr(Parser *p) {
     Expr *lhs = parse_ternary(p);
     const Token *op = peek(p);
     if (op->kind == TOK_ASSIGN || op->kind == TOK_PLUS_EQ || op->kind == TOK_MINUS_EQ ||
-        op->kind == TOK_STAR_EQ || op->kind == TOK_SLASH_EQ) {
+        op->kind == TOK_STAR_EQ || op->kind == TOK_SLASH_EQ || op->kind == TOK_PERCENT_EQ ||
+        op->kind == TOK_PIPE_EQ || op->kind == TOK_AMP_EQ || op->kind == TOK_CARET_EQ ||
+        op->kind == TOK_SHL_EQ || op->kind == TOK_SHR_EQ) {
         advance(p);
         Expr *rhs = parse_assign_expr(p);
         Expr *a = new_expr(EXPR_ASSIGN, op);
@@ -616,21 +649,53 @@ static Expr *parse_expr(Parser *p) {
  * ========================================================================= */
 static Stmt *parse_var_decl(Parser *p, bool consume_semi) {
     const Token *start = peek(p);
-    TypeRef *ty = parse_type(p);
-    const Token *nm = peek(p);
-    expect(p, TOK_IDENT, "variable name");
-    parse_optional_array_suffix(p, ty);
+    TypeRef *base_ty = parse_type(p);
 
-    Stmt *s = new_stmt(STMT_VAR_DECL, start);
-    s->u.var_decl.type = ty;
-    s->u.var_decl.name = ce_strdup(nm->text);
-    if (match(p, TOK_ASSIGN)) {
-        s->u.var_decl.init = parse_expr(p);
+    TypeRef *ty = typeref_clone(base_ty);
+    char *vname = NULL;
+    if (!parse_optional_fn_ptr(p, ty, &vname)) {
+        const Token *nm = peek(p);
+        expect(p, TOK_IDENT, "variable name");
+        vname = ce_strdup(nm->text);
+        parse_optional_array_suffix(p, ty);
     }
+
+    Stmt *first = new_stmt(STMT_VAR_DECL, start);
+    first->u.var_decl.type = ty;
+    first->u.var_decl.name = vname;
+    if (match(p, TOK_ASSIGN)) {
+        first->u.var_decl.init = parse_expr(p);
+    }
+
+    /* Support multi-variable declarations: int a = 1, b = 2, *c = NULL; */
+    if (check(p, TOK_COMMA)) {
+        Stmt *multi = new_stmt(STMT_MULTI_DECL, start);
+        DA_PUSH(multi->u.multi_decl.decls, multi->u.multi_decl.count, multi->u.multi_decl.cap, first);
+        while (match(p, TOK_COMMA)) {
+            TypeRef *nty = typeref_clone(base_ty);
+            nty->pointer_depth = 0;
+            while (match(p, TOK_STAR)) nty->pointer_depth++;
+            const Token *nm2 = peek(p);
+            expect(p, TOK_IDENT, "variable name");
+            parse_optional_array_suffix(p, nty);
+            Stmt *d2 = new_stmt(STMT_VAR_DECL, nm2);
+            d2->u.var_decl.type = nty;
+            d2->u.var_decl.name = ce_strdup(nm2->text);
+            if (match(p, TOK_ASSIGN)) {
+                d2->u.var_decl.init = parse_expr(p);
+            }
+            DA_PUSH(multi->u.multi_decl.decls, multi->u.multi_decl.count, multi->u.multi_decl.cap, d2);
+        }
+        if (consume_semi) {
+            expect(p, TOK_SEMI, "';' after variable declaration");
+        }
+        return multi;
+    }
+
     if (consume_semi) {
         expect(p, TOK_SEMI, "';' after variable declaration");
     }
-    return s;
+    return first;
 }
 
 static Stmt *parse_switch(Parser *p) {
@@ -765,6 +830,16 @@ static Stmt *parse_stmt(Parser *p) {
         s->u.while_s.cond = parse_expr(p);
         expect(p, TOK_RPAREN, "')' after while condition");
         s->u.while_s.body = parse_stmt(p);
+        return s;
+    }
+    if (match(p, TOK_KW_DO)) {
+        Stmt *s = new_stmt(STMT_DO_WHILE, t);
+        s->u.while_s.body = parse_stmt(p);
+        expect(p, TOK_KW_WHILE, "'while' after do body");
+        expect(p, TOK_LPAREN, "'(' after while");
+        s->u.while_s.cond = parse_expr(p);
+        expect(p, TOK_RPAREN, "')' after do-while condition");
+        expect(p, TOK_SEMI, "';' after do-while");
         return s;
     }
     if (match(p, TOK_KW_FOR)) {
@@ -993,10 +1068,12 @@ static Decl *parse_func_tail(Parser *p, const Token *start, bool is_extern, bool
                 ParamDecl pd = {0};
                 pd.line = peek(p)->line;
                 pd.type = parse_type(p);
-                if (check(p, TOK_IDENT)) {
-                    pd.name = ce_strdup(advance(p)->text);
+                if (!parse_optional_fn_ptr(p, pd.type, &pd.name)) {
+                    if (check(p, TOK_IDENT)) {
+                        pd.name = ce_strdup(advance(p)->text);
+                    }
+                    parse_optional_array_suffix(p, pd.type);
                 }
-                parse_optional_array_suffix(p, pd.type);
                 DA_PUSH(d->u.func_d.params, d->u.func_d.param_count, d->u.func_d.param_cap, pd);
             } while (match(p, TOK_COMMA));
         }
@@ -1225,10 +1302,14 @@ static void parse_decl(Parser *p, Program *prog) {
         }
         Decl *d = new_decl(p, DECL_TYPEDEF, t);
         d->u.typedef_d.target = parse_type(p);
-        const Token *al = peek(p);
-        if (expect(p, TOK_IDENT, "typedef alias")) {
-            d->u.typedef_d.alias = ce_strdup(al->text);
-            register_type(p, al->text);
+        if (parse_optional_fn_ptr(p, d->u.typedef_d.target, &d->u.typedef_d.alias)) {
+            if (d->u.typedef_d.alias) register_type(p, d->u.typedef_d.alias);
+        } else {
+            const Token *al = peek(p);
+            if (expect(p, TOK_IDENT, "typedef alias")) {
+                d->u.typedef_d.alias = ce_strdup(al->text);
+                register_type(p, al->text);
+            }
         }
         expect(p, TOK_SEMI, "';' after typedef");
         DA_PUSH(prog->decls, prog->count, prog->cap, d);

@@ -838,6 +838,18 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
 
             FuncSym *fsym = find_func(c, fname);
             if (!fsym) {
+                /* Allow calling a local/param/global function pointer variable */
+                int vidx = find_var_slot(c, fname);
+                bool is_fp = (vidx >= 0 && c->vars[vidx].type &&
+                              (c->vars[vidx].type->is_fn_ptr ||
+                               (c->vars[vidx].tsym && c->vars[vidx].tsym->kind == TSYM_TYPEDEF &&
+                                c->vars[vidx].tsym->decl && c->vars[vidx].tsym->decl->u.typedef_d.target->is_fn_ptr)));
+                if (is_fp) {
+                    for (size_t i = 0; i < e->u.call.arg_count; i++) {
+                        check_expr(c, e->u.call.args[i], fs);
+                    }
+                    return res;
+                }
                 check_error(c, e->line,
                             "call to undeclared function '%s' (declare it or add an 'extern' prototype)",
                             fname);
@@ -1329,6 +1341,13 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
             return;
         }
 
+        case STMT_MULTI_DECL: {
+            for (size_t i = 0; i < s->u.multi_decl.count; i++) {
+                check_stmt(c, s->u.multi_decl.decls[i], fs);
+            }
+            return;
+        }
+
         case STMT_VAR_DECL: {
             TypeRef *ty = s->u.var_decl.type;
             TypeSym *ts = find_type(c, ty->base_name);
@@ -1517,6 +1536,48 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
             /* Verify break states match entry_state (loop-exit merge) */
             for (size_t i = 0; i < popped.break_count; i++) {
                 verify_states_match(c, &entry_state, &popped.break_states[i], outer_vars, s->line, "while break merge");
+                flow_free(&popped.break_states[i]);
+            }
+
+            free(popped.break_states);
+            free(popped.cont_states);
+            flow_free(&body_state);
+            flow_free(fs);
+            *fs = entry_state;
+            if (s->u.while_s.cond && s->u.while_s.cond->kind == EXPR_INT &&
+                strcmp(s->u.while_s.cond->u.lit, "0") != 0 && popped.break_count == 0) {
+                fs->terminated = true;
+            }
+            flow_grow(fs, c->var_count);
+            return;
+        }
+
+        case STMT_DO_WHILE: {
+            size_t outer_vars = c->var_count;
+            FlowState entry_state = flow_clone(fs);
+
+            ControlCtx ctx = {0};
+            ctx.loop_scope_depth = c->scope_depth + 1;
+            ctx.is_switch = false;
+            DA_PUSH(c->ctx_stack, c->ctx_count, c->ctx_cap, ctx);
+
+            FlowState body_state = flow_clone(&entry_state);
+            check_stmt(c, s->u.while_s.body, &body_state);
+            if (!body_state.terminated && s->u.while_s.cond) {
+                check_expr(c, s->u.while_s.cond, &body_state);
+            }
+
+            ControlCtx popped = c->ctx_stack[--c->ctx_count];
+
+            if (!body_state.terminated) {
+                verify_states_match(c, &entry_state, &body_state, outer_vars, s->line, "do-while back-edge");
+            }
+            for (size_t i = 0; i < popped.cont_count; i++) {
+                verify_states_match(c, &entry_state, &popped.cont_states[i], outer_vars, s->line, "do-while continue back-edge");
+                flow_free(&popped.cont_states[i]);
+            }
+            for (size_t i = 0; i < popped.break_count; i++) {
+                verify_states_match(c, &entry_state, &popped.break_states[i], outer_vars, s->line, "do-while break merge");
                 flow_free(&popped.break_states[i]);
             }
 

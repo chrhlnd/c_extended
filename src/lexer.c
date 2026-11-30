@@ -69,6 +69,7 @@ static TokenKind lookup_keyword(const char *s, size_t len) {
         {"if",         TOK_KW_IF},
         {"else",       TOK_KW_ELSE},
         {"while",      TOK_KW_WHILE},
+        {"do",         TOK_KW_DO},
         {"for",        TOK_KW_FOR},
         {"switch",     TOK_KW_SWITCH},
         {"case",       TOK_KW_CASE},
@@ -305,6 +306,18 @@ TokenList ce_lex(const char *src, const char *filename, int *err_count) {
             col += 3;
             continue;
         }
+        if (c == '<' && i + 2 < len && src[i + 1] == '<' && src[i + 2] == '=') {
+            push_tok(&list, TOK_SHL_EQ, "<<=", 3, start_line, start_col);
+            i += 3;
+            col += 3;
+            continue;
+        }
+        if (c == '>' && i + 2 < len && src[i + 1] == '>' && src[i + 2] == '=') {
+            push_tok(&list, TOK_SHR_EQ, ">>=", 3, start_line, start_col);
+            i += 3;
+            col += 3;
+            continue;
+        }
 
         /* 2-char operators */
         if (i + 1 < len) {
@@ -325,6 +338,10 @@ TokenList ce_lex(const char *src, const char *filename, int *err_count) {
             else if (c == '-' && n == '=') k2 = TOK_MINUS_EQ;
             else if (c == '*' && n == '=') k2 = TOK_STAR_EQ;
             else if (c == '/' && n == '=') k2 = TOK_SLASH_EQ;
+            else if (c == '%' && n == '=') k2 = TOK_PERCENT_EQ;
+            else if (c == '|' && n == '=') k2 = TOK_PIPE_EQ;
+            else if (c == '&' && n == '=') k2 = TOK_AMP_EQ;
+            else if (c == '^' && n == '=') k2 = TOK_CARET_EQ;
             else if (c == '<' && n == '<') k2 = TOK_SHL;
             else if (c == '>' && n == '>') k2 = TOK_SHR;
 

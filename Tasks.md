@@ -35,5 +35,5 @@
 
 ## 4. Compiler Internals & C99 Coverage
 - [x] **Arena memory management**: Frontend AST nodes, `TypeRef`s, and interned strings allocate from a chained 64 KB bump arena (`ce_alloc` / `ce_arena_free_all`).
-- [ ] **Broader C99 parser coverage**: Add `do { ... } while (...)`, multi-variable declarations (`int a = 1, b = 2;`), bitwise assignment operators (`|=`, `&=`, `^=`, `<<=`, `>>=`), and function pointer types.
+- [x] **Broader C99 parser coverage**: Added `do { ... } while (...)`, multi-variable declarations (`int a = 1, b = 2;`), bitwise/modulo assignment operators (`%=`, `|=`, `&=`, `^=`, `<<=`, `>>=`), and function pointer types (`typedef void (*Cb)(int);`, `void (*cb)(int)`).
 - [ ] **Expanded test suite**: Add tests for nested `switch`-inside-`while`, `continue` inside `for` with linear vars, and `goto` jumping backward/forward across scopes.

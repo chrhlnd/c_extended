@@ -82,6 +82,11 @@ static void emit_type(Codegen *cg, const TypeRef *tr) {
 }
 
 static void emit_type_and_name(Codegen *cg, const TypeRef *tr, const char *name) {
+    if (tr->is_fn_ptr) {
+        emit_type(cg, tr);
+        fprintf(cg->out, " (*%s)(%s)", name ? name : "", tr->fn_ptr_params ? tr->fn_ptr_params : "");
+        return;
+    }
     emit_type(cg, tr);
     if (name && name[0]) {
         if (tr->pointer_depth == 0) fputc(' ', cg->out);
@@ -101,6 +106,12 @@ static const char *tok_op_str(TokenKind k) {
         case TOK_MINUS_EQ:   return "-=";
         case TOK_STAR_EQ:    return "*=";
         case TOK_SLASH_EQ:   return "/=";
+        case TOK_PERCENT_EQ: return "%=";
+        case TOK_PIPE_EQ:    return "|=";
+        case TOK_AMP_EQ:     return "&=";
+        case TOK_CARET_EQ:   return "^=";
+        case TOK_SHL_EQ:     return "<<=";
+        case TOK_SHR_EQ:     return ">>=";
         case TOK_PLUS:       return "+";
         case TOK_MINUS:      return "-";
         case TOK_STAR:       return "*";
@@ -379,6 +390,12 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
             break;
         }
 
+        case STMT_MULTI_DECL:
+            for (size_t i = 0; i < s->u.multi_decl.count; i++) {
+                emit_stmt(cg, s->u.multi_decl.decls[i]);
+            }
+            break;
+
         case STMT_VAR_DECL:
             emit_indent(cg);
             emit_type_and_name(cg, s->u.var_decl.type, s->u.var_decl.name);
@@ -451,6 +468,20 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
             DA_PUSH(cg->ctrls, cg->ctrl_count, cg->ctrl_cap, ctrl);
             emit_stmt(cg, s->u.while_s.body);
             cg->ctrl_count--;
+            break;
+        }
+
+        case STMT_DO_WHILE: {
+            emit_indent(cg);
+            fputs("do\n", cg->out);
+            CgCtrl ctrl = { cg->scope_depth + 1, false };
+            DA_PUSH(cg->ctrls, cg->ctrl_count, cg->ctrl_cap, ctrl);
+            emit_stmt(cg, s->u.while_s.body);
+            cg->ctrl_count--;
+            emit_indent(cg);
+            fputs("while (", cg->out);
+            emit_expr(cg, s->u.while_s.cond);
+            fputs(");\n", cg->out);
             break;
         }
 
@@ -837,6 +868,12 @@ static void collect_slices_stmt(SliceSet *ss, const Stmt *s) {
         case STMT_BLOCK:
             for (size_t i = 0; i < s->u.block.count; i++) collect_slices_stmt(ss, s->u.block.stmts[i]);
             break;
+        case STMT_MULTI_DECL:
+            for (size_t i = 0; i < s->u.multi_decl.count; i++) {
+                collect_slices_stmt(ss, s->u.multi_decl.decls[i]);
+            }
+            break;
+
         case STMT_VAR_DECL:
             collect_slice_type(ss, s->u.var_decl.type);
             break;
@@ -845,6 +882,7 @@ static void collect_slices_stmt(SliceSet *ss, const Stmt *s) {
             collect_slices_stmt(ss, s->u.if_s.else_s);
             break;
         case STMT_WHILE:
+        case STMT_DO_WHILE:
             collect_slices_stmt(ss, s->u.while_s.body);
             break;
         case STMT_FOR:
