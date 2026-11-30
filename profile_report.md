@@ -89,3 +89,33 @@ Converting `Expr` from flat struct fields to a named `choice ExprData` tagged un
 1. **Speed parity (and faster on full-program frontend):** `ce_ce` slightly outperforms `ce_c` on Benchmark A (**37.48 ms vs 38.94 ms**) and Benchmark C (**3.00–3.03 s vs 3.07 s**), and is within **+1.7–1.9%** across 120 individual module runs in Benchmark B — confirming zero runtime overhead from linear types, `CompileUnit<Parsed, Checked>` typestate, named `choice` variants, and static `defer`.
 2. **Compact binary:** Stripped binary size is **124.5 KB vs 119.5 KB (+4.2%)**, with slice bounds checking costing 512 bytes.
 3. **Remaining RSS gap (~1.5× vs C11):** Driven by pure bump-arena growth (`arena_da_grow` + per-pass scratch arenas for `FlowState` clones) and `Stmt`/`Decl` still using flat struct layouts (converting `Stmt` and `Decl` to named `choice` variants would reduce RSS further).
+
+---
+
+## 6. `v0.2.4` Profile Run (After Flat Choice Bind, LIFO `defer return`, `borrow(owner)`, & `selfhost` Cleanup)
+
+Added `STMT_CHOICE_BIND`, 1-variant omit-`else`, in-place linear/typestate re-binding, `defer return <expr>;`, scoped `borrow(owner)` + `borrow` accessor params, and removed dead `flow_free` no-ops in `selfhost/checker.ce`. The self-hosted compiler workload itself grew by **+620 lines (+11.7%)** across the 8 modules.
+
+### Source & Stripped Binary Size (`v0.2.4`)
+
+| Metric | C11 (`src/`) | CE (`selfhost/`, checked) | Delta vs C11 |
+| :--- | ---: | ---: | ---: |
+| Source Lines | 6,084 | **5,904** | **-180 lines (-3.0%)** |
+| Source Bytes | 244,333 B (238.6 KB) | **244,289 B (238.6 KB)** | **-44 B (-0.0%)** |
+| Stripped Binary (`-O2`) | 133,646 B (130.5 KB) | **137,742 B (134.5 KB)** | **+4,096 B (+3.1%)** |
+| Stripped (`-DCE_NO_BOUNDS_CHECK`) | — | **137,742 B (134.5 KB)** | **0 B bounds-check delta** |
+
+### Speed & Peak Memory (`v0.2.4` vs Baseline)
+
+| Benchmark | C11 (`v0.2.4`) | CE checked (`v0.2.4`) | CE unchecked (`v0.2.4`) | Notes vs Baseline |
+| :--- | ---: | ---: | ---: | :--- |
+| **A. Frontend `main.ce` (15 runs, median)** | 39.88 ms (min 38.87) | 40.84 ms (**min 38.57**) | 42.36 ms (min 38.71) | +3.4 ms on +11.7% larger input; dead heat with C11 |
+| **A. Frontend Peak RSS** | 10,007 KB (9.8 MB) | 14,452 KB (14.1 MB) | 14,452 KB (14.1 MB) | CE/C11 ratio improved **1.49× → 1.44×** |
+| **B. All 8 modules individually (sum of medians)** | 224.78 ms | 232.63 ms (+3.5%) | 226.92 ms (+1.0%) | Within 1.0–3.5% of C11 |
+| **C. Full `ce build -O2` (3 runs, median)** | 3,499.41 ms | **3,377.03 ms (-3.5%)** | 3,378.93 ms (-3.4%) | CE still faster than C11 end-to-end |
+| **C. Driver Peak RSS** | 17,384 KB (17.0 MB) | 26,109 KB (25.5 MB) | 26,111 KB (25.5 MB) | Scales proportionally with +12% larger AST |
+| **D. `--check-only` `main.ce` (15 runs, median)** | 38.74 ms (min 37.37) | **38.58 ms (min 36.64)** | 40.64 ms (min 37.59) | New baseline: lex + parse + static check (~95% of frontend time); RSS 14.1 vs 9.7 MB |
+
+### `v0.2.4` Takeaways
+- **Binary size gap narrowed:** Stripped CE vs C11 overhead dropped from **+4.2% (+5.1 KB)** down to **+3.1% (+4.1 KB)**, and CE source is now smaller than C11 in both lines (**-180**) and raw bytes (**-44 B**).
+- **Zero-cost language additions:** Adding `choice_bind`, `defer return`, and `borrow(owner)` preserved full speed parity with C11 (and **-3.5% faster** on full `ce build`) while improving the CE/C11 RSS ratio slightly (**1.49× → 1.44×**).

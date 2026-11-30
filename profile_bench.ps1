@@ -157,7 +157,7 @@ $binTable = foreach ($b in $bins) {
 }
 $binTable | Format-Table -AutoSize
 
-Write-Host "=== 4. Benchmark A: Frontend Check+Transpile of selfhost/main.ce (all 7 modules, $TranspileRuns runs) ===" -ForegroundColor Cyan
+Write-Host "=== 4. Benchmark A: Frontend Check+Transpile of selfhost/main.ce (all 8 modules, $TranspileRuns runs) ===" -ForegroundColor Cyan
 # Warmup
 & .\build\bench\ce_c.exe selfhost/main.ce -o build/bench/warm.c | Out-Null
 & .\build\bench\ce_ce.exe selfhost/main.ce -o build/bench/warm.c | Out-Null
@@ -174,7 +174,7 @@ $transpileTable = @(
 )
 $transpileTable | Format-Table -AutoSize
 
-Write-Host "=== 5. Benchmark B: Transpile ALL 7 selfhost/*.ce modules individually ($TranspileRuns runs) ===" -ForegroundColor Cyan
+Write-Host "=== 5. Benchmark B: Transpile ALL 8 selfhost/*.ce modules individually ($TranspileRuns runs) ===" -ForegroundColor Cyan
 $mods = @("arena", "file", "ast", "lexer", "parser", "checker", "codegen", "main")
 $allC_ms = 0.0; $allCE_ms = 0.0; $allCEU_ms = 0.0
 $maxC_rss = 0; $maxCE_rss = 0; $maxCEU_rss = 0
@@ -207,3 +207,15 @@ $buildTable = @(
     [PSCustomObject]@{ Compiler = "ce_ce (CE unchecked)"; MinMs = $bCEU.MinMs; MedianMs = $bCEU.MedianMs; AvgMs = $bCEU.AvgMs; DriverPeakRSS_KB = $bCEU.AvgRssKB }
 )
 $buildTable | Format-Table -AutoSize
+
+Write-Host "=== 7. Benchmark D: Frontend --check-only of selfhost/main.ce (lex + parse + checker, no codegen, $TranspileRuns runs) ===" -ForegroundColor Cyan
+$chkC   = Measure-CommandStats -ExePath "build/bench/ce_c.exe"            -Arguments @("selfhost/main.ce", "--check-only") -Runs $TranspileRuns
+$chkCE  = Measure-CommandStats -ExePath "build/bench/ce_ce.exe"           -Arguments @("selfhost/main.ce", "--check-only") -Runs $TranspileRuns
+$chkCEU = Measure-CommandStats -ExePath "build/bench/ce_ce_unchecked.exe" -Arguments @("selfhost/main.ce", "--check-only") -Runs $TranspileRuns
+
+$checkTable = @(
+    [PSCustomObject]@{ Compiler = "ce_c (C11)";           MinMs = $chkC.MinMs;   MedianMs = $chkC.MedianMs;   AvgMs = $chkC.AvgMs;   CodegenDeltaMs = [math]::Round($tC.MedianMs - $chkC.MedianMs, 2);     PeakRSS_KB = $chkC.AvgRssKB },
+    [PSCustomObject]@{ Compiler = "ce_ce (CE checked)";   MinMs = $chkCE.MinMs;  MedianMs = $chkCE.MedianMs;  AvgMs = $chkCE.AvgMs;  CodegenDeltaMs = [math]::Round($tCE.MedianMs - $chkCE.MedianMs, 2);   PeakRSS_KB = $chkCE.AvgRssKB },
+    [PSCustomObject]@{ Compiler = "ce_ce (CE unchecked)"; MinMs = $chkCEU.MinMs; MedianMs = $chkCEU.MedianMs; AvgMs = $chkCEU.AvgMs; CodegenDeltaMs = [math]::Round($tCEU.MedianMs - $chkCEU.MedianMs, 2); PeakRSS_KB = $chkCEU.AvgRssKB }
+)
+$checkTable | Format-Table -AutoSize
