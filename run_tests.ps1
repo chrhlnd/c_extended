@@ -94,7 +94,8 @@ $negTests = @(
     @{ File = "tests/err_mod_private_field.ce";    Expect = "cannot access private field 'offset' of linear struct 'Arena'" },
     @{ File = "tests/err_mod_forge_struct.ce";     Expect = "cannot construct linear struct 'Arena' outside its defining module" },
     @{ File = "tests/err_mod_forget.ce";           Expect = "cannot call forget() on linear struct 'Arena' outside its defining module" },
-    @{ File = "tests/err_mod_transition.ce";       Expect = "cannot call transition() on linear struct 'Arena' outside its defining module" }
+    @{ File = "tests/err_mod_transition.ce";       Expect = "cannot call transition() on linear struct 'Arena' outside its defining module" },
+    @{ File = "tests/err_short_circuit.ce";        Expect = "short-circuit '&&'" }
 )
 
 $ErrorActionPreference = "Continue"

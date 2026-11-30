@@ -96,6 +96,7 @@ typedef struct {
 
 typedef struct {
     const char *filename;
+    const char *source;
     int err_count;
 
     TypeSym *types;
@@ -149,6 +150,31 @@ typedef struct {
 /* =========================================================================
  * Diagnostics & Symbol Helpers
  * ========================================================================= */
+static void print_source_snippet(const char *src, int target_line) {
+    if (!src || target_line <= 0) return;
+    int line = 1;
+    const char *p = src;
+    while (*p && line < target_line) {
+        if (*p == '\n') line++;
+        p++;
+    }
+    if (line != target_line || !*p) return;
+    const char *end = p;
+    while (*end && *end != '\n' && *end != '\r') end++;
+    size_t len = (size_t)(end - p);
+    if (len == 0) return;
+
+    fprintf(stderr, "  %4d | %.*s\n", target_line, (int)len, p);
+    /* Underline from first non-whitespace char to end of line */
+    size_t lead = 0;
+    while (lead < len && (p[lead] == ' ' || p[lead] == '\t')) lead++;
+    fprintf(stderr, "       | ");
+    for (size_t i = 0; i < lead; i++) fputc(p[i] == '\t' ? '\t' : ' ', stderr);
+    fputc('^', stderr);
+    for (size_t i = lead + 1; i < len; i++) fputc('~', stderr);
+    fputc('\n', stderr);
+}
+
 static void check_error(Checker *c, int line, const char *fmt, ...) {
     fprintf(stderr, "%s:%d: error: ", c->filename, line);
     va_list ap;
@@ -156,6 +182,7 @@ static void check_error(Checker *c, int line, const char *fmt, ...) {
     vfprintf(stderr, fmt, ap);
     va_end(ap);
     fprintf(stderr, "\n");
+    print_source_snippet(c->source, line);
     c->err_count++;
 }
 
@@ -589,7 +616,15 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
 
         case EXPR_BINARY: {
             check_expr(c, e->u.binary.lhs, fs);
-            check_expr(c, e->u.binary.rhs, fs);
+            if (e->u.binary.op == TOK_AND || e->u.binary.op == TOK_OR) {
+                FlowState rhs_state = flow_clone(fs);
+                check_expr(c, e->u.binary.rhs, &rhs_state);
+                verify_states_match(c, fs, &rhs_state, c->var_count, e->line,
+                                    e->u.binary.op == TOK_AND ? "short-circuit '&&'" : "short-circuit '||'");
+                flow_free(&rhs_state);
+            } else {
+                check_expr(c, e->u.binary.rhs, fs);
+            }
             return res;
         }
 
@@ -1617,6 +1652,7 @@ static void check_function(Checker *c, Decl *fd) {
 int ce_check(Program *prog) {
     Checker c = {0};
     c.filename = prog->filename;
+    c.source = prog->source;
 
     /* Pass 1: Register all types, functions, globals */
     for (size_t i = 0; i < prog->count; i++) {

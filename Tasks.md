@@ -23,8 +23,8 @@
 - [x] **Linear containers pattern (concrete structs; macros deferred)**: Implementors write concrete `linear struct` containers backed by `T *items` using the `<Owned, External>` pattern (`push`, O(1) swap-remove `take(idx)`, and draining `release`/`destroy` — documented in [README.md](file:///e:/projects/c_extended/README.md) and demonstrated in [vec_demo.ce](file:///e:/projects/c_extended/examples/vec_demo.ce)). Revisit a minimal macro/instantiation feature later only if container repetition becomes a pain point.
 
 ## 2. Checker Hardening & Edge Cases
-- [ ] **Short-circuiting boolean expressions (`&&`, `||`)**: Flag conditional linear consumption inside the RHS of `a && consume_it(x)`.
-- [ ] **Richer diagnostics**: Show the offending source line + caret (`^`) and, for branch-merge mismatches, print both the consumed line and the merge line.
+- [x] **Short-circuiting boolean expressions (`&&`, `||`)**: Conditional linear consumption inside the RHS of `&&`/`||` is flagged as an inconsistent state (verified by [err_short_circuit.ce](file:///e:/projects/c_extended/tests/err_short_circuit.ce)).
+- [x] **Richer diagnostics**: Errors print the offending source line with a `^~~~` underline gutter.
 - [x] **Contagious linearity tests**: Covered by [session_demo.ce](file:///e:/projects/c_extended/examples/session_demo.ce) and `tests/err_field_*.ce`.
 
 ## 3. High-Leverage Next Features

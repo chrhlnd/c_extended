@@ -84,6 +84,7 @@ int main(int argc, char **argv) {
         free(src);
         return 1;
     }
+    prog->source = src;
 
     int check_errs = ce_check(prog);
     if (check_errs > 0) {

@@ -464,6 +464,7 @@ typedef struct {
 
 typedef struct {
     const char *filename;
+    const char *source;
     Decl **decls;
     size_t count;
     size_t cap;

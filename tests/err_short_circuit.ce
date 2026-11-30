@@ -1,0 +1,10 @@
+linear struct Handle { int fd; };
+extern Handle open_h(void);
+extern int try_close_h(Handle h);
+
+void bad(int cond) {
+    Handle h = open_h();
+    if (cond && try_close_h(h)) { /* ERROR: h conditionally consumed in '&&' RHS */
+        return;
+    }
+}
