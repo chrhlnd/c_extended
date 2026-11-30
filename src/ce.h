@@ -393,6 +393,7 @@ struct Stmt {
         } choice_bind;
         struct {
             Expr *expr; /* may be NULL */
+            bool defer_first; /* defer return <expr>; */
         } ret_s;
         struct {
             char *label;

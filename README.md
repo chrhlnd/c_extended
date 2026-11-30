@@ -125,8 +125,8 @@ Fat `{ T *ptr; size_t len; }` views with runtime bounds checking (disabled under
 - `span_from(ptr, len)` — `[]T` / `const []T` from a raw pointer + length
 - Indexing `s[i]` and sub-slicing `s[a..b]` / `s[a..]` / `s[..b]` are bounds-checked; `[]LinearType` is rejected at compile time.
 
-### 5. Block-Scoped LIFO `defer` & Static `defer(name)` / `cancel(name)`
-`defer` runs in reverse (LIFO) order on block exit, `return`, `break`, and `continue`, and is statically tracked by the linear checker:
+### 5. Block-Scoped LIFO `defer`, `cancel(name)` & `defer return`
+`defer` runs in reverse (LIFO) order on block exit, `return`, `break`, and `continue`, and is statically tracked at exit points by the linear checker. Use `defer return <expr>;` to run active LIFO `defer`s **before** evaluating `<expr>` (useful when helpers release child resources back into a linear parent handle before returning it):
 
 ```c
 defer(rb) tx_rollback(tx);

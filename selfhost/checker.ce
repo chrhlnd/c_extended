@@ -1834,6 +1834,9 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
         }
 
         case STMT_RETURN: {
+            if (s->defer_first) {
+                run_defers_down_to(c, fs, 0);
+            }
             if (s->expr1) {
                 const char *rv_ident = expr_ident_name(s->expr1);
                 ExprVal rv = rv_ident ? ident_val_no_err(c, rv_ident, fs) : check_expr(c, s->expr1, fs);
@@ -1844,7 +1847,9 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
                     consume_val(c, &rv, fs, ret_mask, ret_ts, s->line, "return");
                 }
             }
-            run_defers_down_to(c, fs, 0);
+            if (!s->defer_first) {
+                run_defers_down_to(c, fs, 0);
+            }
             check_scope_leaks(c, fs, 0, s->line, "return");
             fs->terminated = true;
             return;

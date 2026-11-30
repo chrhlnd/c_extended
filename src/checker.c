@@ -1930,6 +1930,9 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
         }
 
         case STMT_RETURN: {
+            if (s->u.ret_s.defer_first) {
+                run_defers_down_to(c, fs, 0);
+            }
             if (s->u.ret_s.expr) {
                 Expr *re = s->u.ret_s.expr;
                 ExprVal rv = {0};
@@ -1956,7 +1959,9 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
                     consume_val(c, &rv, fs, ret_mask, ret_ts, s->line, "return");
                 }
             }
-            run_defers_down_to(c, fs, 0);
+            if (!s->u.ret_s.defer_first) {
+                run_defers_down_to(c, fs, 0);
+            }
             check_scope_leaks(c, fs, 0, s->line, "return");
             fs->terminated = true;
             return;

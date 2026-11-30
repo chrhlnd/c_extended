@@ -269,6 +269,7 @@ struct Stmt {
     Stmt *stmt2; /* else */
 
     bool is_choice_switch;
+    bool defer_first;
     char *resolved_choice;
     SwitchCase bind_case;
     SwitchCase *cases;

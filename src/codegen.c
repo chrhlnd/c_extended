@@ -755,7 +755,16 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
                 emit_indent(cg);
                 fputs("{\n", cg->out);
                 cg->indent++;
-                if (s->u.ret_s.expr && cg->cur_ret_type) {
+                if (s->u.ret_s.defer_first) {
+                    cg_emit_defers(cg, 0);
+                    emit_indent(cg);
+                    fputs("return", cg->out);
+                    if (s->u.ret_s.expr) {
+                        fputc(' ', cg->out);
+                        emit_expr(cg, s->u.ret_s.expr);
+                    }
+                    fputs(";\n", cg->out);
+                } else if (s->u.ret_s.expr && cg->cur_ret_type) {
                     int tid = ++cg->temp_id;
                     char rname[32];
                     snprintf(rname, sizeof(rname), "__ce_ret_%d", tid);

@@ -916,6 +916,13 @@ static Stmt *parse_stmt(Parser *p) {
         return s;
     }
     if (match(p, TOK_KW_DEFER)) {
+        if (match(p, TOK_KW_RETURN)) {
+            Stmt *s = new_stmt(p, STMT_RETURN, t);
+            s->defer_first = true;
+            if (!check(p, TOK_SEMI)) s->expr1 = parse_expr(p);
+            expect(p, TOK_SEMI, "';' after defer return");
+            return s;
+        }
         Stmt *s = new_stmt(p, STMT_DEFER, t);
         if (match(p, TOK_LPAREN)) {
             const Token *nm = peek(p);

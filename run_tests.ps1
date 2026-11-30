@@ -119,7 +119,8 @@ $negTests = @(
     @{ File = "tests/err_choice_bind_no_diverge.ce";       Expect = "else arm 'acquire_Result::Error' in choice destructuring must diverge" },
     @{ File = "tests/err_choice_bind_omit_else_multi.ce";  Expect = "non-exhaustive choice destructuring on 'acquire_Result': missing case 'acquire_Result::Error'" },
     @{ File = "tests/err_choice_bind_overwrite_live.ce";   Expect = "cannot overwrite live linear variable 'r' without consuming it first" },
-    @{ File = "tests/err_defer_wrong_order.ce";            Expect = "double consume of linear variable 'dev'" }
+    @{ File = "tests/err_defer_wrong_order.ce";            Expect = "double consume of linear variable 'dev'" },
+    @{ File = "tests/err_defer_return_consumed.ce";        Expect = "double consume of linear variable 'd'" }
 )
 
 $ErrorActionPreference = "Continue"

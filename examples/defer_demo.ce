@@ -203,6 +203,47 @@ boundary int test_lifo_parent_child_defer(int fail_pipe) {
     return 0;
 }
 
+/* =========================================================================
+ * Issue #6: defer return <expr>; (run active LIFO defers before <expr>)
+ * ========================================================================= */
+linear choice {
+    Ok    { GpuDev dev; GpuPipe vb; GpuPipe ib; };
+    Error { GpuDev dev; int code; };
+}
+upload_pair(GpuDev dev, int fail_step) {
+    Ok(dev, vb) = dev_make_pipe(dev, 401, fail_step == 1) else {
+        case Error(dev): return Error { .dev = dev, .code = 10 };
+    };
+    defer(dvb) dev = dev_drop_pipe(dev, vb);
+
+    Ok(dev, ib) = dev_make_pipe(dev, 402, fail_step == 2) else {
+        case Error(dev): defer return Error { .dev = dev, .code = 20 };
+    };
+    defer(dib) dev = dev_drop_pipe(dev, ib);
+
+    if (fail_step == 3) {
+        defer return Error { .dev = dev, .code = 30 };
+    }
+
+    cancel(dib);
+    cancel(dvb);
+    return Ok { .dev = dev, .vb = vb, .ib = ib };
+}
+
+boundary int test_defer_return(int fail_step) {
+    GpuDev dev = dev_create(400);
+    defer dev_destroy(dev);
+
+    Ok(dev, vb, ib) = upload_pair(dev, fail_step) else {
+        case Error(dev, code):
+            printf("  upload_pair failed at step=%d -> code=%d\n", fail_step, code);
+            return code;
+    };
+    dev = dev_drop_pipe(dev, ib);
+    dev = dev_drop_pipe(dev, vb);
+    return 0;
+}
+
 boundary int main(void) {
     printf("--- Early return (fail_at=2) ---\n");
     int r1 = test_early_return(2);
@@ -222,8 +263,14 @@ boundary int main(void) {
     int l1 = test_lifo_parent_child_defer(0);
     int l2 = test_lifo_parent_child_defer(1);
 
-    printf("\nClosed handles: %d (expected 15), commits=%d, rollbacks=%d\n",
+    printf("\n--- defer return <expr>; helper rollback (Issue #6) ---\n");
+    int d0 = test_defer_return(0); /* success: vb+ib+dev = 3 closes */
+    int d2 = test_defer_return(2); /* fail on ib: dvb runs + dev = 2 closes */
+    int d3 = test_defer_return(3); /* fail on step 3: dib+dvb run + dev = 3 closes */
+
+    printf("\nClosed handles: %d (expected 23), commits=%d, rollbacks=%d\n",
            g_closed_count, g_commits, g_rollbacks);
     return (r1 == -2 && r2 == 0 && t1 == -1 && t2 == 0 && n1 == 0 && n2 == 2 &&
-            l1 == 0 && l2 == 2 && g_closed_count == 15 && g_commits == 1 && g_rollbacks == 1) ? 0 : 1;
+            l1 == 0 && l2 == 2 && d0 == 0 && d2 == 20 && d3 == 30 &&
+            g_closed_count == 23 && g_commits == 1 && g_rollbacks == 1) ? 0 : 1;
 }

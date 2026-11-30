@@ -138,8 +138,8 @@ Fat `{ T *ptr; size_t len; }` views with runtime bounds checking:
 - Indexing `s[i]` and sub-slicing `s[a..b]`, `s[a..]`, `s[..b]` are bounds-checked (opt out with `-DCE_NO_BOUNDS_CHECK`).
 - `[]LinearType` and raw `LinearType arr[N]` are forbidden; wrap linear collections in a concrete `linear struct` container (see `examples/vec_demo.ce`).
 
-### 6. Block-Scoped LIFO `defer` & Static `defer(name)` / `cancel(name)`
-`defer` statements execute in LIFO order on block exit, `return`, `break`, and `continue`:
+### 6. Block-Scoped LIFO `defer`, `cancel(name)` & `defer return`
+`defer` statements execute in LIFO order on block exit, `return`, `break`, and `continue`. Use `defer return <expr>;` when active LIFO `defer`s must run **before** `<expr>` is evaluated (e.g., releasing child resources back into a parent handle `dev` before returning `Error { .dev = dev }`):
 
 ```c
 defer(rb) tx_rollback(tx);
