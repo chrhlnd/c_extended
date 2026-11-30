@@ -1,0 +1,5 @@
+linear struct Handle { int fd; };
+
+void bad([]Handle hs) { /* ERROR: slice of linear type */
+    (void)hs;
+}

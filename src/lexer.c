@@ -270,6 +270,7 @@ TokenList ce_lex(const char *src, const char *filename, int *err_count) {
             char n = src[i + 1];
             TokenKind k2 = TOK_EOF;
             if (c == ':' && n == ':') k2 = TOK_COLONCOLON;
+            else if (c == '.' && n == '.') k2 = TOK_DOTDOT;
             else if (c == '-' && n == '>') k2 = TOK_ARROW;
             else if (c == '=' && n == '=') k2 = TOK_EQ;
             else if (c == '!' && n == '=') k2 = TOK_NEQ;

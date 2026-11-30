@@ -102,6 +102,11 @@ typedef struct {
 } DeferEntry;
 
 typedef struct {
+    char *name;
+    TypeRef *type; /* NULL for enum constants */
+} GlobalSym;
+
+typedef struct {
     const char *filename;
     const char *source;
     int err_count;
@@ -114,7 +119,7 @@ typedef struct {
     size_t func_count;
     size_t func_cap;
 
-    char **globals;
+    GlobalSym *globals;
     size_t global_count;
     size_t global_cap;
 
@@ -219,11 +224,12 @@ static FuncSym *find_func(Checker *c, const char *name) {
     return NULL;
 }
 
-static bool is_global_or_enum_const(Checker *c, const char *name) {
+static GlobalSym *find_global(Checker *c, const char *name) {
+    if (!name) return NULL;
     for (size_t i = 0; i < c->global_count; i++) {
-        if (strcmp(c->globals[i], name) == 0) return true;
+        if (strcmp(c->globals[i].name, name) == 0) return &c->globals[i];
     }
-    return false;
+    return NULL;
 }
 
 static int find_state_bit(const TypeSym *ts, const char *state_name) {
@@ -325,13 +331,19 @@ static void format_state_mask(const Checker *c, const TypeSym *ts, uint64_t mask
 
 static bool is_type_linear(Checker *c, const TypeRef *tr, bool explicit_linear_return) {
     if (explicit_linear_return) return true;
-    if (!tr) return false;
+    if (!tr || tr->is_slice) return false;
     TypeSym *ts = find_type(c, tr->base_name);
     if (!ts || !ts->is_linear) return false;
     /* Extern linear types (like FILE*) are linear even as pointers;
      * structs/choices are linear by value (pointer_depth == 0). */
     if (ts->kind == TSYM_EXTERN) return true;
     return tr->pointer_depth == 0;
+}
+
+static bool is_slice_of_linear(Checker *c, const TypeRef *tr) {
+    if (!tr || !tr->is_slice) return false;
+    TypeSym *ts = find_type(c, tr->base_name);
+    return ts && ts->is_linear && tr->pointer_depth == 0;
 }
 
 static uint64_t struct_linear_fields_mask(Checker *c, const TypeSym *ts) {
@@ -636,8 +648,13 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                         res.state_mask = st.state_mask;
                     }
                 }
+            } else {
+                GlobalSym *gs = find_global(c, e->u.lit);
+                if (gs && gs->type) {
+                    res.type = gs->type;
+                    res.tsym = find_type(c, gs->type->base_name);
+                }
             }
-            /* Note: could be a C macro / NULL / enum constant / global */
             return res;
         }
 
@@ -755,6 +772,70 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
             }
 
             const char *fname = e->u.call.callee->u.lit;
+
+            /* Built-in span/slice constructors: span_str("..."), span_from(ptr, len), span_array(arr) */
+            if (strcmp(fname, "span_str") == 0) {
+                if (e->u.call.arg_count != 1 || e->u.call.args[0]->kind != EXPR_STR) {
+                    check_error(c, e->line, "span_str() expects a single string literal argument");
+                }
+                TypeRef *st = (TypeRef *)calloc(1, sizeof(TypeRef));
+                st->base_name = ce_strdup("char");
+                st->is_const = true;
+                st->is_slice = true;
+                char mbuf[128];
+                ce_slice_mangle(st, mbuf, sizeof(mbuf));
+                e->u.call.resolved_slice_type = ce_strdup(mbuf);
+                res.type = st;
+                return res;
+            }
+            if (strcmp(fname, "span_array") == 0) {
+                if (e->u.call.arg_count != 1) {
+                    check_error(c, e->line, "span_array() expects 1 array argument");
+                    return res;
+                }
+                ExprVal av = check_expr(c, e->u.call.args[0], fs);
+                if (!av.type || !av.type->is_array) {
+                    check_error(c, e->line, "span_array() argument must be a fixed-size C array");
+                    return res;
+                }
+                TypeRef *st = typeref_clone(av.type);
+                st->is_array = false;
+                st->is_slice = true;
+                char mbuf[128];
+                ce_slice_mangle(st, mbuf, sizeof(mbuf));
+                e->u.call.resolved_slice_type = ce_strdup(mbuf);
+                res.type = st;
+                return res;
+            }
+            if (strcmp(fname, "span_from") == 0) {
+                if (e->u.call.arg_count != 2) {
+                    check_error(c, e->line, "span_from() expects 2 arguments (ptr, len)");
+                    return res;
+                }
+                ExprVal pv = check_expr(c, e->u.call.args[0], fs);
+                check_expr(c, e->u.call.args[1], fs);
+                if (pv.type && pv.type->pointer_depth > 0) {
+                    TypeRef *st = typeref_clone(pv.type);
+                    st->pointer_depth--;
+                    st->is_slice = true;
+                    char mbuf[128];
+                    ce_slice_mangle(st, mbuf, sizeof(mbuf));
+                    e->u.call.resolved_slice_type = ce_strdup(mbuf);
+                    res.type = st;
+                } else {
+                    /* Fallback for string literal or raw pointer expression */
+                    TypeRef *st = (TypeRef *)calloc(1, sizeof(TypeRef));
+                    st->base_name = ce_strdup("char");
+                    st->is_const = (e->u.call.args[0]->kind == EXPR_STR);
+                    st->is_slice = true;
+                    char mbuf[128];
+                    ce_slice_mangle(st, mbuf, sizeof(mbuf));
+                    e->u.call.resolved_slice_type = ce_strdup(mbuf);
+                    res.type = st;
+                }
+                return res;
+            }
+
             FuncSym *fsym = find_func(c, fname);
             if (!fsym) {
                 check_error(c, e->line,
@@ -876,8 +957,26 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
         }
 
         case EXPR_INDEX: {
-            check_expr(c, e->u.index.obj, fs);
+            ExprVal ov = check_expr(c, e->u.index.obj, fs);
             check_expr(c, e->u.index.index, fs);
+            if (ov.type && ov.type->is_slice) {
+                e->u.index.is_slice_index = true;
+            }
+            return res;
+        }
+
+        case EXPR_SLICE_OP: {
+            ExprVal ov = check_expr(c, e->u.slice_op.obj, fs);
+            if (e->u.slice_op.start) check_expr(c, e->u.slice_op.start, fs);
+            if (e->u.slice_op.end) check_expr(c, e->u.slice_op.end, fs);
+            if (!ov.type || !ov.type->is_slice) {
+                check_error(c, e->line, "sub-slice '[a..b]' requires a slice operand");
+                return res;
+            }
+            char mbuf[128];
+            ce_slice_mangle(ov.type, mbuf, sizeof(mbuf));
+            e->u.slice_op.resolved_slice_type = ce_strdup(mbuf);
+            res.type = ov.type;
             return res;
         }
 
@@ -1240,6 +1339,11 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
                             "raw array of linear type '%s' is not allowed (use a linear container backed by '%s *')",
                             ty->base_name, ty->base_name);
             }
+            if (is_slice_of_linear(c, ty)) {
+                check_error(c, s->line,
+                            "slice of linear type '%s' is not allowed (use a linear container instead)",
+                            ty->base_name);
+            }
 
             VarStatus init_st = lin ? VSTATE_UNINIT : VSTATE_LIVE;
             uint64_t init_mask = dmask;
@@ -1268,6 +1372,11 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
                     }
                 } else {
                     iv = check_expr(c, init, fs);
+                    if (ty->is_slice && init->kind == EXPR_CALL && init->u.call.resolved_slice_type) {
+                        char mbuf[128];
+                        ce_slice_mangle(ty, mbuf, sizeof(mbuf));
+                        init->u.call.resolved_slice_type = ce_strdup(mbuf);
+                    }
                 }
 
                 if (iv.is_linear) lin = true; /* e.g., FILE *f = fopen(...) */
@@ -1780,7 +1889,8 @@ int ce_check(Program *prog) {
                     DA_PUSH(c.types, c.type_count, c.type_cap, ts);
                 }
                 for (size_t k = 0; k < d->u.enum_d.count; k++) {
-                    DA_PUSH(c.globals, c.global_count, c.global_cap, d->u.enum_d.items[k]);
+                    GlobalSym gs = { d->u.enum_d.items[k], NULL };
+                    DA_PUSH(c.globals, c.global_count, c.global_cap, gs);
                 }
                 break;
             }
@@ -1796,7 +1906,8 @@ int ce_check(Program *prog) {
                 break;
             }
             case DECL_GLOBAL_VAR: {
-                DA_PUSH(c.globals, c.global_count, c.global_cap, d->u.var_d.name);
+                GlobalSym gs = { d->u.var_d.name, d->u.var_d.type };
+                DA_PUSH(c.globals, c.global_count, c.global_cap, gs);
                 break;
             }
             case DECL_PREPROC:
@@ -1838,9 +1949,10 @@ int ce_check(Program *prog) {
         }
     }
 
-    /* Pass 2b: Reject raw arrays of linear types in structs, choices, and globals */
+    /* Pass 2b: Reject raw arrays and slices of linear types in structs, functions, and globals */
     for (size_t i = 0; i < prog->count; i++) {
         Decl *d = prog->decls[i];
+        if (d->is_imported) continue;
         if (d->kind == DECL_STRUCT) {
             for (size_t f = 0; f < d->u.struct_d.field_count; f++) {
                 FieldDecl *fd = &d->u.struct_d.fields[f];
@@ -1849,11 +1961,29 @@ int ce_check(Program *prog) {
                                 "raw array of linear type '%s' is not allowed in struct '%s'",
                                 fd->type->base_name, d->u.struct_d.name ? d->u.struct_d.name : "<anon>");
                 }
+                if (is_slice_of_linear(&c, fd->type)) {
+                    check_error(&c, fd->line,
+                                "slice of linear type '%s' is not allowed in struct '%s'",
+                                fd->type->base_name, d->u.struct_d.name ? d->u.struct_d.name : "<anon>");
+                }
+            }
+        } else if (d->kind == DECL_FUNC) {
+            for (size_t p = 0; p < d->u.func_d.param_count; p++) {
+                if (is_slice_of_linear(&c, d->u.func_d.params[p].type)) {
+                    check_error(&c, d->u.func_d.params[p].line,
+                                "slice of linear type '%s' is not allowed",
+                                d->u.func_d.params[p].type->base_name);
+                }
             }
         } else if (d->kind == DECL_GLOBAL_VAR) {
             if (d->u.var_d.type->is_array && is_type_linear(&c, d->u.var_d.type, false)) {
                 check_error(&c, d->line,
                             "raw array of linear type '%s' is not allowed",
+                            d->u.var_d.type->base_name);
+            }
+            if (is_slice_of_linear(&c, d->u.var_d.type)) {
+                check_error(&c, d->line,
+                            "slice of linear type '%s' is not allowed",
                             d->u.var_d.type->base_name);
             }
         }
@@ -1866,6 +1996,5 @@ int ce_check(Program *prog) {
         }
     }
 
-    (void)is_global_or_enum_const;
     return c.err_count;
 }

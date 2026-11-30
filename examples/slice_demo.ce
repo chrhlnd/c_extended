@@ -1,0 +1,62 @@
+#include <stdio.h>
+#include <stddef.h>
+#include <stdint.h>
+
+extern int printf(const char *fmt, ...);
+
+void print_str(const []char s) {
+    printf("%.*s", (int)s.len, s.ptr);
+}
+
+/* Simulated chunked writer using sub-slicing (no manual offset math!) */
+int write_chunked(const []char data) {
+    const []char rem = data;
+    int chunks = 0;
+    while (rem.len > 0) {
+        size_t n = rem.len > 6 ? 6 : rem.len;
+        const []char part = rem[0..n];
+        printf("  chunk %d (%zu bytes): '", chunks, part.len);
+        print_str(part);
+        printf("'\n");
+        rem = rem[n..];
+        chunks = chunks + 1;
+    }
+    return chunks;
+}
+
+/* Copy a const []char into a mutable []char buffer with bounds-checked indexing */
+size_t copy_into([]char dst, const []char src) {
+    size_t n = src.len < dst.len ? src.len : dst.len;
+    for (size_t i = 0; i < n; i = i + 1) {
+        dst[i] = src[i];
+    }
+    return n;
+}
+
+static char g_buf[32];
+
+boundary int main(void) {
+    const []char greeting = span_str("Hello, slices & strings!");
+    printf("Full (%zu bytes): ", greeting.len);
+    print_str(greeting);
+    printf("\n");
+
+    const []char prefix = greeting[0..5];
+    const []char tail = greeting[7..];
+    printf("Prefix: '"); print_str(prefix); printf("'\n");
+    printf("Tail:   '"); print_str(tail); printf("'\n");
+
+    printf("\nChunked write via rem = rem[n..]:\n");
+    int chunks = write_chunked(greeting);
+
+    /* Mutable slice over static buffer */
+    []char buf = span_array(g_buf);
+    size_t copied = copy_into(buf, greeting);
+    buf[0] = 'h'; /* bounds-checked lvalue write */
+    printf("\nCopied %zu/%zu bytes into static buf: '", copied, buf.len);
+    const []char view = span_from(buf.ptr, copied);
+    print_str(view);
+    printf("'\n");
+
+    return (chunks == 4 && copied == 24 && buf[0] == 'h') ? 0 : 1;
+}

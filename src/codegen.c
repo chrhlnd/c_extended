@@ -47,7 +47,31 @@ static void emit_line_directive(Codegen *cg, int line) {
     fputs("\"\n", cg->out);
 }
 
+void ce_slice_mangle(const TypeRef *tr, char *buf, size_t bufsz) {
+    char clean[128];
+    size_t k = 0;
+    for (const char *p = tr->base_name; *p && k + 1 < sizeof(clean); p++) {
+        clean[k++] = (*p == ' ') ? '_' : *p;
+    }
+    clean[k] = '\0';
+    if (tr->is_const) {
+        snprintf(buf, bufsz, "ce_slice_const_%s", clean);
+    } else {
+        snprintf(buf, bufsz, "ce_slice_%s", clean);
+    }
+}
+
 static void emit_type(Codegen *cg, const TypeRef *tr) {
+    if (tr->is_slice) {
+        char mbuf[128];
+        ce_slice_mangle(tr, mbuf, sizeof(mbuf));
+        fputs(mbuf, cg->out);
+        if (tr->pointer_depth > 0) {
+            fputc(' ', cg->out);
+            for (int i = 0; i < tr->pointer_depth; i++) fputc('*', cg->out);
+        }
+        return;
+    }
     if (tr->is_const) fputs("const ", cg->out);
     if (tr->is_struct_kw) fputs("struct ", cg->out);
     fputs(tr->base_name, cg->out);
@@ -154,6 +178,35 @@ static void emit_expr(Codegen *cg, const Expr *e) {
             break;
 
         case EXPR_CALL:
+            if (e->u.call.callee->kind == EXPR_IDENT && e->u.call.resolved_slice_type) {
+                const char *fn = e->u.call.callee->u.lit;
+                if (strcmp(fn, "span_str") == 0 && e->u.call.arg_count == 1) {
+                    fprintf(cg->out, "((%s){ .ptr = ", e->u.call.resolved_slice_type);
+                    emit_expr(cg, e->u.call.args[0]);
+                    fputs(", .len = sizeof(", cg->out);
+                    emit_expr(cg, e->u.call.args[0]);
+                    fputs(") - 1 })", cg->out);
+                    break;
+                }
+                if (strcmp(fn, "span_array") == 0 && e->u.call.arg_count == 1) {
+                    fprintf(cg->out, "((%s){ .ptr = (", e->u.call.resolved_slice_type);
+                    emit_expr(cg, e->u.call.args[0]);
+                    fputs("), .len = sizeof(", cg->out);
+                    emit_expr(cg, e->u.call.args[0]);
+                    fputs(") / sizeof((", cg->out);
+                    emit_expr(cg, e->u.call.args[0]);
+                    fputs(")[0]) })", cg->out);
+                    break;
+                }
+                if (strcmp(fn, "span_from") == 0 && e->u.call.arg_count == 2) {
+                    fprintf(cg->out, "((%s){ .ptr = (", e->u.call.resolved_slice_type);
+                    emit_expr(cg, e->u.call.args[0]);
+                    fputs("), .len = (size_t)(", cg->out);
+                    emit_expr(cg, e->u.call.args[1]);
+                    fputs(") })", cg->out);
+                    break;
+                }
+            }
             emit_expr(cg, e->u.call.callee);
             fputc('(', cg->out);
             for (size_t i = 0; i < e->u.call.arg_count; i++) {
@@ -170,10 +223,53 @@ static void emit_expr(Codegen *cg, const Expr *e) {
             break;
 
         case EXPR_INDEX:
-            emit_expr(cg, e->u.index.obj);
-            fputc('[', cg->out);
-            emit_expr(cg, e->u.index.index);
-            fputc(']', cg->out);
+            if (e->u.index.is_slice_index) {
+                fputs("((", cg->out);
+                emit_expr(cg, e->u.index.obj);
+                fputs(").ptr[(CE_BOUNDS_CHECK((size_t)(", cg->out);
+                emit_expr(cg, e->u.index.index);
+                fputs("), (", cg->out);
+                emit_expr(cg, e->u.index.obj);
+                fputs(").len), (size_t)(", cg->out);
+                emit_expr(cg, e->u.index.index);
+                fputs("))])", cg->out);
+            } else {
+                emit_expr(cg, e->u.index.obj);
+                fputc('[', cg->out);
+                emit_expr(cg, e->u.index.index);
+                fputc(']', cg->out);
+            }
+            break;
+
+        case EXPR_SLICE_OP:
+            fprintf(cg->out, "((%s){ .ptr = (", e->u.slice_op.resolved_slice_type);
+            emit_expr(cg, e->u.slice_op.obj);
+            fputs(").ptr + (size_t)(", cg->out);
+            if (e->u.slice_op.start) emit_expr(cg, e->u.slice_op.start);
+            else fputc('0', cg->out);
+            fputs("), .len = (CE_SLICE_CHECK((size_t)(", cg->out);
+            if (e->u.slice_op.start) emit_expr(cg, e->u.slice_op.start);
+            else fputc('0', cg->out);
+            fputs("), (size_t)(", cg->out);
+            if (e->u.slice_op.end) emit_expr(cg, e->u.slice_op.end);
+            else {
+                fputc('(', cg->out);
+                emit_expr(cg, e->u.slice_op.obj);
+                fputs(").len", cg->out);
+            }
+            fputs("), (", cg->out);
+            emit_expr(cg, e->u.slice_op.obj);
+            fputs(").len), (size_t)(", cg->out);
+            if (e->u.slice_op.end) emit_expr(cg, e->u.slice_op.end);
+            else {
+                fputc('(', cg->out);
+                emit_expr(cg, e->u.slice_op.obj);
+                fputs(").len", cg->out);
+            }
+            fputs(") - (size_t)(", cg->out);
+            if (e->u.slice_op.start) emit_expr(cg, e->u.slice_op.start);
+            else fputc('0', cg->out);
+            fputs(")) })", cg->out);
             break;
 
         case EXPR_CAST:
@@ -718,6 +814,142 @@ static void emit_decl(Codegen *cg, const Decl *d) {
     }
 }
 
+typedef struct {
+    const TypeRef **items;
+    size_t count;
+    size_t cap;
+} SliceSet;
+
+static void collect_slice_type(SliceSet *ss, const TypeRef *tr) {
+    if (!tr || !tr->is_slice) return;
+    char mbuf[128], existing[128];
+    ce_slice_mangle(tr, mbuf, sizeof(mbuf));
+    for (size_t i = 0; i < ss->count; i++) {
+        ce_slice_mangle(ss->items[i], existing, sizeof(existing));
+        if (strcmp(mbuf, existing) == 0) return;
+    }
+    DA_PUSH(ss->items, ss->count, ss->cap, tr);
+}
+
+static void collect_slices_stmt(SliceSet *ss, const Stmt *s) {
+    if (!s) return;
+    switch (s->kind) {
+        case STMT_BLOCK:
+            for (size_t i = 0; i < s->u.block.count; i++) collect_slices_stmt(ss, s->u.block.stmts[i]);
+            break;
+        case STMT_VAR_DECL:
+            collect_slice_type(ss, s->u.var_decl.type);
+            break;
+        case STMT_IF:
+            collect_slices_stmt(ss, s->u.if_s.then_s);
+            collect_slices_stmt(ss, s->u.if_s.else_s);
+            break;
+        case STMT_WHILE:
+            collect_slices_stmt(ss, s->u.while_s.body);
+            break;
+        case STMT_FOR:
+            collect_slices_stmt(ss, s->u.for_s.init);
+            collect_slices_stmt(ss, s->u.for_s.body);
+            break;
+        case STMT_SWITCH:
+            for (size_t i = 0; i < s->u.switch_s.case_count; i++) {
+                const SwitchCase *sc = &s->u.switch_s.cases[i];
+                for (size_t b = 0; b < sc->binding_count; b++) {
+                    if (sc->binding_types) collect_slice_type(ss, sc->binding_types[b]);
+                }
+                for (size_t j = 0; j < sc->stmt_count; j++) collect_slices_stmt(ss, sc->stmts[j]);
+            }
+            break;
+        case STMT_DEFER:
+            collect_slices_stmt(ss, s->u.defer_s.body);
+            break;
+        case STMT_LABEL:
+            collect_slices_stmt(ss, s->u.label_s.stmt);
+            break;
+        default:
+            break;
+    }
+}
+
+static void collect_slices_prog(SliceSet *ss, const Program *prog) {
+    for (size_t i = 0; i < prog->count; i++) {
+        const Decl *d = prog->decls[i];
+        switch (d->kind) {
+            case DECL_STRUCT:
+                for (size_t f = 0; f < d->u.struct_d.field_count; f++)
+                    collect_slice_type(ss, d->u.struct_d.fields[f].type);
+                break;
+            case DECL_CHOICE:
+                for (size_t v = 0; v < d->u.choice_d.variant_count; v++)
+                    for (size_t f = 0; f < d->u.choice_d.variants[v].field_count; f++)
+                        collect_slice_type(ss, d->u.choice_d.variants[v].fields[f].type);
+                break;
+            case DECL_FUNC:
+                collect_slice_type(ss, d->u.func_d.ret_type);
+                for (size_t p = 0; p < d->u.func_d.param_count; p++)
+                    collect_slice_type(ss, d->u.func_d.params[p].type);
+                collect_slices_stmt(ss, d->u.func_d.body);
+                break;
+            case DECL_GLOBAL_VAR:
+                collect_slice_type(ss, d->u.var_d.type);
+                break;
+            case DECL_TYPEDEF:
+                collect_slice_type(ss, d->u.typedef_d.target);
+                break;
+            default:
+                break;
+        }
+    }
+}
+
+static void emit_slice_preamble(const Program *prog, FILE *out, bool include_checks) {
+    SliceSet ss = {0};
+    collect_slices_prog(&ss, prog);
+    if (ss.count == 0) return;
+
+    fputs("#include <stddef.h>\n", out);
+    if (include_checks) {
+        fputs("#include <stdio.h>\n"
+              "#include <stdlib.h>\n"
+              "#ifndef CE_NO_BOUNDS_CHECK\n"
+              "static inline void ce_bounds_check(size_t idx, size_t len) {\n"
+              "    if (idx >= len) {\n"
+              "        fprintf(stderr, \"ce: slice index out of bounds (index=%zu, len=%zu)\\n\", idx, len);\n"
+              "        abort();\n"
+              "    }\n"
+              "}\n"
+              "static inline void ce_slice_check(size_t start, size_t end, size_t len) {\n"
+              "    if (start > end || end > len) {\n"
+              "        fprintf(stderr, \"ce: sub-slice out of bounds (%zu..%zu, len=%zu)\\n\", start, end, len);\n"
+              "        abort();\n"
+              "    }\n"
+              "}\n"
+              "#define CE_BOUNDS_CHECK(i, n) ce_bounds_check((i), (n))\n"
+              "#define CE_SLICE_CHECK(s, e, n) ce_slice_check((s), (e), (n))\n"
+              "#else\n"
+              "#define CE_BOUNDS_CHECK(i, n) ((void)0)\n"
+              "#define CE_SLICE_CHECK(s, e, n) ((void)0)\n"
+              "#endif\n\n",
+              out);
+    }
+
+    for (size_t i = 0; i < ss.count; i++) {
+        const TypeRef *tr = ss.items[i];
+        char mbuf[128];
+        ce_slice_mangle(tr, mbuf, sizeof(mbuf));
+        fprintf(out, "#ifndef %s_DEFINED\n#define %s_DEFINED\n", mbuf, mbuf);
+        fprintf(out, "typedef struct %s { %s%s%s *ptr; size_t len; } %s;\n",
+                mbuf,
+                tr->is_const ? "const " : "",
+                tr->is_struct_kw ? "struct " : "",
+                tr->base_name,
+                mbuf);
+        fputs("#endif\n", out);
+    }
+    fputc('\n', out);
+    free(ss.items);
+}
+
 int ce_codegen(const Program *prog, FILE *out) {
     Codegen cg = {0};
     cg.out = out;
@@ -731,7 +963,18 @@ int ce_codegen(const Program *prog, FILE *out) {
                  "#else\n"
                  "#define CE_UNREACHABLE() ((void)0)\n"
                  "#endif\n\n");
+
+    /* Emit #include / import preproc lines first so types like uint8_t exist before slice typedefs */
     for (size_t i = 0; i < prog->count; i++) {
+        if (!prog->decls[i]->is_imported &&
+            (prog->decls[i]->kind == DECL_PREPROC || prog->decls[i]->kind == DECL_IMPORT)) {
+            emit_decl(&cg, prog->decls[i]);
+        }
+    }
+    emit_slice_preamble(prog, out, true);
+
+    for (size_t i = 0; i < prog->count; i++) {
+        if (prog->decls[i]->kind == DECL_PREPROC || prog->decls[i]->kind == DECL_IMPORT) continue;
         emit_decl(&cg, prog->decls[i]);
     }
     return 0;
@@ -748,15 +991,18 @@ int ce_codegen_header(const Program *prog, FILE *out) {
     for (size_t i = 0; i < prog->count; i++) {
         const Decl *d = prog->decls[i];
         if (d->is_imported) continue;
+        if (d->kind == DECL_PREPROC && strstr(d->u.preproc, "#include") != NULL) {
+            fprintf(out, "%s\n", d->u.preproc);
+        } else if (d->kind == DECL_IMPORT) {
+            emit_import_include(&cg, d->u.import_path);
+        }
+    }
+    emit_slice_preamble(prog, out, false);
+
+    for (size_t i = 0; i < prog->count; i++) {
+        const Decl *d = prog->decls[i];
+        if (d->is_imported) continue;
         switch (d->kind) {
-            case DECL_PREPROC:
-                if (strstr(d->u.preproc, "#include") != NULL) {
-                    fprintf(out, "%s\n", d->u.preproc);
-                }
-                break;
-            case DECL_IMPORT:
-                emit_import_include(&cg, d->u.import_path);
-                break;
             case DECL_STRUCT:
             case DECL_CHOICE:
             case DECL_TYPEDEF:

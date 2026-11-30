@@ -111,6 +111,10 @@ static bool starts_type(Parser *p) {
     if (t->kind == TOK_KW_CONST || t->kind == TOK_KW_VOID || t->kind == TOK_KW_STRUCT) {
         return true;
     }
+    /* Slice type: []T */
+    if (t->kind == TOK_LBRACKET && peek_n(p, 1)->kind == TOK_RBRACKET) {
+        return true;
+    }
     /* fn_name.Result (not followed by ::, which would be fn_name.Result::Variant expr) */
     if (is_fn_result_type(p) && peek_n(p, 3)->kind != TOK_COLONCOLON) {
         return true;
@@ -133,6 +137,7 @@ TypeRef *typeref_clone(const TypeRef *t) {
     c->base_name = t->base_name ? ce_strdup(t->base_name) : NULL;
     c->is_const = t->is_const;
     c->is_struct_kw = t->is_struct_kw;
+    c->is_slice = t->is_slice;
     c->pointer_depth = t->pointer_depth;
     c->is_array = t->is_array;
     c->array_size_expr = t->array_size_expr ? ce_strdup(t->array_size_expr) : NULL;
@@ -184,6 +189,15 @@ static TypeRef *parse_type(Parser *p) {
 
     if (match(p, TOK_KW_CONST)) {
         tr->is_const = true;
+    }
+
+    if (check(p, TOK_LBRACKET) && peek_n(p, 1)->kind == TOK_RBRACKET) {
+        advance(p); /* [ */
+        advance(p); /* ] */
+        tr->is_slice = true;
+        if (match(p, TOK_KW_CONST)) {
+            tr->is_const = true;
+        }
     }
 
     if (match(p, TOK_KW_VOID)) {
@@ -466,11 +480,35 @@ static Expr *parse_postfix(Parser *p) {
             mem->u.member.is_arrow = is_arrow;
             e = mem;
         } else if (match(p, TOK_LBRACKET)) {
-            Expr *idx = new_expr(EXPR_INDEX, t);
-            idx->u.index.obj = e;
-            idx->u.index.index = parse_expr(p);
-            expect(p, TOK_RBRACKET, "']'");
-            e = idx;
+            /* Slice operation: a[..], a[..end], a[start..], a[start..end], or index a[i] */
+            if (match(p, TOK_DOTDOT)) {
+                Expr *sl = new_expr(EXPR_SLICE_OP, t);
+                sl->u.slice_op.obj = e;
+                sl->u.slice_op.start = NULL;
+                if (!check(p, TOK_RBRACKET)) {
+                    sl->u.slice_op.end = parse_expr(p);
+                }
+                expect(p, TOK_RBRACKET, "']'");
+                e = sl;
+            } else {
+                Expr *first = parse_expr(p);
+                if (match(p, TOK_DOTDOT)) {
+                    Expr *sl = new_expr(EXPR_SLICE_OP, t);
+                    sl->u.slice_op.obj = e;
+                    sl->u.slice_op.start = first;
+                    if (!check(p, TOK_RBRACKET)) {
+                        sl->u.slice_op.end = parse_expr(p);
+                    }
+                    expect(p, TOK_RBRACKET, "']'");
+                    e = sl;
+                } else {
+                    Expr *idx = new_expr(EXPR_INDEX, t);
+                    idx->u.index.obj = e;
+                    idx->u.index.index = first;
+                    expect(p, TOK_RBRACKET, "']'");
+                    e = idx;
+                }
+            }
         } else if (match(p, TOK_PLUSPLUS) || match(p, TOK_MINUSMINUS)) {
             Expr *u = new_expr(EXPR_UNARY, t);
             u->u.unary.op = t->kind;

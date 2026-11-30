@@ -81,6 +81,7 @@ typedef enum {
     TOK_SEMI,      /* ; */
     TOK_COMMA,     /* , */
     TOK_DOT,       /* . */
+    TOK_DOTDOT,    /* .. */
     TOK_ELLIPSIS,  /* ... */
     TOK_COLON,     /* : */
     TOK_COLONCOLON,/* :: */
@@ -144,6 +145,7 @@ typedef struct {
     char *base_name;       /* e.g. "int", "size_t", "Socket", "FILE" */
     bool is_const;
     bool is_struct_kw;     /* written with 'struct Foo' */
+    bool is_slice;         /* written as []T or const []T */
     int pointer_depth;     /* number of '*' */
     bool is_array;
     char *array_size_expr; /* optional raw text for fixed array size */
@@ -173,6 +175,7 @@ typedef enum {
     EXPR_CALL,
     EXPR_MEMBER,      /* a.b or a->b */
     EXPR_INDEX,       /* a[i] */
+    EXPR_SLICE_OP,    /* a[start..end] or a[start..] */
     EXPR_CAST,        /* (Type)expr */
     EXPR_SIZEOF,      /* sizeof(Type) or sizeof(expr) */
     EXPR_STRUCT_LIT,  /* (Type){ .f = v, ... } or { .f = v, ... } */
@@ -214,6 +217,7 @@ struct Expr {
             Expr **args;
             size_t arg_count;
             size_t arg_cap;
+            char *resolved_slice_type; /* set by checker for slice()/str()/slice_array() */
         } call;
         struct {
             Expr *obj;
@@ -223,7 +227,14 @@ struct Expr {
         struct {
             Expr *obj;
             Expr *index;
+            bool is_slice_index; /* set by checker when obj is a slice */
         } index;
+        struct {
+            Expr *obj;
+            Expr *start; /* may be NULL (defaults to 0) */
+            Expr *end;   /* may be NULL (defaults to obj.len) */
+            char *resolved_slice_type; /* set by checker */
+        } slice_op;
         struct {
             TypeRef *type;
             Expr *operand;
@@ -491,6 +502,7 @@ typedef struct {
 char *ce_read_file(const char *path);
 Program *ce_parse(const TokenList *tokens, const char *filename, int *err_count);
 int ce_check(Program *prog);
+void ce_slice_mangle(const TypeRef *tr, char *buf, size_t bufsz);
 int ce_codegen(const Program *prog, FILE *out);
 int ce_codegen_header(const Program *prog, FILE *out);
 
