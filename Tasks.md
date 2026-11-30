@@ -20,7 +20,7 @@
   - Primitive `linear struct` fields, construction, `transition()`, and `forget()` are strictly private to the defining `.ce` file; composite `struct` types stay public. (See [examples/mod_demo/](file:///e:/projects/c_extended/examples/mod_demo/main.ce) and `tests/err_mod_*.ce`.)
 
 ## 1. Language & Syntax Decisions to Review
-- [ ] **Container codegen / small macro system (parked for later)**: Sticking with concrete containers + documented patterns for now (as in [vec_demo.ce](file:///e:/projects/c_extended/examples/vec_demo.ce)); revisit a minimal instantiation/macro feature later only if container boilerplate becomes a pain point.
+- [x] **Linear containers pattern (concrete structs; macros deferred)**: Implementors write concrete `linear struct` containers backed by `T *items` using the `<Owned, External>` pattern (`push`, O(1) swap-remove `take(idx)`, and draining `release`/`destroy` — documented in [README.md](file:///e:/projects/c_extended/README.md) and demonstrated in [vec_demo.ce](file:///e:/projects/c_extended/examples/vec_demo.ce)). Revisit a minimal macro/instantiation feature later only if container repetition becomes a pain point.
 
 ## 2. Checker Hardening & Edge Cases
 - [ ] **Short-circuiting boolean expressions (`&&`, `||`)**: Flag conditional linear consumption inside the RHS of `a && consume_it(x)`.

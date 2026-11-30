@@ -77,6 +77,17 @@ arena_alloc(Arena<?own> a, size_t n);
 
 Passing an `Arena<External>` through `arena_alloc` preserves `External`, so calling `arena_destroy(Arena<Owned>)` on it afterward is a compile error.
 
+### 3. Concrete Linear Containers (Implementor Pattern)
+Raw C arrays of linear types (`Handle arr[4];`) are rejected at compile time because dynamic indexing `arr[i]` cannot be statically tracked. Instead, wrap collections in a concrete `linear struct` container backed by `T *items` using the same `<Owned, External>` ownership pattern (see `examples/vec_demo.ce`):
+
+- **`push(v, item)`** → returns `Ok { vec }` or `Full { vec, item }` (hands `item` back on failure so nothing leaks).
+- **`take(v, idx)`** → O(1) swap-remove handing out a real local linear `item`, avoiding dead holes in the array when an item errors and is closed.
+- **`destroy(Owned)` / `release(External)`** → drains any remaining linear items before freeing (or releasing) the backing buffer.
+- *(Macro/template generation for containers is intentionally deferred—concrete structs keep the compiler simple and output 100% readable C.)*
+
+### 4. C-Like File Modules (`import`) & Encapsulation
+Each `.ce` file is a C-like module (`import "arena.ce";`) that auto-emits its sibling `.h` header. Primitive `linear struct` fields, construction (`Arena<Owned>{ ... }`), `transition()`, and `forget()` are **private to the defining `.ce` file**, while composite `struct` types (like `ClientSession`) stay public and support per-field linear move-out/put-back (`sess.reader`).
+
 ---
 
 ## Building & Running
@@ -87,14 +98,14 @@ Requires a C11 compiler (tested with WinLibs GCC 15.2.0 on Windows).
 # Build the transpiler
 mingw32-make
 
-# Check + transpile a .ce file to C99
+# Check + transpile a .ce file to C99 (auto-emits sibling .h header)
 .\ce.exe examples/winsock_demo.ce -o build/winsock_demo.c
 
 # Compile and run the generated C99
 gcc -std=c99 -Wall -Wextra -Werror build/winsock_demo.c -o build/winsock_demo.exe -lws2_32
 .\build\winsock_demo.exe
 
-# Run the full test suite (3 end-to-end runnable demos + 13 negative checker tests)
+# Run the full test suite (6 end-to-end runnable demos + 22 negative checker tests)
 powershell -ExecutionPolicy Bypass -File .\run_tests.ps1
 ```
 
@@ -107,5 +118,9 @@ powershell -ExecutionPolicy Bypass -File .\run_tests.ps1
   - `socket_demo.ce` — Split `Readable`/`Writeable` streams, partial writes, `WouldBlock`, fatal `Errored` transition
   - `arena_demo.ce` — `Arena<Owned, External>` with `Arena<?own>` shared workload (heap + static buffer)
   - `winsock_demo.ce` — Real Winsock2 (`ws2_32`) TCP loopback using a 4 KB static `Arena<External>`, zero `malloc`, linear `WsaCtx`, and split read/write handles
-- `tests/` — Negative static-analysis tests (leaks on `return`/`if`/`while`/`goto`, double-consume, use-after-consume, wrong typestate, live overwrite, non-exhaustive `switch`, discarded returns, missing `boundary`, undeclared calls)
-- `Tasks.md` — Roadmap and open design notes
+  - `session_demo.ce` — Contagiously linear composite struct (`ClientSession`) with per-field move-out/put-back
+  - `vec_demo.ce` — Concrete linear container (`ClientVec<Owned, External>`) with O(1) swap-remove `take` and draining `release`
+  - `mod_demo/` — Multi-file module composition (`arena.ce` + `main.ce`) with automatic `.h` emission and `linear struct` encapsulation
+- `tests/` — 22 negative static-analysis tests (leaks on `return`/`if`/`while`/`goto`, double-consume, use-after-consume, wrong typestate, live overwrite, non-exhaustive `switch`, discarded returns, missing `boundary`, per-field leaks/partial moves, raw linear arrays, module privacy violations, undeclared calls)
+- `editors/vscode/` — VS Code TextMate syntax highlighting extension for `.ce`/`.ceh` + `build_vsix.ps1`
+- `Tasks.md` — Roadmap and design notes
