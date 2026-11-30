@@ -166,6 +166,7 @@ struct ExprVal {
     int var_idx;
     int field_idx;
     bool is_borrow_alias;
+    int borrow_owner_slot;
     const char *borrow_var_name;
 };
 
@@ -692,6 +693,7 @@ static ExprVal ident_val_no_err(Checker *c, const char *name, const FlowState *f
         av.subst = v->subst;
         if (v->borrow_owner_slot >= 0) {
             av.is_borrow_alias = true;
+            av.borrow_owner_slot = v->borrow_owner_slot;
             av.borrow_var_name = v->name;
         }
         if (fs->slots[idx].status == VSTATE_LIVE) av.state_mask = fs->slots[idx].state_mask;
@@ -724,6 +726,7 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                 if (v->borrow_owner_slot >= 0) {
                     check_borrow_alias_liveness(c, v, fs, e->line);
                     res.is_borrow_alias = true;
+                    res.borrow_owner_slot = v->borrow_owner_slot;
                     res.borrow_var_name = v->name;
                 }
                 if (v->is_linear) {
@@ -782,9 +785,11 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                 if (op == TOK_PLUS || op == TOK_MINUS) {
                     if (lv.is_borrow_alias) {
                         res.is_borrow_alias = true;
+                        res.borrow_owner_slot = lv.borrow_owner_slot;
                         res.borrow_var_name = lv.borrow_var_name;
                     } else if (rv.is_borrow_alias) {
                         res.is_borrow_alias = true;
+                        res.borrow_owner_slot = rv.borrow_owner_slot;
                         res.borrow_var_name = rv.borrow_var_name;
                     }
                 }
@@ -802,6 +807,7 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
             *fs = s1;
             if (!v1.is_borrow_alias && v2.is_borrow_alias) {
                 v1.is_borrow_alias = true;
+                v1.borrow_owner_slot = v2.borrow_owner_slot;
                 v1.borrow_var_name = v2.borrow_var_name;
             }
             return v1;
@@ -1000,6 +1006,9 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
 
             StateSubst call_subst = { .has_any = false };
             uint64_t svm = state_var_mask_bits();
+            int borrowed_owners[64];
+            const char *borrowed_names[64];
+            size_t borrowed_count = 0;
 
             for (size_t i = 0; i < arg_count; i = i + 1) {
                 Expr *arg = args[i];
@@ -1007,6 +1016,14 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                 ExprVal av = aname ? ident_val_no_err(c, aname, fs) : check_expr(c, arg, fs);
                 if (aname && av.var_idx >= 0 && c->vars[av.var_idx].borrow_owner_slot >= 0) {
                     check_borrow_alias_liveness(c, &c->vars[av.var_idx], fs, e->line);
+                }
+                if (av.is_borrow_alias && av.borrow_owner_slot >= 0 &&
+                    (size_t)av.borrow_owner_slot < fs->count &&
+                    fs->slots[av.borrow_owner_slot].status == VSTATE_LIVE &&
+                    borrowed_count < 64) {
+                    borrowed_owners[borrowed_count] = av.borrow_owner_slot;
+                    borrowed_names[borrowed_count] = av.borrow_var_name ? av.borrow_var_name : "?";
+                    borrowed_count = borrowed_count + 1;
                 }
 
                 if (i < pcount) {
@@ -1033,12 +1050,26 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                         snprintf(what, 128, "call to '%s'", fname);
                         if (pd->is_borrow) {
                             check_borrow_arg(c, &av, fs, pmask, pts, e->line, what);
+                            if (av.var_idx >= 0 && fs->slots[av.var_idx].status == VSTATE_LIVE && borrowed_count < 64) {
+                                borrowed_owners[borrowed_count] = av.var_idx;
+                                borrowed_names[borrowed_count] = c->vars[av.var_idx].name;
+                                borrowed_count = borrowed_count + 1;
+                            }
                         } else {
                             consume_val(c, &av, fs, pmask, pts, e->line, what);
                         }
                     }
                 } else if (av.is_linear) {
                     consume_val(c, &av, fs, 0, NULL, e->line, fname);
+                }
+            }
+
+            for (size_t bi = 0; bi < borrowed_count; bi = bi + 1) {
+                int oslot = borrowed_owners[bi];
+                if (oslot >= 0 && (size_t)oslot < fs->count && fs->slots[oslot].status != VSTATE_LIVE) {
+                    fprintf(stderr, "%s:%d: error: cannot pass borrowed '%s' and consume its owner '%s' in the same call to '%s'\n",
+                            c->filename, e->line, borrowed_names[bi], c->vars[oslot].name, fname);
+                    err_done(c, e->line);
                 }
             }
 
@@ -1119,6 +1150,7 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
             res.type = type;
             res.tsym = find_type(c, type->base_name);
             res.is_borrow_alias = ov.is_borrow_alias;
+            res.borrow_owner_slot = ov.borrow_owner_slot;
             res.borrow_var_name = ov.borrow_var_name;
             return res;
         }

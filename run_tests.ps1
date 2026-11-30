@@ -128,7 +128,9 @@ $negTests = @(
     @{ File = "tests/err_borrow_return.ce";                Expect = "cannot return borrowed variable 'p'" },
     @{ File = "tests/err_borrow_cast_escape.ce";           Expect = "cannot assign borrowed variable 'p'" },
     @{ File = "tests/err_borrow_use_after_consume.ce";     Expect = "use of borrowed variable 'p' after owner 'b' was consumed" },
-    @{ File = "tests/err_borrow_param_consume.ce";         Expect = "cannot consume borrowed parameter 'b'" }
+    @{ File = "tests/err_borrow_param_consume.ce";         Expect = "cannot consume borrowed parameter 'b'" },
+    @{ File = "tests/err_borrow_same_call_alias.ce";       Expect = "cannot pass borrowed 'p' and consume its owner 'b' in the same call to 'close_and_use'" },
+    @{ File = "tests/err_borrow_same_call_param.ce";       Expect = "cannot pass borrowed 'b' and consume its owner 'b' in the same call to 'borrow_and_consume'" }
 )
 
 $ErrorActionPreference = "Continue"

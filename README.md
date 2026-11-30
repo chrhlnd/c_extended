@@ -238,7 +238,7 @@ mingw32-make stage0
 # Transpile-only to inspect generated C99 (+ sibling .h header)
 .\ce.exe examples/winsock_demo.ce -o build/winsock_demo.c
 
-# Run the full 54-test suite (12 end-to-end runnable demos + 42 negative checker tests)
+# Run the full 56-test suite (12 end-to-end runnable demos + 44 negative checker tests)
 powershell -ExecutionPolicy Bypass -File .\run_tests.ps1
 # (Optional: test a specific binary via -CeExe .\build\ce_stage0.exe)
 
