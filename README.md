@@ -1,13 +1,16 @@
-# `ce` — C Extended (Higher RAII + Typestate Prototype)
+# `ce` — C Extended (Higher RAII + Typestate)
 
-A lightweight C-to-C transpiler written in C11 that adds **opt-in, zero-cost static checks** to C:
+A **self-hosted** C-to-C transpiler (Stage-0 bootstrap in C11 under `src/`, default Stage-2 compiler written in `ce` under `selfhost/`) that adds **opt-in, zero-cost static checks** to C:
 
 - **Higher RAII (Linear Types):** Resources cannot be silently dropped, overwritten, double-consumed, or used after consumption.
-- **Zero-Cost Typestate:** Attach compile-time states to structs (`Socket<Unbound, Listening, Readable, Writeable, Errored>`). All states erase to the exact same C struct with zero runtime overhead and zero monomorphization.
-- **Function-Scoped Result Choices (`<fn>.Result`):** Declare outcomes directly above a function; callers must handle every variant exhaustively.
+- **Zero-Cost Typestate:** Attach compile-time states to structs (`Socket<Unbound, Listening, Readable, Writeable, Errored>`, `CompileUnit<Parsed, Checked>`). All states erase to the exact same C struct with zero runtime overhead and zero monomorphization.
+- **Function-Scoped & Named Choices (`<fn>.Result` / `choice Name`):** Tagged unions with exhaustive `switch` pattern matching and field bindings.
 - **Choice-Propagation & `boundary`:** Functions calling a `choice`-returning operation must return a `choice` themselves unless explicitly marked `boundary` (for entry points, C ABI callbacks, or error sinks).
-- **State-Preserving Polymorphism (`<?var>`):** Write a single C function that works across ownership or lifecycle states (e.g., `Arena<?own>`) while preserving the caller's exact concrete state.
-- **Compiler-Agnostic C99 Output:** Emits clean C99 with `#line` directives and passes `#include` directives straight through, fronting `gcc`, `clang`, or MSVC.
+- **State-Preserving Polymorphism (`<?var>` & `<_>`):** Write a single C function that works across ownership or lifecycle states (e.g., `Arena<?own>`) while preserving the caller's exact concrete state, or accept any state in a sink (`FileHandle<_>`).
+- **Spans (`[]T` / `const []T`):** Fat pointer + length views (`span_str`, `span_array`, `span_from`) with bounds-checked indexing (`s[i]`) and sub-slicing (`s[a..b]`, `s[a..]`), opt-out via `-DCE_NO_BOUNDS_CHECK`.
+- **Static `defer` & `cancel`:** Block-scoped LIFO `defer` plus zero-overhead compile-time named `defer(name)` / `cancel(name)` for rollback/commit transactions.
+- **C-Like File Modules (`import`) & Encapsulation:** Single-file modules auto-emitting sibling `.h` headers, with private fields/construction/`transition`/`forget` for primitive `linear struct`s.
+- **Compiler-Agnostic C99 Output:** Emits clean C99 (`-Wall -Wextra -Werror`) with `#line` directives and passes `#include` directives straight through, fronting `gcc`, `clang`, or MSVC.
 
 ---
 
@@ -22,27 +25,28 @@ linear struct Socket<Unbound, Listening, Readable, Writeable, Errored> {
 };
 
 linear choice {
-    Ok         { Socket<Writeable> sock; int written; };
+    Ok         { Socket<Writeable> sock; size_t written; };
     WouldBlock { Socket<Writeable> sock; };
     Errored    { Socket<Errored>   sock; int err; };
 }
-socket_write(Socket<Writeable> s, const char *buf, int len) {
-    int n = send(s.ctrl->fd, buf, len, 0);
+socket_write(Socket<Writeable> s, const []char data) {
+    int n = send(s.ctrl->fd, data.ptr, (int)data.len, 0);
     if (n < 0) {
         int err = WSAGetLastError();
         if (err == WSAEWOULDBLOCK) return WouldBlock { .sock = s };
         return Errored { .sock = transition(s, Socket<Errored>), .err = err };
     }
-    return Ok { .sock = s, .written = n };
+    return Ok { .sock = s, .written = (size_t)n };
 }
 ```
 
 At the call site:
 
 ```c
-socket_write.Result r = socket_write(w, buf, len);
+socket_write.Result r = socket_write(w, rem);
 switch (r) {
     case Ok(sock, n):
+        rem = rem[n..];
         w = sock;
         break;
     case WouldBlock(sock):
@@ -77,51 +81,135 @@ arena_alloc(Arena<?own> a, size_t n);
 
 Passing an `Arena<External>` through `arena_alloc` preserves `External`, so calling `arena_destroy(Arena<Owned>)` on it afterward is a compile error.
 
-### 3. Concrete Linear Containers (Implementor Pattern)
-Raw C arrays of linear types (`Handle arr[4];`) are rejected at compile time because dynamic indexing `arr[i]` cannot be statically tracked. Instead, wrap collections in a concrete `linear struct` container backed by `T *items` using the same `<Owned, External>` ownership pattern (see `examples/vec_demo.ce`):
+### 3. Linear Owner + Non-Linear Handle (Practical High-Frequency Pattern)
+Because `ce` uses pure consume-and-return linearity (no `borrow` keyword), threading a linear allocator or `FILE *` through hundreds of calls would be noisy. Instead, return a **linear owner** alongside a **non-linear handle** (used throughout `selfhost/arena.ce` and `selfhost/file.ce`):
+
+```c
+linear choice {
+    Ok    { ArenaOwner owner; CeArena *arena; };
+    Error {};
+}
+arena_create(void);
+
+boundary int main(int argc, char **argv) {
+    arena_create.Result ar = arena_create();
+    switch (ar) {
+        case Error: return 1;
+        case Ok(arena_owner, arena): {
+            defer arena_destroy(arena_owner); // linearly guaranteed on every exit path
+            return compile_unit(arena, ...);  // passes plain CeArena* with zero boilerplate
+        }
+    }
+}
+```
+
+### 4. Spans (`[]T` / `const []T`)
+Fat `{ T *ptr; size_t len; }` views with runtime bounds checking (disabled under `-DCE_NO_BOUNDS_CHECK`):
+
+- `span_str("hello")` — `const []char` from a string literal (strips trailing `\0`, `len = sizeof - 1`)
+- `span_array(buf)` — `[]T` from a fixed-size C array (`len = sizeof(buf) / sizeof(buf[0])`)
+- `span_from(ptr, len)` — `[]T` / `const []T` from a raw pointer + length
+- Indexing `s[i]` and sub-slicing `s[a..b]` / `s[a..]` / `s[..b]` are bounds-checked; `[]LinearType` is rejected at compile time.
+
+### 5. Block-Scoped LIFO `defer` & Static `defer(name)` / `cancel(name)`
+`defer` runs in reverse (LIFO) order on block exit, `return`, `break`, and `continue`, and is statically tracked by the linear checker:
+
+```c
+defer(rb) tx_rollback(tx);
+if (step_failed) {
+    return -1; // rb runs automatically, consuming tx
+}
+cancel(rb);    // statically deactivates rb (zero runtime flag)
+tx_commit(tx);
+```
+
+### 6. Named `choice` (Tagged-Union Variants) & Pipeline Typestate
+Standalone named choices compile to C99 tagged unions (`enum` + `union`) with exhaustive `switch` pattern matching, and support forward typedefs (`typedef struct Expr Expr;`) for recursive ASTs (see `selfhost/ast.ce`):
+
+```c
+choice ExprData {
+    Int    { char *lit; };
+    Binary { TokenKind op; Expr *lhs; Expr *rhs; };
+    ...
+};
+
+switch (e->data) {
+    case Int(lit):            fputs(lit, out); break;
+    case Binary(op, lhs, rhs): ... break;
+    // missing any variant is a compile-time error
+}
+```
+
+Pipeline stages can also be enforced with typestate subtypes (as in `selfhost/`):
+- `ce_parse_unit(...)` → `CompileUnit<Parsed>`
+- `ce_check_unit(..., CompileUnit<Parsed>, ...)` → `CompileUnit<Checked>`
+- `ce_codegen_unit(CompileUnit<Checked>, ...)` — compile-time error to codegen an unchecked unit.
+
+### 7. Concrete Linear Containers (Implementor Pattern)
+Raw C arrays (`Handle arr[4];`) and slices (`[]Handle`) of linear types are rejected at compile time because dynamic indexing cannot be statically tracked. Wrap collections in a concrete `linear struct` container backed by `T *items` using the `<Owned, External>` pattern (see `examples/vec_demo.ce`):
 
 - **`push(v, item)`** → returns `Ok { vec }` or `Full { vec, item }` (hands `item` back on failure so nothing leaks).
-- **`take(v, idx)`** → O(1) swap-remove handing out a real local linear `item`, avoiding dead holes in the array when an item errors and is closed.
-- **`destroy(Owned)` / `release(External)`** → drains any remaining linear items before freeing (or releasing) the backing buffer.
-- *(Macro/template generation for containers is intentionally deferred—concrete structs keep the compiler simple and output 100% readable C.)*
+- **`take(v, idx)`** → O(1) swap-remove handing out a real local linear `item`.
+- **`destroy(Owned)` / `release(External)`** → drains any remaining linear items before freeing/releasing the backing buffer.
 
-### 4. C-Like File Modules (`import`) & Encapsulation
-Each `.ce` file is a C-like module (`import "arena.ce";`) that auto-emits its sibling `.h` header. Primitive `linear struct` fields, construction (`Arena<Owned>{ ... }`), `transition()`, and `forget()` are **private to the defining `.ce` file**, while composite `struct` types (like `ClientSession`) stay public and support per-field linear move-out/put-back (`sess.reader`).
+### 8. C-Like File Modules (`import`) & Encapsulation
+Each `.ce` file is a module (`import "arena.ce";`) that auto-emits its sibling `.h` header. Primitive `linear struct` fields, construction (`Arena<Owned>{ ... }`), `transition()`, and `forget()` are **private to the defining `.ce` file**, while composite `struct` types (like `ClientSession`) stay public and support per-field linear move-out/put-back (`sess.reader`).
 
 ---
 
-## Building & Running
+## Language Reference (Additions Over C99)
 
-Requires a C11 compiler (tested with WinLibs GCC 15.2.0 on Windows).
+- **Keywords:** `linear`, `choice`, `boundary`, `import`, `defer`, `cancel`, `forget`, `transition` (plus contextual `extern [linear] type Name[<S1, S2>];`)
+- **Span Built-ins:** `span_str(lit)`, `span_array(arr)`, `span_from(ptr, len)`, types `[]T` / `const []T`, sub-slice `s[a..b]` / `s[a..]`
+- **Typestate Syntax:** `<S1, S2>` on decls, `<S1 | S2>` union states, `<?var>` state-preserving polymorphism, `<_>` wildcard sink, `<fn>.Result` for inline function-scoped choices
+- **C99 Interop:** `#include` / `#define` / `#ifdef` passthrough, `extern` prototypes for C stdlib/OS APIs, `do/while`, bitwise/modulo assignments, multi-variable declarations, function pointers, forward `typedef struct Foo Foo;`
+
+---
+
+## Building, Bootstrapping & Testing
+
+Requires a C11/C99 compiler (tested with WinLibs GCC 15.2.0 on Windows).
 
 ```powershell
-# Build the transpiler
+# Default build: Stage-0 (src/) -> Stage-1 -> Stage-2 self-hosted ce.exe (-O2)
 mingw32-make
+
+# Or build only the C11 Stage-0 bootstrap compiler (build/ce_stage0.exe)
+mingw32-make stage0
 
 # Build & run in one step (auto-discovers imported .ce modules and invokes gcc)
 .\ce.exe build examples/mod_demo/main.ce -o build/mod_app.exe
 .\build\mod_app.exe
 
-# Forward linker/compiler flags (e.g., -lws2_32, -O2, --cc clang, --keep-c)
+# Forward linker/compiler flags (e.g., -lws2_32, -O2, -DCE_NO_BOUNDS_CHECK, --cc clang, --keep-c)
 .\ce.exe build examples/winsock_demo.ce -o build/winsock_demo.exe -lws2_32
 .\build\winsock_demo.exe
 
-# Or transpile-only to inspect generated C99 (+ sibling .h header)
+# Transpile-only to inspect generated C99 (+ sibling .h header)
 .\ce.exe examples/winsock_demo.ce -o build/winsock_demo.c
 
-# Run the full test suite (9 end-to-end runnable demos + 29 negative checker tests)
+# Run the full 38-test suite (9 end-to-end runnable demos + 29 negative checker tests)
 powershell -ExecutionPolicy Bypass -File .\run_tests.ps1
+# (Optional: test a specific binary via -CeExe .\build\ce_stage0.exe)
+
+# Run the C11 vs self-hosted CE speed/memory/size benchmark
+powershell -ExecutionPolicy Bypass -File .\profile_bench.ps1
 ```
 
 ---
 
 ## Project Layout
 
-- `src/` — Compiler implementation in C11 (`ce.h`, `lexer.c`, `parser.c`, `checker.c`, `codegen.c`, `main.c`) with chained 64 KB bump-arena allocation
+- `selfhost/` — **Self-hosted `ce` compiler** (default `ce.exe` via Stage-2 bootstrap; 100% linearly owned memory/files, `CompileUnit<Parsed, Checked>` typestate, `choice ExprData` AST, fixed-point verified):
+  - `arena.ce` — Chained 64 KB bump arena (`ArenaOwner` + `CeArena *`, `arena_da_grow`)
+  - `file.ce` — `linear struct FileHandle<Read, Write>`, `file_open_read`, `file_open_write`, `file_close`, `ce_read_file`
+  - `ast.ce` — Tokens, `TypeRef`, `choice ExprData`, `Stmt`, `Decl`, `Program`, `CompileUnit<Parsed, Checked>`
+  - `lexer.ce`, `parser.ce`, `checker.ce`, `codegen.ce`, `main.ce` — Full compiler pipeline & `ce build` driver
+- `src/` — Stage-0 C11 bootstrap compiler (`ce.h`, `lexer.c`, `parser.c`, `checker.c`, `codegen.c`, `main.c`)
 - `examples/`
   - `socket_demo.ce` — Split `Readable`/`Writeable` streams, partial writes, `WouldBlock`, fatal `Errored` transition
   - `arena_demo.ce` — `Arena<Owned, External>` with `Arena<?own>` shared workload (heap + static buffer)
-  - `winsock_demo.ce` — Real Winsock2 (`ws2_32`) TCP loopback using a 4 KB static `Arena<External>`, zero `malloc`, linear `WsaCtx`, and split read/write handles
+  - `winsock_demo.ce` — Real Winsock2 (`ws2_32`) TCP loopback using a 4 KB static `Arena<External>`, zero `malloc`, linear `WsaCtx`, split read/write handles, and `[]char` spans
   - `session_demo.ce` — Contagiously linear composite struct (`ClientSession`) with per-field move-out/put-back
   - `vec_demo.ce` — Concrete linear container (`ClientVec<Owned, External>`) with O(1) swap-remove `take` and draining `release`
   - `defer_demo.ce` — Block-scoped LIFO `defer` + zero-overhead static `defer(rb)` / `cancel(rb)` transactions
@@ -129,5 +217,6 @@ powershell -ExecutionPolicy Bypass -File .\run_tests.ps1
   - `cfg_stress_demo.ce` — C99 `do/while`, bitwise/modulo assignments, multi-decl, function pointers, nested `switch`-in-loop, `for`/`continue` + `defer`, backward `goto`
   - `mod_demo/` — Multi-file module composition (`arena.ce` + `main.ce`) with automatic `.h` emission, `ce build`, and `linear struct` encapsulation
 - `tests/` — 29 negative static-analysis tests covering leaks, double-consume, use-after-consume, typestates, live overwrites, exhaustive `switch`, `boundary`, per-field moves, raw arrays/slices, module privacy, short-circuit `&&`/`||`, `defer`/`cancel`, and nested loop/switch CFGs
+- `profile_bench.ps1` & `profile_report.md` — C11 vs self-hosted CE benchmark harness and latest performance/memory/binary-size report
 - `editors/vscode/` — VS Code TextMate syntax highlighting extension for `.ce`/`.ceh` + `build_vsix.ps1`
 - `Tasks.md` — Roadmap and design notes
