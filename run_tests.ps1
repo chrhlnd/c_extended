@@ -19,7 +19,8 @@ $examples = @(
     @{ File = "examples/slice_demo.ce";       Libs = @() },
     @{ File = "examples/cfg_stress_demo.ce";  Libs = @() },
     @{ File = "examples/choice_bind_demo.ce"; Libs = @() },
-    @{ File = "examples/borrow_demo.ce";      Libs = @() }
+    @{ File = "examples/borrow_demo.ce";      Libs = @() },
+    @{ File = "examples/compact_demo.ce";     Libs = @() }
 )
 foreach ($ex in $examples) {
     $path = $ex.File
@@ -130,7 +131,9 @@ $negTests = @(
     @{ File = "tests/err_borrow_use_after_consume.ce";     Expect = "use of borrowed variable 'p' after owner 'b' was consumed" },
     @{ File = "tests/err_borrow_param_consume.ce";         Expect = "cannot consume borrowed parameter 'b'" },
     @{ File = "tests/err_borrow_same_call_alias.ce";       Expect = "cannot pass borrowed 'p' and consume its owner 'b' in the same call to 'close_and_use'" },
-    @{ File = "tests/err_borrow_same_call_param.ce";       Expect = "cannot pass borrowed 'b' and consume its owner 'b' in the same call to 'borrow_and_consume'" }
+    @{ File = "tests/err_borrow_same_call_param.ce";       Expect = "cannot pass borrowed 'b' and consume its owner 'b' in the same call to 'borrow_and_consume'" },
+    @{ File = "tests/err_compact_pragma_pack.ce";          Expect = "compact struct 'BadPacked' cannot be declared under active '#pragma pack'" },
+    @{ File = "tests/err_compact_plain_addr.ce";           Expect = "cannot take plain address '&' of compact type 'Item' (use '&compact expr')" }
 )
 
 $ErrorActionPreference = "Continue"

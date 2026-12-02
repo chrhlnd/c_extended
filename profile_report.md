@@ -119,3 +119,19 @@ Added `STMT_CHOICE_BIND`, 1-variant omit-`else`, in-place linear/typestate re-bi
 ### `v0.2.4` Takeaways
 - **Binary size gap narrowed:** Stripped CE vs C11 overhead dropped from **+4.2% (+5.1 KB)** down to **+3.1% (+4.1 KB)**, and CE source is now smaller than C11 in both lines (**-180**) and raw bytes (**-44 B**).
 - **Zero-cost language additions:** Adding `choice_bind`, `defer return`, and `borrow(owner)` preserved full speed parity with C11 (and **-3.5% faster** on full `ce build`) while improving the CE/C11 RSS ratio slightly (**1.49× → 1.44×**).
+
+---
+
+## 7. `v0.2.6` Profile Run (After Same-Call Borrow Check & `compact` AST Structs + `&compact`)
+
+Added same-call borrow+consume aliasing check (`v0.2.5`) and opt-in `compact` struct/choice field reordering + `#pragma pack` rejection + `&compact expr` (`v0.2.6`), and marked `Token`, `TypeRef`, `ExprData`, `Expr`, `SwitchCase`, `Stmt`, `ParamDecl`, and `Decl` as `compact` in `selfhost/ast.ce`. The self-hosted compiler workload grew by **+209 lines (+3.5%)** over `v0.2.4` (`5,904` → `6,113` lines).
+
+| Metric | C11 (`v0.2.6`) | CE checked (`v0.2.6`) | CE unchecked (`v0.2.6`) | Delta vs `v0.2.4` (CE checked) |
+| :--- | ---: | ---: | ---: | :--- |
+| **Source Size** | 6,291 lines (248.7 KB) | **6,113 lines (248.7 KB)** | — | +209 lines (+3.5%); still −178 lines smaller than C11 |
+| **Stripped Binary (`-O2`)** | 138,254 B (135.0 KB) | **143,886 B (140.5 KB)** | 143,374 B (140.0 KB) | +4.1% vs C11 |
+| **A. Frontend `main.ce` (15 runs, median)** | 44.23 ms | 44.79 ms | **44.09 ms** | Dead heat with C11 |
+| **B. All 8 modules individually (sum of medians)** | 251.22 ms | **247.15 ms (-1.6%)** | **244.77 ms (-2.6%)** | CE faster than C11 across all 120 module runs |
+| **C. Full `ce build -O2`** | 3,562.59 ms | **3,537.21 ms (-0.7%)** | **3,467.03 ms (-2.7%)** | CE faster than C11 end-to-end |
+| **D. `--check-only` `main.ce` (15 runs, median)** | 41.10 ms (min 39.91) | 42.09 ms (min 40.78) | **40.62 ms (min 39.33)** | Linear scaling (~6.6–6.9 ms/kLOC vs 6.5 ms/kLOC) |
+| **D. `--check-only` Peak RSS** | 10,156 KB (+179 KB) | **14,475 KB (+51 KB)** | 14,484 KB | `compact` AST absorbed +209 LOC with only +51 KB RSS |

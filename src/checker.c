@@ -540,6 +540,42 @@ static void verify_states_match(Checker *c, const FlowState *a, const FlowState 
 /* =========================================================================
  * Expression Checking
  * ========================================================================= */
+static bool is_compact_value_expr(const ExprVal *ev) {
+    if (!ev || !ev->tsym) return false;
+    if (ev->type && (ev->type->pointer_depth > 0 || ev->type->is_slice || ev->type->is_array)) {
+        return false;
+    }
+    if (ev->tsym->kind == TSYM_STRUCT && ev->tsym->decl->u.struct_d.is_compact) return true;
+    if (ev->tsym->kind == TSYM_CHOICE && ev->tsym->decl->u.choice_d.is_compact) return true;
+    return false;
+}
+
+static void check_compact_addr(Checker *c, const ExprVal *inner, bool is_compact_addr, int line) {
+    bool is_cmp = is_compact_value_expr(inner);
+    if (is_cmp && !is_compact_addr) {
+        check_error(c, line,
+                    "cannot take plain address '&' of compact type '%s' (use '&compact expr')",
+                    inner->tsym->name);
+    } else if (!is_cmp && is_compact_addr) {
+        check_error(c, line, "'&compact' used on non-compact expression");
+    }
+}
+
+static void expand_compact_struct_inits(const TypeSym *ts, FieldInit *inits, size_t init_count) {
+    if (!ts || ts->kind != TSYM_STRUCT || !ts->decl->u.struct_d.is_compact) return;
+    if (init_count == 1 && !inits[0].field_name &&
+        inits[0].value && inits[0].value->kind == EXPR_INT &&
+        strcmp(inits[0].value->u.lit, "0") == 0) {
+        return; /* preserve C99 {0} zero-initializer */
+    }
+    size_t fcount = ts->decl->u.struct_d.field_count;
+    for (size_t i = 0; i < init_count; i++) {
+        if (!inits[i].field_name && i < fcount) {
+            inits[i].field_name = ts->decl->u.struct_d.fields[i].name;
+        }
+    }
+}
+
 static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs);
 
 static void check_borrow_alias_liveness(Checker *c, const VarSlot *v, const FlowState *fs, int line) {
@@ -724,12 +760,16 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                     check_error(c, e->line, "cannot take address of borrowed variable '%s'",
                                 inner.borrow_var_name ? inner.borrow_var_name : "?");
                 }
+                check_compact_addr(c, &inner, e->u.unary.is_compact_addr, e->line);
                 return inner;
             }
             ExprVal inner = check_expr(c, e->u.unary.operand, fs);
-            if (e->u.unary.op == TOK_AMP && inner.is_borrow_alias) {
-                check_error(c, e->line, "cannot take address of borrowed variable '%s'",
-                            inner.borrow_var_name ? inner.borrow_var_name : "?");
+            if (e->u.unary.op == TOK_AMP) {
+                if (inner.is_borrow_alias) {
+                    check_error(c, e->line, "cannot take address of borrowed variable '%s'",
+                                inner.borrow_var_name ? inner.borrow_var_name : "?");
+                }
+                check_compact_addr(c, &inner, e->u.unary.is_compact_addr, e->line);
             }
             return res;
         }
@@ -1115,6 +1155,11 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
             if (ov.type && ov.type->is_slice) {
                 e->u.index.is_slice_index = true;
             }
+            if (ov.tsym && ov.type &&
+                ((ov.type->pointer_depth == 1 && !ov.type->is_array && !ov.type->is_slice) ||
+                 (ov.type->pointer_depth == 0 && (ov.type->is_array || ov.type->is_slice)))) {
+                res.tsym = ov.tsym;
+            }
             return res;
         }
 
@@ -1152,6 +1197,7 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
 
         case EXPR_STRUCT_LIT: {
             TypeSym *ts = e->u.struct_lit.type ? find_type(c, e->u.struct_lit.type->base_name) : NULL;
+            expand_compact_struct_inits(ts, e->u.struct_lit.inits, e->u.struct_lit.init_count);
             if (is_encapsulated_external(ts)) {
                 check_error(c, e->line,
                             "cannot construct linear struct '%s' outside its defining module '%s'",
@@ -1218,6 +1264,9 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                     }
                 } else if (i < vd->field_count) {
                     target_fd = &vd->fields[i];
+                    if (cs->decl->u.choice_d.is_compact) {
+                        fi->field_name = target_fd->name;
+                    }
                 }
 
                 ExprVal fv = {0};
@@ -1729,6 +1778,9 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
 
             if (s->u.var_decl.init) {
                 Expr *init = s->u.var_decl.init;
+                if (init->kind == EXPR_STRUCT_LIT && !init->u.struct_lit.type) {
+                    expand_compact_struct_inits(ts, init->u.struct_lit.inits, init->u.struct_lit.init_count);
+                }
                 if (init->kind == EXPR_STRUCT_LIT && !init->u.struct_lit.type && is_encapsulated_external(ts)) {
                     check_error(c, s->line,
                                 "cannot construct linear struct '%s' outside its defining module '%s'",
@@ -2306,8 +2358,14 @@ int ce_check(Program *prog) {
     c.source = prog->source;
 
     /* Pass 1: Register all types, functions, globals */
+    int pack_depth = 0;
+    const char *prev_origin = NULL;
     for (size_t i = 0; i < prog->count; i++) {
         Decl *d = prog->decls[i];
+        if (d->origin_file != prev_origin) {
+            pack_depth = 0;
+            prev_origin = d->origin_file;
+        }
         switch (d->kind) {
             case DECL_EXTERN_TYPE: {
                 TypeSym ts = {0};
@@ -2322,6 +2380,11 @@ int ce_check(Program *prog) {
             }
             case DECL_STRUCT: {
                 if (!d->u.struct_d.name) break;
+                if (d->u.struct_d.is_compact && pack_depth > 0) {
+                    check_error(&c, d->line,
+                                "compact struct '%s' cannot be declared under active '#pragma pack'",
+                                d->u.struct_d.name);
+                }
                 TypeSym *existing = find_type(&c, d->u.struct_d.name);
                 if (existing) {
                     if (existing->kind == TSYM_TYPEDEF) {
@@ -2347,6 +2410,11 @@ int ce_check(Program *prog) {
                 break;
             }
             case DECL_CHOICE: {
+                if (d->u.choice_d.is_compact && pack_depth > 0) {
+                    check_error(&c, d->line,
+                                "compact choice '%s' cannot be declared under active '#pragma pack'",
+                                d->u.choice_d.name ? d->u.choice_d.name : "<choice>");
+                }
                 TypeSym *existing = find_type(&c, d->u.choice_d.name);
                 if (existing) {
                     if (existing->kind == TSYM_TYPEDEF) {
@@ -2403,7 +2471,26 @@ int ce_check(Program *prog) {
                 DA_PUSH(c.globals, c.global_count, c.global_cap, gs);
                 break;
             }
-            case DECL_PREPROC:
+            case DECL_PREPROC: {
+                const char *pp = d->u.preproc;
+                if (pp && strstr(pp, "pragma") && strstr(pp, "pack")) {
+                    const char *lp = strchr(strstr(pp, "pack"), '(');
+                    if (lp) {
+                        if (strstr(lp, "pop")) {
+                            if (pack_depth > 0) pack_depth--;
+                        } else {
+                            const char *q = lp + 1;
+                            while (*q == ' ' || *q == '\t') q++;
+                            if (*q == ')') {
+                                pack_depth = 0; /* #pragma pack() resets */
+                            } else {
+                                pack_depth++;
+                            }
+                        }
+                    }
+                }
+                break;
+            }
             case DECL_IMPORT:
                 break;
         }

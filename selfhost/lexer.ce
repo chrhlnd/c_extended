@@ -45,6 +45,7 @@ static TokenKind lookup_keyword(const char *s, size_t len) {
     if (kw_eq(s, len, "forget"))     return TOK_KW_FORGET;
     if (kw_eq(s, len, "transition")) return TOK_KW_TRANSITION;
     if (kw_eq(s, len, "borrow"))     return TOK_KW_BORROW;
+    if (kw_eq(s, len, "compact"))    return TOK_KW_COMPACT;
     return TOK_IDENT;
 }
 

@@ -50,6 +50,7 @@ typedef enum TokenKind {
     TOK_KW_FORGET,
     TOK_KW_TRANSITION,
     TOK_KW_BORROW,
+    TOK_KW_COMPACT,
 
     TOK_LPAREN,
     TOK_RPAREN,
@@ -106,7 +107,7 @@ typedef enum TokenKind {
     TOK_SHR
 } TokenKind;
 
-struct Token {
+compact struct Token {
     TokenKind kind;
     const char *text;
     int line;
@@ -122,7 +123,7 @@ struct TokenList {
 /* =========================================================================
  * Type References
  * ========================================================================= */
-struct TypeRef {
+compact struct TypeRef {
     char *base_name;
     bool is_const;
     bool is_struct_kw;
@@ -152,7 +153,7 @@ struct FieldInit {
     Expr *value;
 };
 
-choice ExprData {
+compact choice ExprData {
     Int        { char *lit; };
     Float      { char *lit; };
     Str        { char *lit; };
@@ -173,10 +174,11 @@ choice ExprData {
     Ternary    { Expr *cond; Expr *then_e; Expr *else_e; };
 };
 
-struct Expr {
+compact struct Expr {
     int line;
     int col;
     bool is_slice_index;
+    bool is_compact_addr;
     char *resolved_name; /* resolved_slice_type (Call/SliceOp) or resolved choice_name (ChoiceLit) */
     ExprData data;
 };
@@ -230,7 +232,7 @@ typedef enum StmtKind {
     STMT_EMPTY
 } StmtKind;
 
-struct SwitchCase {
+compact struct SwitchCase {
     bool is_default;
     bool is_choice_case;
     char *choice_name;
@@ -253,7 +255,7 @@ struct SwitchCase {
     int col;
 };
 
-struct Stmt {
+compact struct Stmt {
     StmtKind kind;
     int line;
     int col;
@@ -296,7 +298,7 @@ struct VariantDecl {
     int line;
 };
 
-struct ParamDecl {
+compact struct ParamDecl {
     TypeRef *type;
     char *name;
     bool is_borrow;
@@ -315,7 +317,7 @@ typedef enum DeclKind {
     DECL_GLOBAL_VAR
 } DeclKind;
 
-struct Decl {
+compact struct Decl {
     DeclKind kind;
     int line;
     int col;
@@ -324,6 +326,7 @@ struct Decl {
 
     char *name;
     bool is_linear;
+    bool is_compact;
     bool is_typedef;
     bool is_extern;
     bool is_static;

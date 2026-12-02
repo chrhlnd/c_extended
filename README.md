@@ -188,6 +188,18 @@ fprintf(fp, "hello\n"); // OK: passed downward to C/CE functions or dereferenced
 
 Taint propagates through casts (`(void *)fp`), pointer arithmetic (`fp + n`), and ternaries (`?:`), and any use of `fp` after `fh` is consumed is rejected at compile time — all with zero runtime overhead.
 
+### 10. Opt-In `compact` Struct & Choice Layout Optimization
+Unadorned `struct` and `choice` declarations preserve C99's exact "what you see is what you get" field layout (safe for C ABI, GPU vertex buffers, `memcpy`, and wire protocols). Mark internal data types `compact` (`compact struct`, `compact linear struct`, `compact choice`) to stable-sort emitted C99 fields by descending alignment (see `examples/compact_demo.ce` and `selfhost/ast.ce`):
+
+```c
+compact struct Packed { bool a; void *ptr; bool b; double val; }; // 24 B instead of 32 B
+Packed p = { true, &x, false, 3.25 };  // positional init auto-expands to designated (.a = ..., .ptr = ...)
+const Packed *cp = &compact p;         // explicit &compact callout required to take address
+```
+
+- Declaring a `compact` struct/choice under an active `#pragma pack(...)` is a compile-time error.
+- Taking a plain `&expr` of a `compact` struct/choice value is rejected (`use '&compact expr'`) so reordered layouts are never silently passed to C APIs expecting source field order.
+
 ---
 
 ## Real-World Architectural Patterns
@@ -209,7 +221,7 @@ Distilled from wrapping real C APIs (such as SDL3 GPU/audio/windowing in `ce_sdl
 
 ## Language Reference (Additions Over C99)
 
-- **Keywords:** `linear`, `choice`, `boundary`, `import`, `defer`, `cancel`, `forget`, `transition`, `borrow` (plus contextual `extern [linear] type Name[<S1, S2>];`)
+- **Keywords:** `linear`, `choice`, `boundary`, `import`, `defer`, `cancel`, `forget`, `transition`, `borrow`, `compact` (plus contextual `extern [linear] type Name[<S1, S2>];`)
 - **Span Built-ins:** `span_str(lit)`, `span_array(arr)`, `span_from(ptr, len)`, types `[]T` / `const []T`, sub-slice `s[a..b]` / `s[a..]`
 - **Typestate Syntax:** `<S1, S2>` on decls, `<S1 | S2>` union states, `<?var>` state-preserving polymorphism, `<_>` wildcard sink, `<fn>.Result` for inline function-scoped choices
 - **C99 Interop:** `#include` / `#define` / `#ifdef` passthrough, `extern` prototypes for C stdlib/OS APIs, `do/while`, bitwise/modulo assignments, multi-variable declarations, function pointers, forward `typedef struct Foo Foo;`
@@ -238,7 +250,7 @@ mingw32-make stage0
 # Transpile-only to inspect generated C99 (+ sibling .h header)
 .\ce.exe examples/winsock_demo.ce -o build/winsock_demo.c
 
-# Run the full 56-test suite (12 end-to-end runnable demos + 44 negative checker tests)
+# Run the full 59-test suite (13 end-to-end runnable demos + 46 negative checker tests)
 powershell -ExecutionPolicy Bypass -File .\run_tests.ps1
 # (Optional: test a specific binary via -CeExe .\build\ce_stage0.exe)
 

@@ -13,6 +13,7 @@ typedef struct {
 
 typedef struct {
     FILE *out;
+    const Program *prog;
     const char *filename;
     int indent;
     int temp_id;
@@ -846,6 +847,79 @@ static void emit_import_include(Codegen *cg, const char *import_path) {
     }
 }
 
+static int estimate_type_align(const Program *prog, const TypeRef *t, int depth) {
+    if (!t || !t->base_name) return 8;
+    if (t->pointer_depth > 0 || t->is_slice || t->fn_ptr_params) return 8;
+    const char *b = t->base_name;
+    if (strcmp(b, "long double") == 0) return 16;
+    if (strcmp(b, "char") == 0 || strcmp(b, "signed char") == 0 || strcmp(b, "unsigned char") == 0 ||
+        strcmp(b, "bool") == 0 || strcmp(b, "_Bool") == 0 ||
+        strcmp(b, "int8_t") == 0 || strcmp(b, "uint8_t") == 0) return 1;
+    if (strcmp(b, "short") == 0 || strcmp(b, "unsigned short") == 0 || strcmp(b, "short int") == 0 ||
+        strcmp(b, "int16_t") == 0 || strcmp(b, "uint16_t") == 0) return 2;
+    if (strcmp(b, "int") == 0 || strcmp(b, "unsigned") == 0 || strcmp(b, "unsigned int") == 0 ||
+        strcmp(b, "signed") == 0 || strcmp(b, "signed int") == 0 || strcmp(b, "float") == 0 ||
+        strcmp(b, "int32_t") == 0 || strcmp(b, "uint32_t") == 0) return 4;
+    if (prog && depth < 4) {
+        for (size_t i = 0; i < prog->count; i++) {
+            const Decl *d = prog->decls[i];
+            if (d->kind == DECL_ENUM && d->u.enum_d.name && strcmp(d->u.enum_d.name, b) == 0) {
+                return 4;
+            }
+            if (d->kind == DECL_STRUCT && d->u.struct_d.name && strcmp(d->u.struct_d.name, b) == 0) {
+                int max_a = 1;
+                for (size_t f = 0; f < d->u.struct_d.field_count; f++) {
+                    int fa = estimate_type_align(prog, d->u.struct_d.fields[f].type, depth + 1);
+                    if (fa > max_a) max_a = fa;
+                }
+                return max_a;
+            }
+            if (d->kind == DECL_CHOICE && d->u.choice_d.name && strcmp(d->u.choice_d.name, b) == 0) {
+                int max_a = 4; /* tag enum */
+                for (size_t v = 0; v < d->u.choice_d.variant_count; v++) {
+                    for (size_t f = 0; f < d->u.choice_d.variants[v].field_count; f++) {
+                        int fa = estimate_type_align(prog, d->u.choice_d.variants[v].fields[f].type, depth + 1);
+                        if (fa > max_a) max_a = fa;
+                    }
+                }
+                return max_a;
+            }
+        }
+    }
+    return 8;
+}
+
+static void emit_fields_ordered(Codegen *cg, const FieldDecl *fields, size_t count, bool is_compact) {
+    if (!is_compact || count <= 1) {
+        for (size_t i = 0; i < count; i++) {
+            emit_indent(cg);
+            emit_type_and_name(cg, fields[i].type, fields[i].name);
+            fputs(";\n", cg->out);
+        }
+        return;
+    }
+    size_t stack_ord[128];
+    size_t *ord = count <= 128 ? stack_ord : (size_t *)malloc(count * sizeof(size_t));
+    for (size_t i = 0; i < count; i++) ord[i] = i;
+    /* Stable insertion sort by descending alignment */
+    for (size_t i = 1; i < count; i++) {
+        size_t key = ord[i];
+        int key_a = estimate_type_align(cg->prog, fields[key].type, 0);
+        size_t j = i;
+        while (j > 0 && estimate_type_align(cg->prog, fields[ord[j - 1]].type, 0) < key_a) {
+            ord[j] = ord[j - 1];
+            j--;
+        }
+        ord[j] = key;
+    }
+    for (size_t i = 0; i < count; i++) {
+        emit_indent(cg);
+        emit_type_and_name(cg, fields[ord[i]].type, fields[ord[i]].name);
+        fputs(";\n", cg->out);
+    }
+    if (ord != stack_ord) free(ord);
+}
+
 static void emit_decl(Codegen *cg, const Decl *d) {
     if (d->is_imported) return;
     switch (d->kind) {
@@ -878,11 +952,7 @@ static void emit_decl(Codegen *cg, const Decl *d) {
                 fprintf(cg->out, "typedef struct %s {\n", d->u.struct_d.name ? d->u.struct_d.name : "");
             }
             cg->indent = 1;
-            for (size_t i = 0; i < d->u.struct_d.field_count; i++) {
-                emit_indent(cg);
-                emit_type_and_name(cg, d->u.struct_d.fields[i].type, d->u.struct_d.fields[i].name);
-                fputs(";\n", cg->out);
-            }
+            emit_fields_ordered(cg, d->u.struct_d.fields, d->u.struct_d.field_count, d->u.struct_d.is_compact);
             cg->indent = 0;
             if (already_td) {
                 fputs("};\n\n", cg->out);
@@ -932,11 +1002,7 @@ static void emit_decl(Codegen *cg, const Decl *d) {
                     if (vd->field_count == 0) continue;
                     fprintf(cg->out, "        struct {\n");
                     cg->indent = 3;
-                    for (size_t f = 0; f < vd->field_count; f++) {
-                        emit_indent(cg);
-                        emit_type_and_name(cg, vd->fields[f].type, vd->fields[f].name);
-                        fputs(";\n", cg->out);
-                    }
+                    emit_fields_ordered(cg, vd->fields, vd->field_count, d->u.choice_d.is_compact);
                     cg->indent = 0;
                     fprintf(cg->out, "        } %s;\n", vd->name);
                 }
@@ -1194,6 +1260,7 @@ static void emit_slice_preamble(const Program *prog, FILE *out, bool include_che
 int ce_codegen(const Program *prog, FILE *out) {
     Codegen cg = {0};
     cg.out = out;
+    cg.prog = prog;
     cg.filename = prog->filename;
 
     fprintf(out, "/* Generated by ce (C Extended: Higher RAII + Typestate) from %s */\n", prog->filename);
@@ -1224,6 +1291,7 @@ int ce_codegen(const Program *prog, FILE *out) {
 int ce_codegen_header(const Program *prog, FILE *out) {
     Codegen cg = {0};
     cg.out = out;
+    cg.prog = prog;
     cg.filename = prog->filename;
 
     fprintf(out, "/* Generated header by ce from %s */\n", prog->filename);

@@ -77,6 +77,7 @@ typedef enum {
     TOK_KW_TRANSITION,
     TOK_KW_TYPE,
     TOK_KW_BORROW,
+    TOK_KW_COMPACT,
 
     /* Punctuation & Operators */
     TOK_LPAREN,    /* ( */
@@ -217,6 +218,7 @@ struct Expr {
         struct {
             TokenKind op;
             bool is_postfix;
+            bool is_compact_addr; /* &compact expr */
             Expr *operand;
         } unary;
         struct {
@@ -472,6 +474,7 @@ typedef struct {
         struct {
             char *name;
             bool is_linear;
+            bool is_compact;
             bool is_typedef;
             char **states;
             size_t state_count;
@@ -483,6 +486,7 @@ typedef struct {
         struct {
             char *name;
             bool is_linear;
+            bool is_compact;
             VariantDecl *variants;
             size_t variant_count;
             size_t variant_cap;

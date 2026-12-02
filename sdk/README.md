@@ -212,10 +212,11 @@ Distilled from wrapping real C APIs (such as SDL3 GPU/audio/windowing in `ce_sdl
       fprintf(fp, "hello\n"); // OK: downward calls & dereference allowed
       ```
       The checker rejects `fp` on the RHS of `=`, in variable/struct/choice initializers, in `return`, under `&`, through casts/pointer arithmetic/ternaries, or after `fh` is consumed (see `examples/borrow_demo.ce`).
+12. **Opt-In `compact` Layout Optimization (`compact struct` / `compact choice`):** Unadorned structs keep C99 WYSIWYG layout (safe for FFI/GPU/`memcpy`). Add `compact` to internal structs/choices to stable-sort emitted fields by descending alignment; positional initializers auto-expand to designated initializers (preserving `{0}`), `#pragma pack` + `compact` is rejected, and taking the address of a `compact` value requires explicit `&compact expr` (see `examples/compact_demo.ce`).
 
 ---
 
 ### Keywords & Built-ins Summary
-- **Keywords:** `linear`, `choice`, `boundary`, `import`, `defer`, `cancel`, `forget`, `transition`, `borrow`, contextual `extern [linear] type`
+- **Keywords:** `linear`, `choice`, `boundary`, `import`, `defer`, `cancel`, `forget`, `transition`, `borrow`, `compact`, contextual `extern [linear] type`
 - **Built-ins:** `span_str`, `span_array`, `span_from`
-- **Syntax:** `[]T`, `const []T`, `s[a..b]`, `<S1 | S2>`, `<?var>`, `<_>`, `<fn>.Result`, `Variant(x) = expr [else { case ... }];`, `defer return <expr>;`, `borrow(owner) T x = expr;`
+- **Syntax:** `[]T`, `const []T`, `s[a..b]`, `<S1 | S2>`, `<?var>`, `<_>`, `<fn>.Result`, `Variant(x) = expr [else { case ... }];`, `defer return <expr>;`, `borrow(owner) T x = expr;`, `&compact expr`

@@ -10,6 +10,8 @@ import "ast.ce";
 extern int strcmp(const char *a, const char *b);
 extern int strncmp(const char *a, const char *b, size_t n);
 extern char *strncat(char *dst, const char *src, size_t n);
+extern char *strstr(const char *a, const char *b);
+extern char *strchr(const char *s, int c);
 extern int fputc(int c, FILE *f);
 
 /* =========================================================================
@@ -535,6 +537,43 @@ static void verify_states_match(Checker *c, const FlowState *a, const FlowState 
 /* =========================================================================
  * Expression Checking
  * ========================================================================= */
+static bool is_compact_value_expr(const ExprVal *ev) {
+    if (!ev || !ev->tsym) return false;
+    if (ev->type && (ev->type->pointer_depth > 0 || ev->type->is_slice || ev->type->is_array)) {
+        return false;
+    }
+    if ((ev->tsym->kind == TSYM_STRUCT || ev->tsym->kind == TSYM_CHOICE) && ev->tsym->decl->is_compact) {
+        return true;
+    }
+    return false;
+}
+
+static void check_compact_addr(Checker *c, const ExprVal *inner, bool is_compact_addr, int line) {
+    bool is_cmp = is_compact_value_expr(inner);
+    if (is_cmp && !is_compact_addr) {
+        fprintf(stderr, "%s:%d: error: cannot take plain address '&' of compact type '%s' (use '&compact expr')\n",
+                c->filename, line, inner->tsym->name);
+        err_done(c, line);
+    } else if (!is_cmp && is_compact_addr) {
+        fprintf(stderr, "%s:%d: error: '&compact' used on non-compact expression\n", c->filename, line);
+        err_done(c, line);
+    }
+}
+
+static void expand_compact_struct_inits(const TypeSym *ts, FieldInit *inits, size_t init_count) {
+    if (!ts || ts->kind != TSYM_STRUCT || !ts->decl->is_compact) return;
+    if (init_count == 1 && !inits[0].field_name) {
+        const char *lit = expr_int_lit(inits[0].value);
+        if (lit && strcmp(lit, "0") == 0) return; /* preserve C99 {0} zero-initializer */
+    }
+    size_t fcount = ts->decl->field_count;
+    for (size_t i = 0; i < init_count; i = i + 1) {
+        if (!inits[i].field_name && i < fcount) {
+            inits[i].field_name = ts->decl->fields[i].name;
+        }
+    }
+}
+
 static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs);
 
 static void check_borrow_alias_liveness(Checker *c, const VarSlot *v, const FlowState *fs, int line) {
@@ -761,13 +800,17 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                             c->filename, e->line, inner.borrow_var_name ? inner.borrow_var_name : "?");
                     err_done(c, e->line);
                 }
+                check_compact_addr(c, &inner, e->is_compact_addr, e->line);
                 return inner;
             }
             ExprVal inner = check_expr(c, operand, fs);
-            if (op == TOK_AMP && inner.is_borrow_alias) {
-                fprintf(stderr, "%s:%d: error: cannot take address of borrowed variable '%s'\n",
-                        c->filename, e->line, inner.borrow_var_name ? inner.borrow_var_name : "?");
-                err_done(c, e->line);
+            if (op == TOK_AMP) {
+                if (inner.is_borrow_alias) {
+                    fprintf(stderr, "%s:%d: error: cannot take address of borrowed variable '%s'\n",
+                            c->filename, e->line, inner.borrow_var_name ? inner.borrow_var_name : "?");
+                    err_done(c, e->line);
+                }
+                check_compact_addr(c, &inner, e->is_compact_addr, e->line);
             }
             return res;
         }
@@ -1027,7 +1070,7 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                 }
 
                 if (i < pcount) {
-                    ParamDecl *pd = &fd->params[i];
+                    ParamDecl *pd = &compact fd->params[i];
                     TypeSym *pts = find_type(c, pd->type->base_name);
                     uint64_t pmask = resolve_state_mask(c, pd->type, pts, pd->line);
                     bool p_linear = is_type_linear(c, pd->type, false);
@@ -1126,6 +1169,11 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
             ExprVal ov = check_expr(c, obj, fs);
             check_expr(c, index, fs);
             if (ov.type && ov.type->is_slice) e->is_slice_index = true;
+            if (ov.tsym && ov.type &&
+                ((ov.type->pointer_depth == 1 && !ov.type->is_array && !ov.type->is_slice) ||
+                 (ov.type->pointer_depth == 0 && (ov.type->is_array || ov.type->is_slice)))) {
+                res.tsym = ov.tsym;
+            }
             return res;
         }
 
@@ -1162,6 +1210,7 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
 
         case StructLit(type, inits, init_count, init_cap): {
             TypeSym *ts = type ? find_type(c, type->base_name) : NULL;
+            expand_compact_struct_inits(ts, inits, init_count);
             if (is_encapsulated_external(ts)) {
                 fprintf(stderr, "%s:%d: error: cannot construct linear struct '%s' outside its defining module '%s'\n",
                         c->filename, e->line, ts->name, ts->decl->origin_file);
@@ -1227,6 +1276,9 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                     }
                 } else if (i < vd->field_count) {
                     target_fd = &vd->fields[i];
+                    if (cs->decl->is_compact) {
+                        fi->field_name = target_fd->name;
+                    }
                 }
 
                 const char *fv_ident = expr_ident_name(fi->value);
@@ -1325,7 +1377,7 @@ static void check_choice_switch(Checker *c, Stmt *s, ExprVal *sv, FlowState *fs)
     size_t exit_count = 0, exit_cap = 0;
 
     for (size_t i = 0; i < s->case_count; i = i + 1) {
-        SwitchCase *sc = &s->cases[i];
+        SwitchCase *sc = &compact s->cases[i];
         FlowState cstate = flow_clone(c, &base_state);
 
         ControlCtx ctx = { .loop_scope_depth = c->scope_depth + 1, .is_switch = true };
@@ -1491,7 +1543,7 @@ static void check_choice_bind(Checker *c, Stmt *s, FlowState *fs) {
     bool *covered = (bool *)arena_alloc(c->scratch, (vcount ? vcount : 1) * sizeof(bool));
     bool has_default = false;
 
-    SwitchCase *bc = &s->bind_case;
+    SwitchCase *bc = &compact s->bind_case;
     if (bc->choice_name && strcmp(bc->choice_name, cs->name) != 0) {
         fprintf(stderr, "%s:%d: error: destructuring qualifier '%s' does not match choice '%s'\n",
                 c->filename, bc->line, bc->choice_name, cs->name);
@@ -1528,7 +1580,7 @@ static void check_choice_bind(Checker *c, Stmt *s, FlowState *fs) {
     FlowState base_state = flow_clone(c, fs);
 
     for (size_t i = 0; i < s->case_count; i = i + 1) {
-        SwitchCase *sc = &s->cases[i];
+        SwitchCase *sc = &compact s->cases[i];
         FlowState cstate = flow_clone(c, &base_state);
         c->scope_depth = c->scope_depth + 1;
 
@@ -1666,6 +1718,9 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
                 Expr *init = s->expr1;
                 switch (init->data) {
                     case StructLit(st_ty, st_inits, st_cnt, st_cap):
+                        if (!st_ty) {
+                            expand_compact_struct_inits(ts, st_inits, st_cnt);
+                        }
                         if (!st_ty && is_encapsulated_external(ts)) {
                             fprintf(stderr, "%s:%d: error: cannot construct linear struct '%s' outside its defining module '%s'\n",
                                     c->filename, s->line, ts->name, ts->decl->origin_file);
@@ -1953,7 +2008,7 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
             size_t exit_count = 0, exit_cap = 0;
             bool has_default = false;
             for (size_t i = 0; i < s->case_count; i = i + 1) {
-                SwitchCase *sc = &s->cases[i];
+                SwitchCase *sc = &compact s->cases[i];
                 if (sc->is_default) has_default = true;
                 FlowState cs = flow_clone(c, &base);
                 ControlCtx ctx = { .loop_scope_depth = c->scope_depth + 1, .is_switch = true };
@@ -2110,7 +2165,7 @@ static void check_function(Checker *c, Decl *fd) {
     FlowState fs = { .slots = NULL, .count = 0, .defer_active_mask = 0, .terminated = false };
 
     for (size_t i = 0; i < fd->param_count; i = i + 1) {
-        ParamDecl *pd = &fd->params[i];
+        ParamDecl *pd = &compact fd->params[i];
         if (!pd->name) continue;
         TypeSym *ts = find_type(c, pd->type->base_name);
         uint64_t mask = resolve_state_mask(c, pd->type, ts, pd->line);
@@ -2154,8 +2209,14 @@ static void check_function(Checker *c, Decl *fd) {
 static int ce_check_with_scratch(CeArena *arena, CeArena *scratch, Program *prog) {
     Checker c = { .arena = arena, .scratch = scratch, .filename = prog->filename, .source = prog->source, .err_count = 0 };
 
+    int pack_depth = 0;
+    const char *prev_origin = NULL;
     for (size_t i = 0; i < prog->count; i = i + 1) {
         Decl *d = prog->decls[i];
+        if (d->origin_file != prev_origin) {
+            pack_depth = 0;
+            prev_origin = d->origin_file;
+        }
         switch (d->kind) {
             case DECL_EXTERN_TYPE: {
                 if (find_type(&c, d->name)) break;
@@ -2168,6 +2229,11 @@ static int ce_check_with_scratch(CeArena *arena, CeArena *scratch, Program *prog
             }
             case DECL_STRUCT: {
                 if (!d->name) break;
+                if (d->is_compact && pack_depth > 0) {
+                    fprintf(stderr, "%s:%d: error: compact struct '%s' cannot be declared under active '#pragma pack'\n",
+                            c.filename, d->line, d->name);
+                    err_done(&c, d->line);
+                }
                 TypeSym *existing = find_type(&c, d->name);
                 if (existing) {
                     if (existing->kind == TSYM_TYPEDEF) {
@@ -2188,6 +2254,11 @@ static int ce_check_with_scratch(CeArena *arena, CeArena *scratch, Program *prog
                 break;
             }
             case DECL_CHOICE: {
+                if (d->is_compact && pack_depth > 0) {
+                    fprintf(stderr, "%s:%d: error: compact choice '%s' cannot be declared under active '#pragma pack'\n",
+                            c.filename, d->line, d->name ? d->name : "<choice>");
+                    err_done(&c, d->line);
+                }
                 TypeSym *existing = find_type(&c, d->name);
                 if (existing) {
                     if (existing->kind == TSYM_TYPEDEF) {
@@ -2245,7 +2316,26 @@ static int ce_check_with_scratch(CeArena *arena, CeArena *scratch, Program *prog
                 c.global_count = c.global_count + 1;
                 break;
             }
-            case DECL_PREPROC:
+            case DECL_PREPROC: {
+                const char *pp = d->name;
+                if (pp && strstr(pp, "pragma") && strstr(pp, "pack")) {
+                    const char *lp = strchr(strstr(pp, "pack"), '(');
+                    if (lp) {
+                        if (strstr(lp, "pop")) {
+                            if (pack_depth > 0) pack_depth = pack_depth - 1;
+                        } else {
+                            const char *q = lp + 1;
+                            while (*q == ' ' || *q == '\t') q = q + 1;
+                            if (*q == ')') {
+                                pack_depth = 0;
+                            } else {
+                                pack_depth = pack_depth + 1;
+                            }
+                        }
+                    }
+                }
+                break;
+            }
             case DECL_IMPORT:
                 break;
         }

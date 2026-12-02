@@ -1,0 +1,10 @@
+#pragma pack(push, 1)
+compact struct BadPacked {
+    char a;
+    int b;
+};
+#pragma pack(pop)
+
+int main(void) {
+    return 0;
+}

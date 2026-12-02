@@ -1,0 +1,117 @@
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+
+extern int printf(const char *fmt, ...);
+
+/* Default C layout: WYSIWYG (interleaved 1-byte bools and 8-byte pointers/doubles) */
+struct NaiveLayout {
+    bool flag_a;
+    void *ptr;
+    bool flag_b;
+    double val;
+    uint8_t tag;
+    int32_t count;
+};
+
+/* Opt-in compact layout: fields stable-sorted by descending alignment */
+compact struct CompactLayout {
+    bool flag_a;
+    void *ptr;
+    bool flag_b;
+    double val;
+    uint8_t tag;
+    int32_t count;
+};
+
+/* compact linear struct with typestate */
+compact linear struct CompactHandle<Open> {
+    bool active;
+    void *raw;
+    uint8_t kind;
+    int32_t id;
+};
+
+void close_handle(CompactHandle<Open> h) {
+    forget(h);
+}
+
+/* Regular vs compact choice */
+choice NaiveEvent {
+    Hit { bool crit; uint64_t ts; bool blocked; int32_t dmg; };
+    Miss {};
+};
+
+compact choice CompactEvent {
+    Hit { bool crit; uint64_t ts; bool blocked; int32_t dmg; };
+    Miss {};
+};
+
+boundary int main(void) {
+    int dummy = 77;
+
+    /* Positional initializer on compact struct -> expanded to designated by ce */
+    CompactLayout c = { true, &dummy, false, 3.25, 9, 42 };
+    CompactLayout zero = {0};
+
+    /* Positional typed literal on compact struct */
+    CompactLayout c2 = CompactLayout { false, &dummy, true, 6.5, 3, 99 };
+
+    printf("sizeof(NaiveLayout)   = %zu\n", sizeof(NaiveLayout));
+    printf("sizeof(CompactLayout) = %zu\n", sizeof(CompactLayout));
+    printf("sizeof(NaiveEvent)    = %zu\n", sizeof(NaiveEvent));
+    printf("sizeof(CompactEvent)  = %zu\n", sizeof(CompactEvent));
+
+    if (sizeof(CompactLayout) >= sizeof(NaiveLayout)) {
+        printf("FAIL: expected CompactLayout < NaiveLayout\n");
+        return 1;
+    }
+    if (sizeof(CompactEvent) >= sizeof(NaiveEvent)) {
+        printf("FAIL: expected CompactEvent < NaiveEvent\n");
+        return 1;
+    }
+    if (!c.flag_a || c.ptr != &dummy || c.flag_b || c.val != 3.25 || c.tag != 9 || c.count != 42) {
+        printf("FAIL: positional init mismatch on c\n");
+        return 1;
+    }
+    if (zero.flag_a || zero.ptr != NULL || zero.val != 0.0 || zero.count != 0) {
+        printf("FAIL: {0} zero-init mismatch\n");
+        return 1;
+    }
+    if (c2.flag_a || c2.ptr != &dummy || !c2.flag_b || c2.val != 6.5 || c2.tag != 3 || c2.count != 99) {
+        printf("FAIL: typed positional init mismatch on c2\n");
+        return 1;
+    }
+
+    /* Explicit &compact callout required to take address of a compact value */
+    const CompactLayout *cp = &compact c;
+    if (cp->count != 42 || cp->val != 3.25) {
+        printf("FAIL: &compact pointer check failed\n");
+        return 1;
+    }
+
+    CompactHandle<Open> h = CompactHandle<Open> { true, &dummy, 2, 123 };
+    defer close_handle(h);
+    if (!h.active || h.raw != &dummy || h.kind != 2 || h.id != 123) {
+        printf("FAIL: compact linear struct positional init mismatch\n");
+        return 1;
+    }
+
+    /* Positional init on compact choice variant */
+    CompactEvent ev = CompactEvent::Hit { true, 123456789ULL, false, 55 };
+    switch (ev) {
+        case Hit(crit, ts, blocked, dmg):
+            if (!crit || ts != 123456789ULL || blocked || dmg != 55) {
+                printf("FAIL: compact choice positional init mismatch\n");
+                return 1;
+            }
+            printf("CompactEvent::Hit OK (crit=%d ts=%llu dmg=%d)\n",
+                   (int)crit, (unsigned long long)ts, dmg);
+            break;
+        case Miss:
+            return 1;
+    }
+
+    return 0;
+}

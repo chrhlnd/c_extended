@@ -31,13 +31,13 @@ struct Parser {
 };
 
 static const Token *peek(Parser *p) {
-    if (p->pos >= p->count) return &p->toks[p->count - 1];
-    return &p->toks[p->pos];
+    if (p->pos >= p->count) return &compact p->toks[p->count - 1];
+    return &compact p->toks[p->pos];
 }
 
 static const Token *peek_n(Parser *p, size_t offset) {
-    if (p->pos + offset >= p->count) return &p->toks[p->count - 1];
-    return &p->toks[p->pos + offset];
+    if (p->pos + offset >= p->count) return &compact p->toks[p->count - 1];
+    return &compact p->toks[p->pos + offset];
 }
 
 static const Token *advance(Parser *p) {
@@ -533,8 +533,14 @@ static Expr *parse_unary(Parser *p) {
         t->kind == TOK_TILDE || t->kind == TOK_AMP || t->kind == TOK_STAR ||
         t->kind == TOK_PLUSPLUS || t->kind == TOK_MINUSMINUS) {
         advance(p);
+        bool is_cmp_addr = false;
+        if (t->kind == TOK_AMP && match(p, TOK_KW_COMPACT)) {
+            is_cmp_addr = true;
+        }
         Expr *op = parse_unary(p);
-        return new_expr(p, t, ExprData::Unary { .op = t->kind, .is_postfix = false, .operand = op });
+        Expr *res = new_expr(p, t, ExprData::Unary { .op = t->kind, .is_postfix = false, .operand = op });
+        res->is_compact_addr = is_cmp_addr;
+        return res;
     }
     return parse_postfix(p);
 }
@@ -1131,13 +1137,14 @@ static void push_decl(Parser *p, Program *prog, Decl *d) {
     prog->count = prog->count + 1;
 }
 
-static void parse_choice_or_fn_result(Parser *p, Program *prog, bool is_linear, bool is_extern,
-                                      bool is_static, const Token *start) {
+static void parse_choice_or_fn_result(Parser *p, Program *prog, bool is_linear, bool is_compact,
+                                      bool is_extern, bool is_static, const Token *start) {
     expect(p, TOK_KW_CHOICE, "'choice'");
 
     if (check(p, TOK_LBRACE)) {
         Decl *cd = new_decl(p, DECL_CHOICE, start);
         cd->is_linear = is_linear;
+        cd->is_compact = is_compact;
         parse_choice_variants(p, cd);
 
         const Token *fn_tok = peek(p);
@@ -1159,6 +1166,7 @@ static void parse_choice_or_fn_result(Parser *p, Program *prog, bool is_linear, 
 
     Decl *d = new_decl(p, DECL_CHOICE, start);
     d->is_linear = is_linear;
+    d->is_compact = is_compact;
     const Token *nm = peek(p);
     if (expect(p, TOK_IDENT, "choice name")) {
         d->name = arena_strdup(p->arena, nm->text);
@@ -1396,17 +1404,24 @@ static void parse_decl(Parser *p, Program *prog) {
         return;
     }
 
-    if (check(p, TOK_KW_LINEAR)) {
-        advance(p);
+    if (check(p, TOK_KW_LINEAR) || check(p, TOK_KW_COMPACT)) {
+        bool is_linear = false;
+        bool is_compact = false;
+        while (check(p, TOK_KW_LINEAR) || check(p, TOK_KW_COMPACT)) {
+            if (match(p, TOK_KW_LINEAR)) is_linear = true;
+            if (match(p, TOK_KW_COMPACT)) is_compact = true;
+        }
         if (check(p, TOK_KW_STRUCT)) {
-            push_decl(p, prog, parse_struct_decl(p, true, false, t));
+            Decl *d = parse_struct_decl(p, is_linear, false, t);
+            d->is_compact = is_compact;
+            push_decl(p, prog, d);
             return;
         }
         if (check(p, TOK_KW_CHOICE)) {
-            parse_choice_or_fn_result(p, prog, true, false, false, t);
+            parse_choice_or_fn_result(p, prog, is_linear, is_compact, false, false, t);
             return;
         }
-        parse_error(p, peek(p), "'struct' or 'choice' after 'linear'");
+        parse_error(p, peek(p), "'struct' or 'choice' after 'linear'/'compact'");
         return;
     }
 
@@ -1417,7 +1432,7 @@ static void parse_decl(Parser *p, Program *prog) {
     }
 
     if (check(p, TOK_KW_CHOICE)) {
-        parse_choice_or_fn_result(p, prog, false, false, false, t);
+        parse_choice_or_fn_result(p, prog, false, false, false, false, t);
         return;
     }
 
@@ -1435,7 +1450,12 @@ static void parse_decl(Parser *p, Program *prog) {
 
     if (match(p, TOK_KW_EXTERN)) {
         is_extern = true;
-        bool ext_linear = match(p, TOK_KW_LINEAR);
+        bool ext_linear = false;
+        bool ext_compact = false;
+        while (check(p, TOK_KW_LINEAR) || check(p, TOK_KW_COMPACT)) {
+            if (match(p, TOK_KW_LINEAR)) ext_linear = true;
+            if (match(p, TOK_KW_COMPACT)) ext_compact = true;
+        }
         if (check(p, TOK_IDENT) && strcmp(peek(p)->text, "type") == 0) {
             advance(p);
             Decl *d = new_decl(p, DECL_EXTERN_TYPE, t);
@@ -1451,16 +1471,21 @@ static void parse_decl(Parser *p, Program *prog) {
             return;
         }
         if (check(p, TOK_KW_CHOICE)) {
-            parse_choice_or_fn_result(p, prog, ext_linear, true, false, t);
+            parse_choice_or_fn_result(p, prog, ext_linear, ext_compact, true, false, t);
             return;
         }
         returns_linear = ext_linear;
     } else if (match(p, TOK_KW_STATIC)) {
         is_static = true;
         if (match(p, TOK_KW_BOUNDARY)) is_boundary = true;
-        bool st_linear = match(p, TOK_KW_LINEAR);
+        bool st_linear = false;
+        bool st_compact = false;
+        while (check(p, TOK_KW_LINEAR) || check(p, TOK_KW_COMPACT)) {
+            if (match(p, TOK_KW_LINEAR)) st_linear = true;
+            if (match(p, TOK_KW_COMPACT)) st_compact = true;
+        }
         if (check(p, TOK_KW_CHOICE)) {
-            parse_choice_or_fn_result(p, prog, st_linear, false, true, t);
+            parse_choice_or_fn_result(p, prog, st_linear, st_compact, false, true, t);
             return;
         }
         returns_linear = st_linear;

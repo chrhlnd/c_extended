@@ -28,6 +28,7 @@ struct CgCtrl {
 struct Codegen {
     CeArena *scratch;
     FILE *out;
+    const Program *prog;
     const char *filename;
     int indent;
     int temp_id;
@@ -370,7 +371,7 @@ static bool stmt_terminates(const Stmt *s, bool allow_break) {
         case STMT_SWITCH:
             if (!s->is_choice_switch || s->case_count == 0) return false;
             for (size_t i = 0; i < s->case_count; i = i + 1) {
-                const SwitchCase *sc = &s->cases[i];
+                const SwitchCase *sc = &compact s->cases[i];
                 bool ct = false;
                 for (size_t j = 0; j < sc->stmt_count; j = j + 1) {
                     if (stmt_terminates(sc->stmts[j], false)) {
@@ -567,7 +568,7 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
         case STMT_CHOICE_BIND: {
             cg->temp_id = cg->temp_id + 1;
             int tid = cg->temp_id;
-            const SwitchCase *bc = &s->bind_case;
+            const SwitchCase *bc = &compact s->bind_case;
             emit_indent(cg);
             fprintf(cg->out, "%s __ce_bind_%d = ", s->resolved_choice, tid);
             emit_expr(cg, s->expr1);
@@ -582,7 +583,7 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
                 const SwitchCase *def_case = NULL;
                 bool first_branch = true;
                 for (size_t i = 0; i < s->case_count; i = i + 1) {
-                    const SwitchCase *sc = &s->cases[i];
+                    const SwitchCase *sc = &compact s->cases[i];
                     if (sc->is_default) {
                         def_case = sc;
                         continue;
@@ -688,7 +689,7 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
 
                 bool has_default = false;
                 for (size_t i = 0; i < s->case_count; i = i + 1) {
-                    const SwitchCase *sc = &s->cases[i];
+                    const SwitchCase *sc = &compact s->cases[i];
                     emit_indent(cg);
                     if (sc->is_default) {
                         has_default = true;
@@ -752,7 +753,7 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
                 fputs(") {\n", cg->out);
                 cg->indent = cg->indent + 1;
                 for (size_t i = 0; i < s->case_count; i = i + 1) {
-                    const SwitchCase *sc = &s->cases[i];
+                    const SwitchCase *sc = &compact s->cases[i];
                     emit_indent(cg);
                     if (sc->is_default) {
                         fputs("default:\n", cg->out);
@@ -870,6 +871,77 @@ static void emit_import_include(Codegen *cg, const char *import_path) {
     }
 }
 
+static int estimate_type_align(const Program *prog, const TypeRef *t, int depth) {
+    if (!t || !t->base_name) return 8;
+    if (t->pointer_depth > 0 || t->is_slice || t->fn_ptr_params) return 8;
+    const char *b = t->base_name;
+    if (strcmp(b, "long double") == 0) return 16;
+    if (strcmp(b, "char") == 0 || strcmp(b, "signed char") == 0 || strcmp(b, "unsigned char") == 0 ||
+        strcmp(b, "bool") == 0 || strcmp(b, "_Bool") == 0 ||
+        strcmp(b, "int8_t") == 0 || strcmp(b, "uint8_t") == 0) return 1;
+    if (strcmp(b, "short") == 0 || strcmp(b, "unsigned short") == 0 || strcmp(b, "short int") == 0 ||
+        strcmp(b, "int16_t") == 0 || strcmp(b, "uint16_t") == 0) return 2;
+    if (strcmp(b, "int") == 0 || strcmp(b, "unsigned") == 0 || strcmp(b, "unsigned int") == 0 ||
+        strcmp(b, "signed") == 0 || strcmp(b, "signed int") == 0 || strcmp(b, "float") == 0 ||
+        strcmp(b, "int32_t") == 0 || strcmp(b, "uint32_t") == 0) return 4;
+    if (prog && depth < 4) {
+        for (size_t i = 0; i < prog->count; i = i + 1) {
+            const Decl *d = prog->decls[i];
+            if (d->kind == DECL_ENUM && d->name && strcmp(d->name, b) == 0) {
+                return 4;
+            }
+            if (d->kind == DECL_STRUCT && d->name && strcmp(d->name, b) == 0) {
+                int max_a = 1;
+                for (size_t f = 0; f < d->field_count; f = f + 1) {
+                    int fa = estimate_type_align(prog, d->fields[f].type, depth + 1);
+                    if (fa > max_a) max_a = fa;
+                }
+                return max_a;
+            }
+            if (d->kind == DECL_CHOICE && d->name && strcmp(d->name, b) == 0) {
+                int max_a = 4;
+                for (size_t v = 0; v < d->variant_count; v = v + 1) {
+                    for (size_t f = 0; f < d->variants[v].field_count; f = f + 1) {
+                        int fa = estimate_type_align(prog, d->variants[v].fields[f].type, depth + 1);
+                        if (fa > max_a) max_a = fa;
+                    }
+                }
+                return max_a;
+            }
+        }
+    }
+    return 8;
+}
+
+static void emit_fields_ordered(Codegen *cg, const FieldDecl *fields, size_t count, bool is_compact) {
+    if (!is_compact || count <= 1) {
+        for (size_t i = 0; i < count; i = i + 1) {
+            emit_indent(cg);
+            emit_type_and_name(cg, fields[i].type, fields[i].name);
+            fputs(";\n", cg->out);
+        }
+        return;
+    }
+    size_t stack_ord[128];
+    size_t *ord = count <= 128 ? stack_ord : (size_t *)arena_alloc(cg->scratch, count * sizeof(size_t));
+    for (size_t i = 0; i < count; i = i + 1) ord[i] = i;
+    for (size_t i = 1; i < count; i = i + 1) {
+        size_t key = ord[i];
+        int key_a = estimate_type_align(cg->prog, fields[key].type, 0);
+        size_t j = i;
+        while (j > 0 && estimate_type_align(cg->prog, fields[ord[j - 1]].type, 0) < key_a) {
+            ord[j] = ord[j - 1];
+            j = j - 1;
+        }
+        ord[j] = key;
+    }
+    for (size_t i = 0; i < count; i = i + 1) {
+        emit_indent(cg);
+        emit_type_and_name(cg, fields[ord[i]].type, fields[ord[i]].name);
+        fputs(";\n", cg->out);
+    }
+}
+
 static void emit_decl(Codegen *cg, const Decl *d) {
     if (d->is_imported) return;
     switch (d->kind) {
@@ -901,11 +973,7 @@ static void emit_decl(Codegen *cg, const Decl *d) {
                 fprintf(cg->out, "typedef struct %s {\n", d->name ? d->name : "");
             }
             cg->indent = 1;
-            for (size_t i = 0; i < d->field_count; i = i + 1) {
-                emit_indent(cg);
-                emit_type_and_name(cg, d->fields[i].type, d->fields[i].name);
-                fputs(";\n", cg->out);
-            }
+            emit_fields_ordered(cg, d->fields, d->field_count, d->is_compact);
             cg->indent = 0;
             if (already_td) {
                 fputs("};\n\n", cg->out);
@@ -955,11 +1023,7 @@ static void emit_decl(Codegen *cg, const Decl *d) {
                     if (vd->field_count == 0) continue;
                     fprintf(cg->out, "        struct {\n");
                     cg->indent = 3;
-                    for (size_t f = 0; f < vd->field_count; f = f + 1) {
-                        emit_indent(cg);
-                        emit_type_and_name(cg, vd->fields[f].type, vd->fields[f].name);
-                        fputs(";\n", cg->out);
-                    }
+                    emit_fields_ordered(cg, vd->fields, vd->field_count, d->is_compact);
                     cg->indent = 0;
                     fprintf(cg->out, "        } %s;\n", vd->name);
                 }
@@ -1109,7 +1173,7 @@ static void collect_slices_stmt(SliceSet *ss, const Stmt *s) {
                 if (s->bind_case.binding_types) collect_slice_type(ss, s->bind_case.binding_types[b]);
             }
             for (size_t i = 0; i < s->case_count; i = i + 1) {
-                const SwitchCase *sc = &s->cases[i];
+                const SwitchCase *sc = &compact s->cases[i];
                 for (size_t b = 0; b < sc->binding_count; b = b + 1) {
                     if (sc->binding_types) collect_slice_type(ss, sc->binding_types[b]);
                 }
@@ -1118,7 +1182,7 @@ static void collect_slices_stmt(SliceSet *ss, const Stmt *s) {
             break;
         case STMT_SWITCH:
             for (size_t i = 0; i < s->case_count; i = i + 1) {
-                const SwitchCase *sc = &s->cases[i];
+                const SwitchCase *sc = &compact s->cases[i];
                 for (size_t b = 0; b < sc->binding_count; b = b + 1) {
                     if (sc->binding_types) collect_slice_type(ss, sc->binding_types[b]);
                 }
@@ -1214,7 +1278,7 @@ static void emit_slice_preamble(CeArena *scratch, const Program *prog, FILE *out
 }
 
 static int ce_codegen_with_scratch(CeArena *scratch, const Program *prog, FILE *out) {
-    Codegen cg = { .scratch = scratch, .out = out, .filename = prog->filename };
+    Codegen cg = { .scratch = scratch, .out = out, .prog = prog, .filename = prog->filename };
 
     fprintf(out, "/* Generated by ce (C Extended: Higher RAII + Typestate) from %s */\n", prog->filename);
     fputs("#if defined(__GNUC__) || defined(__clang__)\n", out);
@@ -1252,7 +1316,7 @@ boundary int ce_codegen(const Program *prog, FILE *out) {
 }
 
 static int ce_codegen_header_with_scratch(CeArena *scratch, const Program *prog, FILE *out) {
-    Codegen cg = { .scratch = scratch, .out = out, .filename = prog->filename };
+    Codegen cg = { .scratch = scratch, .out = out, .prog = prog, .filename = prog->filename };
 
     fprintf(out, "/* Generated header by ce from %s */\n", prog->filename);
     fputs("#pragma once\n\n", out);
