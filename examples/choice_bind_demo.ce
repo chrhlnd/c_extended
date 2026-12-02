@@ -7,8 +7,7 @@ static int g_destroyed = 0;
 
 linear struct VideoCtx { int id; };
 linear struct Window   { int id; };
-linear struct DeviceOwner { int id; };
-struct Device { int id; };
+linear struct Device   { int id; };
 
 linear choice {
     Ok    { VideoCtx ctx; };
@@ -41,18 +40,21 @@ void destroy_window(Window win) {
 }
 
 linear choice {
-    Ok    { DeviceOwner owner; Device dev; };
+    Ok    { Device dev; };
     Error { const char *msg; };
 }
 create_device(bool fail) {
     if (fail) return Error { .msg = "device creation failed" };
     printf("  create device\n");
-    return Ok { .owner = DeviceOwner { .id = 3 }, .dev = Device { .id = 3 } };
+    return Ok { .dev = Device { .id = 3 } };
 }
-void destroy_device(DeviceOwner owner) {
-    printf("  destroy device #%d\n", owner.id);
+int device_id(borrow Device dev) {
+    return dev.id;
+}
+void destroy_device(Device dev) {
+    printf("  destroy device #%d\n", dev.id);
     g_destroyed = g_destroyed + 1;
-    forget(owner);
+    forget(dev);
 }
 
 /* 3-variant choice (like SDL3 GPU swapchain acquisition) */
@@ -88,14 +90,14 @@ boundary int run_app(bool fail_device) {
     };
     defer destroy_window(win);
 
-    Ok(dev_owner, dev) = create_device(fail_device) else {
+    Ok(dev) = create_device(fail_device) else {
         case Error(msg):
             printf("  caught expected error: %s\n", msg);
             return 2;
     };
-    defer destroy_device(dev_owner);
+    defer destroy_device(dev);
 
-    printf("  running loop on device #%d\n", dev.id);
+    printf("  running loop on device #%d\n", device_id(dev));
     int rendered = 0;
     int f = 0;
     while (f < 5) {

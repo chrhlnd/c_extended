@@ -8,7 +8,9 @@ A **self-hosted** C-to-C transpiler (Stage-0 bootstrap in C11 under `src/`, defa
 - **Choice-Propagation & `boundary`:** Functions calling a `choice`-returning operation must return a `choice` themselves unless explicitly marked `boundary` (for entry points, C ABI callbacks, or error sinks).
 - **State-Preserving Polymorphism (`<?var>` & `<_>`):** Write a single C function that works across ownership or lifecycle states (e.g., `Arena<?own>`) while preserving the caller's exact concrete state, or accept any state in a sink (`FileHandle<_>`).
 - **Spans (`[]T` / `const []T`):** Fat pointer + length views (`span_str`, `span_array`, `span_from`) with bounds-checked indexing (`s[i]`) and sub-slicing (`s[a..b]`, `s[a..]`), opt-out via `-DCE_NO_BOUNDS_CHECK`.
-- **Static `defer` & `cancel`:** Block-scoped LIFO `defer` plus zero-overhead compile-time named `defer(name)` / `cancel(name)` for rollback/commit transactions.
+- **Static `defer` & `cancel`:** Block-scoped LIFO `defer` (plus `defer return <expr>;`) and zero-overhead compile-time named `defer(name)` / `cancel(name)` for rollback/commit transactions.
+- **Scoped `borrow` & `borrow(owner)` Aliases:** Non-consuming `borrow` parameters eliminate handle-threading boilerplate, while `borrow(owner)` binds a non-escaping raw pointer alias checked against `=`, `&`, `return`, and use-after-consume.
+- **Opt-In `compact` Layout Optimization:** Unadorned `struct`/`choice` keeps C99's exact WYSIWYG layout; mark internal types `compact` to pack fields by descending alignment, auto-expand positional initializers, reject `#pragma pack` conflicts, and guard address-taking with `&compact expr`.
 - **C-Like File Modules (`import`) & Encapsulation:** Single-file modules auto-emitting sibling `.h` headers, with private fields/construction/`transition`/`forget` for primitive `linear struct`s.
 - **Compiler-Agnostic C99 Output:** Emits clean C99 (`-Wall -Wextra -Werror`) with `#line` directives and passes `#include` directives straight through, fronting `gcc`, `clang`, or MSVC.
 
@@ -95,27 +97,32 @@ arena_alloc(Arena<?own> a, size_t n);
 
 Passing an `Arena<External>` through `arena_alloc` preserves `External`, so calling `arena_destroy(Arena<Owned>)` on it afterward is a compile error.
 
-### 3. Linear Owner + Non-Linear Handle (Practical High-Frequency Pattern)
-Because `ce` uses pure consume-and-return linearity (no `borrow` keyword), threading a linear allocator or `FILE *` through hundreds of calls would be noisy. Instead, return a **linear owner** alongside a **non-linear handle** (used throughout `selfhost/arena.ce` and `selfhost/file.ce`):
+### 3. Non-Consuming `borrow` Parameters & Scoped `borrow(owner)` Aliases
+For non-consuming operations on linear handles (allocators, GPU devices, shared read-only assets, composite structs), mark parameters `borrow` so callers keep ownership without threading the handle back through every return value. Inside the callee, a `borrow` parameter cannot be consumed, `forget()`-ed, `transition()`-ed, or modified:
 
 ```c
-linear choice {
-    Ok    { ArenaOwner owner; CeArena *arena; };
-    Error {};
-}
+linear choice { Ok { ArenaOwner owner; }; Error {}; }
 arena_create(void);
 
-boundary int main(int argc, char **argv) {
-    arena_create.Result ar = arena_create();
-    switch (ar) {
-        case Error: return 1;
-        case Ok(arena_owner, arena): {
-            defer arena_destroy(arena_owner); // linearly guaranteed on every exit path
-            return compile_unit(arena, ...);  // passes plain CeArena* with zero boilerplate
-        }
-    }
-}
+CeArena *arena_ptr(borrow ArenaOwner o) { return o.arena; } // non-consuming accessor
+FILE *file_fp(borrow FileHandle<_> f)   { return f.fp; }    // works with typestate wildcards
 ```
+
+When interoperating with legacy C APIs that require a raw pointer (`FILE *` with `fprintf`, `CeArena *`, SDL3), bind a **non-escaping local alias** tied to the live linear owner with `borrow(owner)` (see `examples/borrow_demo.ce` and `selfhost/`):
+
+```c
+Ok(fh) = file_open_write(path) else { case Error: return 1; };
+defer file_close(fh);
+
+borrow(fh) FILE *fp = file_fp(fh);
+fprintf(fp, "hello\n"); // OK: passed downward to C/CE functions or dereferenced
+// global = fp;          // ERROR: cannot assign borrowed variable (cannot escape)
+// FILE *copy = fp;      // ERROR: cannot copy borrowed variable
+// FILE **pp = &fp;      // ERROR: cannot take address of borrowed variable
+// return fp;            // ERROR: cannot return borrowed variable
+```
+
+Taint propagates through casts (`(void *)fp`), pointer arithmetic (`fp + n`), and ternaries (`?:`); using `fp` after `fh` is consumed or passing a borrowed alias/parameter alongside consuming its owner in the same call (`foo(fp, fh)` / `foo(fh, fh)`) is rejected at compile time — all with zero runtime overhead.
 
 ### 4. Spans (`[]T` / `const []T`)
 Fat `{ T *ptr; size_t len; }` views with runtime bounds checking (disabled under `-DCE_NO_BOUNDS_CHECK`):
@@ -169,27 +176,8 @@ Raw C arrays (`Handle arr[4];`) and slices (`[]Handle`) of linear types are reje
 ### 8. C-Like File Modules (`import`) & Encapsulation
 Each `.ce` file is a module (`import "arena.ce";`) that auto-emits its sibling `.h` header. Primitive `linear struct` fields, construction (`Arena<Owned>{ ... }`), `transition()`, and `forget()` are **private to the defining `.ce` file**, while composite `struct` types (like `ClientSession`) stay public and support per-field linear move-out/put-back (`sess.reader`).
 
-### 9. Scoped `borrow(owner)` Aliases & `borrow` Accessor Parameters
-When interoperating with legacy C APIs (`FILE *`, `CeArena *`, SDL3 handles), keep return choices clean (`Ok { FileHandle<Write> file; }`) and expose non-consuming accessor functions using `borrow` parameters, then bind a non-escaping local alias with `borrow(owner)` (see `examples/borrow_demo.ce` and `selfhost/`):
-
-```c
-FILE *file_fp(borrow FileHandle<_> f) { return f.fp; } // cannot consume/forget/modify f
-
-Ok(fh) = file_open_write(path) else { case Error: return 1; };
-defer file_close(fh);
-
-borrow(fh) FILE *fp = file_fp(fh);
-fprintf(fp, "hello\n"); // OK: passed downward to C/CE functions or dereferenced
-// global = fp;          // ERROR: cannot assign borrowed variable (cannot escape)
-// FILE *copy = fp;      // ERROR: cannot copy borrowed variable
-// FILE **pp = &fp;      // ERROR: cannot take address of borrowed variable
-// return fp;            // ERROR: cannot return borrowed variable
-```
-
-Taint propagates through casts (`(void *)fp`), pointer arithmetic (`fp + n`), and ternaries (`?:`), and any use of `fp` after `fh` is consumed is rejected at compile time — all with zero runtime overhead.
-
-### 10. Opt-In `compact` Struct & Choice Layout Optimization
-Unadorned `struct` and `choice` declarations preserve C99's exact "what you see is what you get" field layout (safe for C ABI, GPU vertex buffers, `memcpy`, and wire protocols). Mark internal data types `compact` (`compact struct`, `compact linear struct`, `compact choice`) to stable-sort emitted C99 fields by descending alignment (see `examples/compact_demo.ce` and `selfhost/ast.ce`):
+### 9. Opt-In `compact` Struct & Choice Layout Optimization
+Unadorned `struct` and `choice` declarations preserve C99's exact "what you see is what you get" field layout (use them by default whenever exact memory layout matters — C ABI, GPU vertex buffers, `memcpy`, wire formats — or when you prefer plain `&x` syntax). Mark a type `compact` (`compact struct`, `compact linear struct`, `compact choice`) when **its exact in-memory field order isn't important** and you allow the compiler to reorder fields for better packing/alignment as an optimization (see `examples/compact_demo.ce` and `selfhost/ast.ce`):
 
 ```c
 compact struct Packed { bool a; void *ptr; bool b; double val; }; // 24 B instead of 32 B
@@ -197,9 +185,10 @@ Packed p = { true, &x, false, 3.25 };  // positional init auto-expands to design
 const Packed *cp = &compact p;         // explicit &compact callout required to take address
 ```
 
+- Normal unadorned structs are completely fine everywhere else, especially when fields are already aligned or ABI-fixed, since they allow plain `&s` without extra ceremony.
 - Declaring a `compact` struct/choice under an active `#pragma pack(...)` is a compile-time error.
 - Taking a plain `&expr` of a `compact` struct/choice value is rejected (`use '&compact expr'`) so reordered layouts are never silently passed to C APIs expecting source field order. (In pointer-heavy builder functions, bind a local alias once — e.g. `OverlayBatch *obp = &compact ob;` — to avoid repeating `&compact`.)
-- **Practical tip:** `compact` optimizes runtime `sizeof`/array pools (not binary size) and pays off most when paired with narrow `bool` flags and `uint8_t` state/enum fields (homogeneous 4-byte `int`/`float` structs have no padding to remove); always keep FFI/GPU/shader/wire ABI structs (`Vertex3D`, `FrameUBO`, etc.) unadorned.
+- **Practical tip:** `compact` shrinks runtime `sizeof` and array/pool memory (not binary size) and pays off most when combined with narrow `bool` flags and `uint8_t` state/enum fields since you don't have to manually keep fields sorted in source.
 
 ---
 
@@ -217,6 +206,7 @@ Distilled from wrapping real C APIs (such as SDL3 GPU/audio/windowing in `ce_sdl
 - **Reuse `<fn>.Result` across sibling builders:** Declare sibling builders to return `mesh_upload.Result` (or a shared named `choice`) for zero-boilerplate tail-return delegation.
 - **Linear swap-on-resize inside loops:** Create the new resource first (`Ok(new_depth) = ...`); only on `Ok`, release the old one and immediately re-assign (`gpu_release_texture(dev, depth); depth = new_depth;`) so loop linear-state invariance holds on both paths.
 - **Contagiously linear state bundles & `enum` module constants:** Keep long-lived handles (`dev`, `audio`, `win`, `meshes`) in `main()` with `defer` and pass them via `borrow`; put only per-frame swapped/transitioned resources (`depth`, `overlay_tb`) in `struct FrameState`, and use `enum { MAX_ENEMIES = 128 };` instead of `#define` for cross-module integer constants (since `enum` exports into `.h`).
+- **Opt-in `compact` for internal/pooled structs:** Pair `compact` with narrow `bool` flags and `uint8_t` states to shrink runtime `sizeof` and pool memory (`SdlInputState`: 136 B → 52 B), bind a local `T *p = &compact x;` alias in pointer-heavy builders, and keep FFI/GPU/shader ABI structs (`Vertex3D`, `FrameUBO`) unadorned.
 
 ---
 
@@ -263,23 +253,26 @@ powershell -ExecutionPolicy Bypass -File .\profile_bench.ps1
 
 ## Project Layout
 
-- `selfhost/` — **Self-hosted `ce` compiler** (default `ce.exe` via Stage-2 bootstrap; 100% linearly owned memory/files, `CompileUnit<Parsed, Checked>` typestate, `choice ExprData` AST, fixed-point verified):
-  - `arena.ce` — Chained 64 KB bump arena (`ArenaOwner` + `CeArena *`, `arena_da_grow`)
-  - `file.ce` — `linear struct FileHandle<Read, Write>`, `file_open_read`, `file_open_write`, `file_close`, `ce_read_file`
-  - `ast.ce` — Tokens, `TypeRef`, `choice ExprData`, `Stmt`, `Decl`, `Program`, `CompileUnit<Parsed, Checked>`
+- `selfhost/` — **Self-hosted `ce` compiler** (default `ce.exe` via Stage-2 bootstrap; 100% linearly owned memory/files, `CompileUnit<Parsed, Checked>` typestate, `compact choice ExprData` / `compact` AST structs, fixed-point verified):
+  - `arena.ce` — Chained 64 KB bump arena (`ArenaOwner` + `arena_ptr(borrow ArenaOwner)`)
+  - `file.ce` — `linear struct FileHandle<Read, Write>`, `file_open_read`, `file_open_write`, `file_fp(borrow FileHandle<_>)`, `file_close`, `ce_read_file`
+  - `ast.ce` — `compact` Tokens, `TypeRef`, `compact choice ExprData`, `SwitchCase`, `Stmt`, `ParamDecl`, `Decl`, `Program`, `CompileUnit<Parsed, Checked>`
   - `lexer.ce`, `parser.ce`, `checker.ce`, `codegen.ce`, `main.ce` — Full compiler pipeline & `ce build` driver
 - `src/` — Stage-0 C11 bootstrap compiler (`ce.h`, `lexer.c`, `parser.c`, `checker.c`, `codegen.c`, `main.c`)
 - `examples/`
   - `socket_demo.ce` — Split `Readable`/`Writeable` streams, partial writes, `WouldBlock`, fatal `Errored` transition
-  - `arena_demo.ce` — `Arena<Owned, External>` with `Arena<?own>` shared workload (heap + static buffer)
+  - `arena_demo.ce` — `Arena<Owned, External>` with `Arena<?own>` shared workload, flat `Ok(...) = ...`, and `defer return`
   - `winsock_demo.ce` — Real Winsock2 (`ws2_32`) TCP loopback using a 4 KB static `Arena<External>`, zero `malloc`, linear `WsaCtx`, split read/write handles, and `[]char` spans
-  - `session_demo.ce` — Contagiously linear composite struct (`ClientSession`) with per-field move-out/put-back
+  - `session_demo.ce` — Contagiously linear composite struct (`ClientSession`) with per-field move-out/put-back and flat choice destructuring
   - `vec_demo.ce` — Concrete linear container (`ClientVec<Owned, External>`) with O(1) swap-remove `take` and draining `release`
-  - `defer_demo.ce` — Block-scoped LIFO `defer` + zero-overhead static `defer(rb)` / `cancel(rb)` transactions
+  - `defer_demo.ce` — Block-scoped LIFO `defer`, `defer return <expr>;`, and zero-overhead static `defer(rb)` / `cancel(rb)` transactions
   - `slice_demo.ce` — `[]T` / `const []T` spans (`span_str`, `span_array`, `span_from`) with bounds-checked indexing and sub-slicing (`s[a..b]`, `s[a..]`)
+  - `choice_bind_demo.ce` — Flat `Variant(x) = expr else { ... };` destructuring, 1-variant omitted `else`, in-place re-binding, and `borrow` parameters
+  - `borrow_demo.ce` — Non-consuming `borrow` accessor parameters + non-escaping `borrow(owner)` local raw-pointer aliases
+  - `compact_demo.ce` — Opt-in `compact struct`/`linear struct`/`choice` layout packing (`sizeof` shrinkage), positional-to-designated init expansion, and `&compact expr`
   - `cfg_stress_demo.ce` — C99 `do/while`, bitwise/modulo assignments, multi-decl, function pointers, nested `switch`-in-loop, `for`/`continue` + `defer`, backward `goto`
-  - `mod_demo/` — Multi-file module composition (`arena.ce` + `main.ce`) with automatic `.h` emission, `ce build`, and `linear struct` encapsulation
-- `tests/` — 29 negative static-analysis tests covering leaks, double-consume, use-after-consume, typestates, live overwrites, exhaustive `switch`, `boundary`, per-field moves, raw arrays/slices, module privacy, short-circuit `&&`/`||`, `defer`/`cancel`, and nested loop/switch CFGs
+  - `mod_demo/` — Multi-file module composition (`arena.ce` + `main.ce` + `app/subdir_main.ce`) with automatic `.h` emission, `ce build`, and `linear struct` encapsulation
+- `tests/` — 46 negative static-analysis tests covering leaks, double-consume, use-after-consume, typestates, live overwrites, exhaustive `switch`, `boundary`, per-field moves, raw arrays/slices, module privacy, short-circuit `&&`/`||`, `defer`/`cancel`/`defer return`, `choice_bind`, `borrow`, `compact` (`#pragma pack` + `&compact`), and nested loop/switch CFGs
 - `profile_bench.ps1` & `profile_report.md` — C11 vs self-hosted CE benchmark harness and latest performance/memory/binary-size report
 - `editors/vscode/` — VS Code TextMate syntax highlighting extension for `.ce`/`.ceh` + `build_vsix.ps1`
 - `Tasks.md` — Roadmap and design notes
