@@ -129,7 +129,7 @@
       "patterns": [
         {
           "name": "storage.modifier.ce",
-          "match": "\\b(linear|boundary)\\b"
+          "match": "\\b(linear|boundary|borrow|compact)\\b"
         },
         {
           "name": "keyword.control.import.ce",
@@ -197,7 +197,7 @@
     },
     "operators": {
       "name": "keyword.operator.ce",
-      "match": "(->|::|\\.\\.\\.|==|!=|<=|>=|&&|\\|\\||\\+\\+|--|\\+=|-=|\\*=|/=|<<|>>|[=+\\-*/%<>!&|^~?:])"
+      "match": "(->|::|\\.\\.\\.|\\.\\.|==|!=|<=|>=|&&|\\|\\||\\+\\+|--|\\+=|-=|\\*=|/=|%=|&=|\\|=|\\^=|<<=|>>=|<<|>>|[=+\\-*/%<>!&|^~?:])"
     }
   }
 }

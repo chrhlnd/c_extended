@@ -212,7 +212,11 @@ Distilled from wrapping real C APIs (such as SDL3 GPU/audio/windowing in `ce_sdl
       fprintf(fp, "hello\n"); // OK: downward calls & dereference allowed
       ```
       The checker rejects `fp` on the RHS of `=`, in variable/struct/choice initializers, in `return`, under `&`, through casts/pointer arithmetic/ternaries, or after `fh` is consumed (see `examples/borrow_demo.ce`).
-12. **Opt-In `compact` Layout Optimization (`compact struct` / `compact choice`):** Unadorned structs keep C99 WYSIWYG layout (safe for FFI/GPU/`memcpy`). Add `compact` to internal structs/choices to stable-sort emitted fields by descending alignment; positional initializers auto-expand to designated initializers (preserving `{0}`), `#pragma pack` + `compact` is rejected, and taking the address of a `compact` value requires explicit `&compact expr` (see `examples/compact_demo.ce`).
+12. **Opt-In `compact` Layout Optimization (`compact struct` / `compact choice`):**
+    - **Keep FFI / GPU / shader / wire-format ABI structs unadorned** (`Vertex3D`, `Vertex2D`, `FrameUBO`, etc.) so they preserve exact C99 WYSIWYG layout.
+    - **Pair `compact` with narrow `bool` / `uint8_t` flags and small state fields:** `compact` shrinks runtime `sizeof` and entity-pool memory (not binary size), and cannot shrink structs whose fields are already homogeneous 4-byte `int`/`float` values. Using `bool` for flags and `uint8_t` for small enums/states lets `compact` pack them automatically without manual source reordering (e.g., in `ce_sdl3_wrap`, `SdlInputState` dropped **136 B → 52 B (−62%)** and `WorldState` entity pools dropped **−1,160 B**).
+    - **Positional initializers & safety guardrails:** Positional initializers auto-expand to designated initializers (preserving `{0}`), `#pragma pack` + `compact` is rejected, and taking the address of a `compact` value requires explicit `&compact expr` (see `examples/compact_demo.ce`).
+    - **Local pointer alias tip:** When passing a local `compact` builder struct by pointer many times in one function, bind a local alias once (`OverlayBatch *obp = &compact ob;`) instead of repeating `&compact ob` at every call site.
 
 ---
 

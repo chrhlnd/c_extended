@@ -198,7 +198,8 @@ const Packed *cp = &compact p;         // explicit &compact callout required to 
 ```
 
 - Declaring a `compact` struct/choice under an active `#pragma pack(...)` is a compile-time error.
-- Taking a plain `&expr` of a `compact` struct/choice value is rejected (`use '&compact expr'`) so reordered layouts are never silently passed to C APIs expecting source field order.
+- Taking a plain `&expr` of a `compact` struct/choice value is rejected (`use '&compact expr'`) so reordered layouts are never silently passed to C APIs expecting source field order. (In pointer-heavy builder functions, bind a local alias once — e.g. `OverlayBatch *obp = &compact ob;` — to avoid repeating `&compact`.)
+- **Practical tip:** `compact` optimizes runtime `sizeof`/array pools (not binary size) and pays off most when paired with narrow `bool` flags and `uint8_t` state/enum fields (homogeneous 4-byte `int`/`float` structs have no padding to remove); always keep FFI/GPU/shader/wire ABI structs (`Vertex3D`, `FrameUBO`, etc.) unadorned.
 
 ---
 
