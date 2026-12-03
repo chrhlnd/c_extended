@@ -53,7 +53,7 @@ borrow(a) []char arena_alloc(borrow Arena<?own> a, size_t n) {
     if (a.hdr->offset + n > a.hdr->cap) {
         return span_from((char *)NULL, 0);
     }
-    char *p = a.hdr->base + a.hdr->offset;
+    char *p = borrow(a) a.hdr->base + a.hdr->offset;
     a.hdr->offset += n;
     return span_from(p, n);
 }

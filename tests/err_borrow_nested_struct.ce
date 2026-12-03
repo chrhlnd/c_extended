@@ -1,0 +1,10 @@
+struct Inner { char *data; };
+linear struct Outer { Inner inner; };
+
+int main(void) {
+    Outer o = Outer { .inner = Inner { .data = (char *)0 } };
+    char *leaked = o.inner.data;
+    forget(o);
+    (void)leaked;
+    return 0;
+}

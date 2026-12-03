@@ -83,18 +83,18 @@ void arena_release(Arena<External> a) {
     forget(a);
 }
 
-linear choice {
-    Ok  { Arena<?own> arena; void *ptr; };
-    Oom { Arena<?own> arena; };
+borrow(a) ArenaHdr *arena_hdr(borrow Arena<?own> a) {
+    return a.hdr;
 }
-arena_alloc_raw(Arena<?own> a, size_t n) {
-    size_t aligned = (a.hdr->offset + 7) & ~((size_t)7);
-    if (aligned + n > a.hdr->cap) {
-        return Oom { .arena = a };
+
+void *arena_hdr_alloc(ArenaHdr *hdr, size_t n) {
+    size_t aligned = (hdr->offset + 7) & ~((size_t)7);
+    if (aligned + n > hdr->cap) {
+        return NULL;
     }
-    void *p = (void *)(a.hdr->base + aligned);
-    a.hdr->offset = aligned + n;
-    return Ok { .arena = a, .ptr = p };
+    void *p = (void *)(hdr->base + aligned);
+    hdr->offset = aligned + n;
+    return p;
 }
 
 /* =========================================================================
@@ -110,26 +110,23 @@ linear struct Socket<Unbound, Listening, Readable, Writeable, Errored> {
 };
 
 linear choice {
-    Ok      { Arena<?own> arena; Socket<Unbound> sock; };
-    Oom     { Arena<?own> arena; };
-    OsError { Arena<?own> arena; int err; };
+    Ok      { Socket<Unbound> sock; };
+    Oom     {};
+    OsError { int err; };
 }
-socket_open(Arena<?own> arena) {
-    arena_alloc_raw.Result ar = arena_alloc_raw(arena, sizeof(SocketCtrl));
-    switch (ar) {
-        case Oom(a):
-            return Oom { .arena = a };
-        case Ok(a, mem): {
-            SOCKET fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-            if (fd == INVALID_SOCKET) {
-                return OsError { .arena = a, .err = WSAGetLastError() };
-            }
-            SocketCtrl *ctrl = (SocketCtrl *)mem;
-            ctrl->fd = fd;
-            ctrl->open_halves = 1;
-            return Ok { .arena = a, .sock = Socket<Unbound>{ .ctrl = ctrl } };
-        }
+socket_open(ArenaHdr *hdr) {
+    void *mem = arena_hdr_alloc(hdr, sizeof(SocketCtrl));
+    if (!mem) {
+        return Oom {};
     }
+    SOCKET fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (fd == INVALID_SOCKET) {
+        return OsError { .err = WSAGetLastError() };
+    }
+    SocketCtrl *ctrl = (SocketCtrl *)mem;
+    ctrl->fd = fd;
+    ctrl->open_halves = 1;
+    return Ok { .sock = Socket<Unbound>{ .ctrl = ctrl } };
 }
 
 linear choice {
@@ -185,46 +182,38 @@ socket_connect_loopback(Socket<Unbound> s, int port) {
 
 linear choice {
     Ok {
-        Arena<?own>       arena;
         Socket<Listening> listener;
         Socket<Readable>  reader;
         Socket<Writeable> writer;
     };
     Oom {
-        Arena<?own>       arena;
         Socket<Listening> listener;
     };
     Errored {
-        Arena<?own>     arena;
         Socket<Errored> listener;
         int err;
     };
 }
-socket_accept(Arena<?own> arena, Socket<Listening> listener) {
-    arena_alloc_raw.Result ar = arena_alloc_raw(arena, sizeof(SocketCtrl));
-    switch (ar) {
-        case Oom(a):
-            return Oom { .arena = a, .listener = listener };
-        case Ok(a, mem): {
-            SOCKET client_fd = accept(listener.ctrl->fd, NULL, NULL);
-            if (client_fd == INVALID_SOCKET) {
-                return Errored {
-                    .arena = a,
-                    .listener = transition(listener, Socket<Errored>),
-                    .err = WSAGetLastError()
-                };
-            }
-            SocketCtrl *ctrl = (SocketCtrl *)mem;
-            ctrl->fd = client_fd;
-            ctrl->open_halves = 2;
-            return Ok {
-                .arena = a,
-                .listener = listener,
-                .reader = Socket<Readable> { .ctrl = ctrl },
-                .writer = Socket<Writeable>{ .ctrl = ctrl }
-            };
-        }
+socket_accept(ArenaHdr *hdr, Socket<Listening> listener) {
+    void *mem = arena_hdr_alloc(hdr, sizeof(SocketCtrl));
+    if (!mem) {
+        return Oom { .listener = listener };
     }
+    SOCKET client_fd = accept(listener.ctrl->fd, NULL, NULL);
+    if (client_fd == INVALID_SOCKET) {
+        return Errored {
+            .listener = transition(listener, Socket<Errored>),
+            .err = WSAGetLastError()
+        };
+    }
+    SocketCtrl *ctrl = (SocketCtrl *)mem;
+    ctrl->fd = client_fd;
+    ctrl->open_halves = 2;
+    return Ok {
+        .listener = listener,
+        .reader = Socket<Readable> { .ctrl = ctrl },
+        .writer = Socket<Writeable>{ .ctrl = ctrl }
+    };
 }
 
 linear choice {
@@ -369,12 +358,13 @@ boundary int main(void) {
 
     Arena<External> arena = arena_from_buffer(span_array(g_arena_buf));
     defer arena_release(arena);
+    ArenaHdr *hdr = borrow(arena) arena_hdr(arena);
 
     /* 1. Open and listen on loopback ephemeral port */
-    Ok(arena, srv_unbound) = socket_open(arena) else {
-        case Oom(arena):
+    Ok(srv_unbound) = socket_open(hdr) else {
+        case Oom:
             return 1;
-        case OsError(arena, err):
+        case OsError(err):
             printf("server socket_open failed: %d\n", err);
             return 1;
     };
@@ -388,10 +378,10 @@ boundary int main(void) {
     defer socket_close(listener);
 
     /* 2. Open client socket and connect to loopback */
-    Ok(arena, cli_unbound) = socket_open(arena) else {
-        case Oom(arena):
+    Ok(cli_unbound) = socket_open(hdr) else {
+        case Oom:
             return 1;
-        case OsError(arena, err):
+        case OsError(err):
             printf("client socket_open failed: %d\n", err);
             return 1;
     };
@@ -404,12 +394,12 @@ boundary int main(void) {
     };
 
     /* 3. Accept on server -> split Readable + Writeable */
-    Ok(arena, listener, srv_r, srv_w) = socket_accept(arena, listener) else {
-        case Oom(arena, listener):
+    Ok(listener, srv_r, srv_w) = socket_accept(hdr, listener) else {
+        case Oom(listener):
             socket_close_write(cli_w);
             socket_close_read(cli_r);
             return 1;
-        case Errored(arena, lst_err, err):
+        case Errored(lst_err, err):
             printf("accept failed: %d\n", err);
             socket_close_write(cli_w);
             socket_close_read(cli_r);

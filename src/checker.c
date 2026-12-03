@@ -720,6 +720,23 @@ static void check_loop_rebind_borrows(Checker *c, const FlowState *entry, const 
 /* =========================================================================
  * Expression Checking
  * ========================================================================= */
+static bool type_contains_ptr_or_slice(Checker *c, const TypeRef *tr, int depth) {
+    if (!tr || depth > 16) return false;
+    if (tr->pointer_depth > 0 || tr->is_slice) return true;
+    TypeSym *ts = find_type(c, tr->base_name);
+    if (ts && ts->kind == TSYM_TYPEDEF && ts->decl && ts->decl->u.typedef_d.target) {
+        return type_contains_ptr_or_slice(c, ts->decl->u.typedef_d.target, depth + 1);
+    }
+    if (ts && ts->kind == TSYM_STRUCT && ts->decl) {
+        for (size_t i = 0; i < ts->decl->u.struct_d.field_count; i++) {
+            if (type_contains_ptr_or_slice(c, ts->decl->u.struct_d.fields[i].type, depth + 1)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 static bool is_compact_value_expr(const ExprVal *ev) {
     if (!ev || !ev->tsym) return false;
     if (ev->type && (ev->type->pointer_depth > 0 || ev->type->is_slice || ev->type->is_array)) {
@@ -1666,7 +1683,7 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                     FieldDecl *fd = &ov.tsym->decl->u.struct_d.fields[fidx];
                     res.type = fd->type;
                     res.tsym = find_type(c, fd->type->base_name);
-                    if (!e->u.member.is_arrow && (fd->type->pointer_depth > 0 || fd->type->is_slice)) {
+                    if (type_contains_ptr_or_slice(c, fd->type, 0)) {
                         if (ov.is_linear && ov.var_idx >= 0) {
                             res.is_borrow_alias = true;
                             res.borrow_from_borrow = c->vars[ov.var_idx].is_borrowed || fs->slots[ov.var_idx].borrow_owner_slot >= 0;

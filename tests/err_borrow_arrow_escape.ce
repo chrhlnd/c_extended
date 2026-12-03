@@ -1,0 +1,11 @@
+struct ArenaHdr { char *base; };
+linear struct Arena { ArenaHdr *hdr; };
+
+int main(void) {
+    ArenaHdr h = { .base = (char *)0 };
+    Arena a = Arena { .hdr = &h };
+    char *leaked = a.hdr->base;
+    forget(a);
+    (void)leaked;
+    return 0;
+}

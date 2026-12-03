@@ -151,7 +151,9 @@ $negTests = @(
     @{ File = "tests/err_slice_alias_same.ce";             Expect = "potential mutable slice aliasing on 'arr' between arguments 1 and 2 in call to 'touch'" },
     @{ File = "tests/err_slice_alias_overlap.ce";          Expect = "potential mutable slice aliasing on 'arr' between arguments 1 and 2 in call to 'mark_halves'" },
     @{ File = "tests/err_slice_alias_mut_const.ce";        Expect = "potential mutable slice aliasing on 'raw' between arguments 1 and 2 in call to 'copy_span'" },
-    @{ File = "tests/err_slice_alias_mutated_idx.ce";      Expect = "potential mutable slice aliasing on 'arr' between arguments 1 and 2 in call to 'mark_halves'" }
+    @{ File = "tests/err_slice_alias_mutated_idx.ce";      Expect = "potential mutable slice aliasing on 'arr' between arguments 1 and 2 in call to 'mark_halves'" },
+    @{ File = "tests/err_borrow_nested_struct.ce";         Expect = "borrowed value from 'o' must be bound with 'borrow(o)'" },
+    @{ File = "tests/err_borrow_arrow_escape.ce";          Expect = "borrowed value from 'a' must be bound with 'borrow(a)'" }
 )
 
 $ErrorActionPreference = "Continue"

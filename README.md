@@ -122,7 +122,7 @@ fprintf(fp, "hello\n"); // OK: passed downward to C/CE functions or dereferenced
 // return fp;            // ERROR: cannot return borrowed variable
 ```
 
-- **Flow-sensitive borrow tracking:** Taint propagates from linear struct pointer/slice fields, `borrow(param)` calls, casts (`(void *)fp`), pointer arithmetic (`fp + n`), and ternaries (`?:`). Cursor rebinds (`p = borrow(owner) p + 1;`) are allowed; using a borrowed alias after its owner is consumed or rebound (including across loop back-edges), passing a borrowed alias/parameter alongside consuming its owner in the same call (`foo(fp, fh)` / `foo(fh, fh)`), or disagreeing on borrow owner/version across branch merges is rejected at compile time.
+- **Flow-sensitive borrow tracking:** Taint propagates from linear struct pointer/slice fields (including inline non-linear sub-structs like `o.inner.data` and `->` indirection like `a.hdr->base`), `borrow(param)` calls, casts (`(void *)fp`), pointer arithmetic (`fp + n`), and ternaries (`?:`). Cursor rebinds (`p = borrow(owner) p + 1;`) are allowed; using a borrowed alias after its owner is consumed or rebound (including across loop back-edges), passing a borrowed alias/parameter alongside consuming its owner in the same call (`foo(fp, fh)` / `foo(fh, fh)`), or disagreeing on borrow owner/version across branch merges is rejected at compile time.
 - **`clone()` sacrifice rule:** When splitting an owned linear handle into new linear structs (e.g., splitting a connected `Socket<Unbound>` into ref-counted `Socket<Readable>` + `Socket<Writeable>` in `examples/winsock_demo.ce`), `clone(owner.field)` strips borrow taint **only** into a `linear struct` or `linear choice` field and **requires sacrificing `owner` via `forget(owner)`** on every path. Keeping `owner` alive alongside a cloned alias is rejected (use `borrow(owner) []T` instead).
 
 ### 4. Spans (`[]T` / `const []T`) & Static Disjoint-Range Aliasing
@@ -243,7 +243,7 @@ mingw32-make stage0
 # Transpile-only to inspect generated C99 (+ sibling .h header)
 .\ce.exe examples/winsock_demo.ce -o build/winsock_demo.c
 
-# Run the full 77-test suite (13 end-to-end runnable demos + 64 negative checker tests)
+# Run the full 79-test suite (13 end-to-end runnable demos + 66 negative checker tests)
 powershell -ExecutionPolicy Bypass -File .\run_tests.ps1
 # (Optional: test a specific binary via -CeExe .\build\ce_stage0.exe)
 
@@ -274,7 +274,7 @@ powershell -ExecutionPolicy Bypass -File .\profile_bench.ps1
   - `compact_demo.ce` — Opt-in `compact struct`/`linear struct`/`choice` layout packing (`sizeof` shrinkage), positional-to-designated init expansion, and `&compact expr`
   - `cfg_stress_demo.ce` — C99 `do/while`, bitwise/modulo assignments, multi-decl, function pointers, nested `switch`-in-loop, `for`/`continue` + `defer`, backward `goto`
   - `mod_demo/` — Multi-file module composition (`arena.ce` + `main.ce` + `app/subdir_main.ce`) with automatic `.h` emission, `ce build`, `borrow(a) []char`, and `linear struct` encapsulation
-- `tests/` — 64 negative static-analysis tests covering leaks, double-consume, use-after-consume, typestates, live overwrites, exhaustive `switch`, `boundary`, per-field moves/reads/borrows, raw arrays/slices, module privacy, short-circuit `&&`/`||`, `defer`/`cancel`/`defer return`, `choice_bind`, `borrow` (escape, rebind, loop/branch mismatch), `clone()` sacrifice, static slice aliasing, `compact` (`#pragma pack` + `&compact`), and nested loop/switch CFGs
+- `tests/` — 66 negative static-analysis tests covering leaks, double-consume, use-after-consume, typestates, live overwrites, exhaustive `switch`, `boundary`, per-field moves/reads/borrows, raw arrays/slices, module privacy, short-circuit `&&`/`||`, `defer`/`cancel`/`defer return`, `choice_bind`, `borrow` (escape, nested sub-struct/`->` taint, rebind, loop/branch mismatch), `clone()` sacrifice, static slice aliasing, `compact` (`#pragma pack` + `&compact`), and nested loop/switch CFGs
 - `profile_bench.ps1` & `profile_report.md` — C11 vs self-hosted CE benchmark harness and latest performance/memory/binary-size report
 - `editors/vscode/` — VS Code TextMate syntax highlighting extension for `.ce`/`.ceh` + `build_vsix.ps1`
 - `Tasks.md` — Roadmap and design notes
