@@ -20,19 +20,19 @@ void close_handle(Handle h) {
 }
 
 int test_early_return(int fail_at) {
-    Handle h1 = open_handle(1);
+    linear Handle h1 = open_handle(1);
     defer close_handle(h1);
 
     if (fail_at == 1) {
         return -1; /* automatically closes #1 */
     }
 
-    Handle h2 = open_handle(2);
+    linear Handle h2 = open_handle(2);
     defer close_handle(h2);
 
     /* Inner block-scoped defer: runs BEFORE h2/h1! */
     {
-        Handle inner = open_handle(99);
+        linear Handle inner = open_handle(99);
         defer close_handle(inner);
         printf("  inside inner block\n");
     }
@@ -46,7 +46,7 @@ int test_early_return(int fail_at) {
 
 int test_loop_defer(void) {
     for (int i = 0; i < 3; i = i + 1) {
-        Handle h = open_handle(10 + i);
+        linear Handle h = open_handle(10 + i);
         defer close_handle(h);
         if (i == 1) {
             break; /* closes #11 cleanly before breaking */
@@ -81,7 +81,7 @@ void tx_rollback(Tx tx) {
 }
 
 int run_transaction(int id, int should_fail) {
-    Tx tx = tx_begin(id);
+    linear Tx tx = tx_begin(id);
     defer(rb) tx_rollback(tx);
 
     if (should_fail) {
@@ -104,14 +104,14 @@ try_open_handle(int id, int should_fail) {
 
 /* Regression test for Issue #1: nested returning choice switch + defer, no trailing break */
 boundary int test_nested_choice_defer(int fail_b) {
-    try_open_handle.Result ra = try_open_handle(200, 0);
+    linear try_open_handle.Result ra = try_open_handle(200, 0);
     switch (ra) {
         case Error:
             return 1;
         case Ok(a): {
             defer close_handle(a);
 
-            try_open_handle.Result rb = try_open_handle(201, fail_b);
+            linear try_open_handle.Result rb = try_open_handle(201, fail_b);
             switch (rb) {
                 case Error:
                     return 2;
@@ -179,16 +179,16 @@ GpuDev dev_drop_pipe(GpuDev dev, GpuPipe p) {
 
 boundary int test_lifo_parent_child_defer(int fail_pipe) {
     /* Also verify plain-assignment typestate transition + defer */
-    SdlWin<Unclaimed> w0 = win_create(300);
+    linear SdlWin<Unclaimed> w0 = win_create(300);
     defer win_destroy(w0);
     w0 = win_claim_plain(w0);
     defer w0 = win_release_plain(w0);
 
     /* Zero-aliasing parent/child LIFO teardown via multi-bind + single-bind defer */
-    SdlWin<Unclaimed> win = win_create(301);
+    linear SdlWin<Unclaimed> win = win_create(301);
     defer win_destroy(win);
 
-    GpuDev dev = dev_create(302);
+    linear GpuDev dev = dev_create(302);
     defer dev_destroy(dev);
 
     Ok(dev, win) = dev_claim_win(dev, win);
@@ -231,7 +231,7 @@ upload_pair(GpuDev dev, int fail_step) {
 }
 
 boundary int test_defer_return(int fail_step) {
-    GpuDev dev = dev_create(400);
+    linear GpuDev dev = dev_create(400);
     defer dev_destroy(dev);
 
     Ok(dev, vb, ib) = upload_pair(dev, fail_step) else {

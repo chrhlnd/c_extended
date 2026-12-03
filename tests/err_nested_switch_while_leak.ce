@@ -9,7 +9,7 @@ extern void drop_tok(Token t);
 boundary void bad(Token t) {
     int run = 1;
     while (run) {
-        poll_tok.Result r = poll_tok(t);
+        linear poll_tok.Result r = poll_tok(t);
         switch (r) {
             case Keep(tok):
                 t = tok;

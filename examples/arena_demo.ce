@@ -110,7 +110,7 @@ boundary int main(void) {
 
     printf("\n--- 2. Static pre-allocated arena (Arena<External>) ---\n");
     {
-        Arena<External> ext_arena = arena_from_buffer(span_array(g_static_backing));
+        linear Arena<External> ext_arena = arena_from_buffer(span_array(g_static_backing));
         defer arena_release(ext_arena); /* External -> must release, CANNOT call arena_destroy! */
 
         rc2 = do_work(ext_arena);

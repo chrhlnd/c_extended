@@ -1,12 +1,12 @@
 linear struct Buf { char *data; };
-linear struct Pair { Buf a; Buf b; };
+linear struct Pair { linear Buf a; linear Buf b; };
 
 void peek_buf(borrow Buf b) { (void)b.data; }
 void drop_buf(Buf b) { forget(b); }
 
 int main(void) {
-    Pair p = Pair { .a = Buf { .data = (char *)0 }, .b = Buf { .data = (char *)0 } };
-    Buf x = p.a;
+    linear Pair p = Pair { .a = Buf { .data = (char *)0 }, .b = Buf { .data = (char *)0 } };
+    linear Buf x = p.a;
     drop_buf(x);
     peek_buf(p.a);
     drop_buf(p.b);

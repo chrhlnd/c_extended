@@ -13,8 +13,8 @@ linear struct Socket<Readable, Writeable, Errored> {
 
 struct ClientSession {
     int id;
-    Socket<Readable>  reader;
-    Socket<Writeable> writer;
+    linear Socket<Readable>  reader;
+    linear Socket<Writeable> writer;
 };
 
 linear choice {
@@ -92,7 +92,7 @@ client_vec_take(ClientVec<?own> v, size_t idx) {
     if (idx >= v.len) {
         return Empty { .vec = v };
     }
-    ClientSession out = v.items[idx];
+    linear ClientSession out = v.items[idx];
     v.len = v.len - 1;
     if (idx < v.len) {
         v.items[idx] = v.items[v.len];
@@ -104,7 +104,7 @@ client_vec_take(ClientVec<?own> v, size_t idx) {
 void client_vec_release(ClientVec<External> v) {
     while (v.len > 0) {
         v.len = v.len - 1;
-        ClientSession s = v.items[v.len];
+        linear ClientSession s = v.items[v.len];
         close_session(s);
     }
     printf("[ClientVec] released static buffer\n");
@@ -154,11 +154,11 @@ poll_all_sessions(ClientVec<?own> vec) {
 static char g_vec_backing[1024];
 
 boundary int main(void) {
-    ClientVec<External> vec = client_vec_from_buffer(g_vec_backing, sizeof(g_vec_backing));
+    linear ClientVec<External> vec = client_vec_from_buffer(g_vec_backing, sizeof(g_vec_backing));
     defer client_vec_release(vec);
 
     /* Push 2 sessions: #1 has 2 reads left, #2 has 0 reads left (will error on tick 1) */
-    ClientSession s1 = ClientSession {
+    linear ClientSession s1 = ClientSession {
         .id = 1,
         .reader = Socket<Readable> { .fd = 101, .reads_left = 2 },
         .writer = Socket<Writeable>{ .fd = 101, .reads_left = 0 }
@@ -169,7 +169,7 @@ boundary int main(void) {
             return 1;
     };
 
-    ClientSession s2 = ClientSession {
+    linear ClientSession s2 = ClientSession {
         .id = 2,
         .reader = Socket<Readable> { .fd = 102, .reads_left = 0 },
         .writer = Socket<Writeable>{ .fd = 102, .reads_left = 0 }

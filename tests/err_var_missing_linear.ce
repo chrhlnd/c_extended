@@ -1,0 +1,7 @@
+linear struct Buf { char *data; };
+
+int main(void) {
+    Buf b = Buf { .data = (char *)0 };
+    forget(b);
+    return 0;
+}

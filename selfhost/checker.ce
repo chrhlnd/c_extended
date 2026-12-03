@@ -2409,6 +2409,16 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
                 init_subst = iv.subst;
             }
 
+            if (lin && !ty->is_array && !s->is_linear_decl) {
+                fprintf(stderr, "%s:%d: error: linear variable '%s' of type '%s' must be declared with 'linear'\n",
+                        c->filename, s->line, s->name, ty->base_name);
+                err_done(c, s->line);
+            } else if (!lin && s->is_linear_decl) {
+                fprintf(stderr, "%s:%d: error: variable '%s' is marked 'linear' but type '%s' is not linear\n",
+                        c->filename, s->line, s->name, ty->base_name);
+                err_done(c, s->line);
+            }
+
             int owner_slot = -1;
             if (s->borrow_owner) {
                 owner_slot = validate_borrow_binding(c, fs, s->name, s->borrow_owner, lin,
@@ -3071,9 +3081,20 @@ static int ce_check_with_scratch(CeArena *arena, CeArena *scratch, Program *prog
         if (d->kind == DECL_STRUCT) {
             for (size_t f = 0; f < d->field_count; f = f + 1) {
                 FieldDecl *fd = &d->fields[f];
-                if (fd->type->is_array && is_type_linear(&c, fd->type, false)) {
+                bool flin = is_type_linear(&c, fd->type, false);
+                if (fd->type->is_array && flin) {
                     fprintf(stderr, "%s:%d: error: raw array of linear type '%s' is not allowed in struct '%s'\n",
                             c.filename, fd->line, fd->type->base_name, d->name ? d->name : "<anon>");
+                    err_done(&c, fd->line);
+                } else if (flin && !fd->is_linear_decl) {
+                    fprintf(stderr, "%s:%d: error: linear field '%s.%s' of type '%s' must be declared with 'linear'\n",
+                            c.filename, fd->line, d->name ? d->name : "<anon>",
+                            fd->name ? fd->name : "?", fd->type->base_name);
+                    err_done(&c, fd->line);
+                } else if (!flin && fd->is_linear_decl) {
+                    fprintf(stderr, "%s:%d: error: field '%s.%s' is marked 'linear' but type '%s' is not linear\n",
+                            c.filename, fd->line, d->name ? d->name : "<anon>",
+                            fd->name ? fd->name : "?", fd->type->base_name);
                     err_done(&c, fd->line);
                 }
                 if (is_slice_of_linear(&c, fd->type)) {

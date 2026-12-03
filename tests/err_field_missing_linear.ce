@@ -1,0 +1,6 @@
+linear struct Buf { char *data; };
+struct Holder { Buf b; };
+
+int main(void) {
+    return 0;
+}

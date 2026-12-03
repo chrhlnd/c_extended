@@ -9,8 +9,8 @@ Emits clean, dependency-free C99 (`-Wall -Wextra -Werror`) with `#line` directiv
 ## Contents
 - `bin/ce.exe` — Self-hosted `ce` compiler binary (Windows x64)
 - `examples/` — Runnable `.ce` examples (sockets, arenas, Winsock2, spans, `defer`/`cancel`, containers, modules)
-- `tests/` — 64 negative static-checker tests demonstrating every compile-time error check
-- `run_tests.ps1` — Full 77-test verification suite (`powershell -ExecutionPolicy Bypass -File .\run_tests.ps1 -CeExe .\bin\ce.exe`)
+- `tests/` — 67 negative static-checker tests demonstrating every compile-time error check
+- `run_tests.ps1` — Full 80-test verification suite (`powershell -ExecutionPolicy Bypass -File .\run_tests.ps1 -CeExe .\bin\ce.exe`)
 - `README.md` — This SDK reference
 - `LICENSE` — zlib License
 
@@ -97,7 +97,7 @@ defer destroy_window(win);
 Or with a full `switch`:
 
 ```c
-socket_write.Result r = socket_write(w, rem);
+linear socket_write.Result r = socket_write(w, rem);
 switch (r) {
     case Ok(sock, n):        rem = rem[n..]; w = sock; break;
     case WouldBlock(sock):   w = sock; break;
@@ -226,4 +226,4 @@ Distilled from wrapping real C APIs (such as SDL3 GPU/audio/windowing in `ce_sdl
 ### Keywords & Built-ins Summary
 - **Keywords:** `linear`, `choice`, `boundary`, `import`, `defer`, `cancel`, `forget`, `transition`, `borrow`, `compact`, `restrict`, contextual `extern [linear] type`
 - **Built-ins:** `span_str`, `span_array`, `span_from`, `clone`
-- **Syntax:** `[]T`, `const []T`, `s[a..b]`, `<S1 | S2>`, `<?var>`, `<_>`, `<fn>.Result`, `Variant(x) = expr [else { case ... }];`, `defer return <expr>;`, `T x = borrow(owner) expr;`, `x = borrow(owner) expr;`, `borrow(param) RetType fn(...)`, `&compact expr`
+- **Syntax:** `[]T`, `const []T`, `restrict []T`, `s[a..b]`, `<S1 | S2>`, `<?var>`, `<_>`, `<fn>.Result`, `linear Type x = ...;` (required on linear locals & struct fields), `Variant(x) = expr [else { case ... }];`, `defer return <expr>;`, `T x = borrow(owner) expr;`, `x = borrow(owner) expr;`, `borrow(param) RetType fn(...)`, `&compact expr`

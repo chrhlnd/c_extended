@@ -115,7 +115,7 @@ linear choice {
     OsError { Arena<?own> arena; int err; };
 }
 socket_open(Arena<?own> arena) {
-    arena_alloc_raw.Result ar = arena_alloc_raw(arena, sizeof(SocketCtrl));
+    linear arena_alloc_raw.Result ar = arena_alloc_raw(arena, sizeof(SocketCtrl));
     switch (ar) {
         case Oom(a):
             return Oom { .arena = a };
@@ -201,7 +201,7 @@ linear choice {
     };
 }
 socket_accept(Arena<?own> arena, Socket<Listening> listener) {
-    arena_alloc_raw.Result ar = arena_alloc_raw(arena, sizeof(SocketCtrl));
+    linear arena_alloc_raw.Result ar = arena_alloc_raw(arena, sizeof(SocketCtrl));
     switch (ar) {
         case Oom(a):
             return Oom { .arena = a, .listener = listener };
@@ -302,7 +302,7 @@ choice {
 write_all_and_close(Socket<Writeable> w, const []char data) {
     const []char rem = data;
     while (rem.len > 0) {
-        socket_write.Result r = socket_write(w, rem);
+        linear socket_write.Result r = socket_write(w, rem);
         switch (r) {
             case Ok(sock, n):
                 rem = rem[n..];
@@ -327,7 +327,7 @@ choice {
 read_all_and_close(Socket<Readable> r, []char out) {
     size_t total = 0;
     while (total < out.len) {
-        socket_read.Result res = socket_read(r, out[total..]);
+        linear socket_read.Result res = socket_read(r, out[total..]);
         switch (res) {
             case Data(sock, chunk):
                 total += chunk.len;
@@ -367,7 +367,7 @@ boundary int main(void) {
     };
     defer wsa_shutdown(wsa);
 
-    Arena<External> arena = arena_from_buffer(span_array(g_arena_buf));
+    linear Arena<External> arena = arena_from_buffer(span_array(g_arena_buf));
     defer arena_release(arena);
 
     /* 1. Open and listen on loopback ephemeral port */

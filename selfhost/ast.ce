@@ -275,6 +275,7 @@ compact struct Stmt {
 
     bool is_choice_switch;
     bool defer_first;
+    bool is_linear_decl;
     char *borrow_owner;
     char *resolved_choice;
     SwitchCase bind_case;
@@ -289,6 +290,7 @@ compact struct Stmt {
 struct FieldDecl {
     TypeRef *type;
     char *name;
+    bool is_linear_decl;
     int line;
 };
 

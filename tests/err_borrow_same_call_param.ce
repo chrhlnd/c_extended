@@ -2,7 +2,7 @@ linear struct Buf { char *data; };
 void borrow_and_consume(borrow Buf a, Buf b) { (void)a; forget(b); }
 
 int main(void) {
-    Buf b = Buf { .data = (char *)0 };
+    linear Buf b = Buf { .data = (char *)0 };
     borrow_and_consume(b, b);
     return 0;
 }

@@ -11,8 +11,8 @@ linear struct Socket<Readable, Writeable, Errored> {
 /* Contagiously linear struct: holds two linear handles + a plain C field */
 struct ClientSession {
     int id;
-    Socket<Readable>  reader;
-    Socket<Writeable> writer;
+    linear Socket<Readable>  reader;
+    linear Socket<Writeable> writer;
 };
 
 linear choice {
@@ -66,7 +66,7 @@ session_read_once(ClientSession sess) {
 }
 
 boundary int main(void) {
-    ClientSession s = ClientSession {
+    linear ClientSession s = ClientSession {
         .id = 7,
         .reader = Socket<Readable> { .fd = 42, .reads_left = 1 },
         .writer = Socket<Writeable>{ .fd = 42, .reads_left = 0 }

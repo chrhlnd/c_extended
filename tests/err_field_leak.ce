@@ -1,5 +1,5 @@
 linear struct Handle { int fd; };
-struct Pair { Handle a; Handle b; };
+struct Pair { linear Handle a; linear Handle b; };
 extern void close_h(Handle h);
 
 void bad(Pair p) {

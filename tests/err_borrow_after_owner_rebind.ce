@@ -4,7 +4,7 @@ void buf_close(Buf b) { forget(b); }
 void use_ptr(char *p) { (void)p; }
 
 int main(void) {
-    Buf b = Buf { .data = (char *)0 };
+    linear Buf b = Buf { .data = (char *)0 };
     char *p = borrow(b) buf_ptr(b);
     buf_close(b);
     b = Buf { .data = (char *)0 };

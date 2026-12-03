@@ -50,13 +50,13 @@ int test_c99_ops_and_multidecl(void) {
 }
 
 boundary int test_dowhile_and_nested_switch(void) {
-    Token t = token_new(1);
+    linear Token t = token_new(1);
     int step = 0;
     int done = 0;
 
     /* Nested switch inside do-while */
     do {
-        step_token.Result r = step_token(t, step);
+        linear step_token.Result r = step_token(t, step);
         switch (r) {
             case Next(tok, next_step):
                 t = tok;
@@ -76,7 +76,7 @@ boundary int test_dowhile_and_nested_switch(void) {
 int test_for_continue_and_goto(void) {
     int sum = 0;
     for (int i = 0; i < 4; i = i + 1) {
-        Token t = token_new(i);
+        linear Token t = token_new(i);
         defer token_drop(t);
         if (i == 2) {
             continue; /* defer closes t before continue */
@@ -86,7 +86,7 @@ int test_for_continue_and_goto(void) {
 
     /* Backward goto retry loop with linear Token */
     int tries = 0;
-    Token g = token_new(50);
+    linear Token g = token_new(50);
 retry:
     tries += 1;
     if (tries < 3) {

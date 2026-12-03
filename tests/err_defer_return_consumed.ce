@@ -4,7 +4,7 @@ Dev dev_open(void) { return Dev{ .id = 1 }; }
 void dev_destroy(Dev d) { forget(d); }
 
 Dev bad_defer_return(void) {
-    Dev d = dev_open();
+    linear Dev d = dev_open();
     defer dev_destroy(d);
     /* defer runs FIRST and consumes 'd', so returning 'd' must fail! */
     defer return d;

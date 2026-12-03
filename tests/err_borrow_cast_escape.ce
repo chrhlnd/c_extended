@@ -5,7 +5,7 @@ void buf_close(Buf b) { forget(b); }
 static void *g_slot = (void *)0;
 
 int main(void) {
-    Buf b = Buf { .data = (char *)0 };
+    linear Buf b = Buf { .data = (char *)0 };
     defer buf_close(b);
     char *p = borrow(b) buf_ptr(b);
     g_slot = (void *)p;

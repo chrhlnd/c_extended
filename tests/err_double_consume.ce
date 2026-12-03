@@ -3,7 +3,7 @@ extern Handle open_h(void);
 extern void close_h(Handle h);
 
 void bad(void) {
-    Handle h = open_h();
+    linear Handle h = open_h();
     close_h(h);
     close_h(h); /* ERROR: double consume */
 }

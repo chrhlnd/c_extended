@@ -632,6 +632,7 @@ static Expr *parse_expr(Parser *p) {
  * ========================================================================= */
 static Stmt *parse_var_decl(Parser *p, bool consume_semi) {
     const Token *start = peek(p);
+    bool is_linear_decl = match(p, TOK_KW_LINEAR);
     TypeRef *base_ty = parse_type(p);
 
     TypeRef *ty = typeref_clone(p->arena, base_ty);
@@ -646,6 +647,7 @@ static Stmt *parse_var_decl(Parser *p, bool consume_semi) {
     Stmt *first = new_stmt(p, STMT_VAR_DECL, start);
     first->type = ty;
     first->name = vname;
+    first->is_linear_decl = is_linear_decl;
     if (match(p, TOK_ASSIGN)) {
         first->borrow_owner = parse_optional_borrow_owner(p);
         first->expr1 = parse_expr(p);
@@ -666,6 +668,7 @@ static Stmt *parse_var_decl(Parser *p, bool consume_semi) {
             Stmt *d2 = new_stmt(p, STMT_VAR_DECL, nm2);
             d2->type = nty;
             d2->name = arena_strdup(p->arena, nm2->text);
+            d2->is_linear_decl = is_linear_decl;
             if (match(p, TOK_ASSIGN)) {
                 d2->borrow_owner = parse_optional_borrow_owner(p);
                 d2->expr1 = parse_expr(p);
@@ -900,7 +903,7 @@ static Stmt *parse_stmt(Parser *p) {
         Stmt *s = new_stmt(p, STMT_FOR, t);
         expect(p, TOK_LPAREN, "'(' after for");
         if (!match(p, TOK_SEMI)) {
-            if (starts_type(p)) {
+            if (check(p, TOK_KW_LINEAR) || starts_type(p)) {
                 s->stmt1 = parse_var_decl(p, true);
             } else {
                 Stmt *es = new_stmt(p, STMT_EXPR, peek(p));
@@ -993,7 +996,7 @@ static Stmt *parse_stmt(Parser *p) {
 
     if (is_choice_bind_start(p)) return parse_choice_bind(p);
 
-    if (starts_type(p)) return parse_var_decl(p, true);
+    if (check(p, TOK_KW_LINEAR) || starts_type(p)) return parse_var_decl(p, true);
 
     Stmt *s = new_stmt(p, STMT_EXPR, t);
     s->expr1 = parse_expr(p);
@@ -1046,7 +1049,10 @@ static Decl *parse_struct_decl(Parser *p, bool is_linear, bool is_typedef, const
 
     expect(p, TOK_LBRACE, "'{' in struct");
     while (!check(p, TOK_RBRACE) && !check(p, TOK_EOF)) {
-        FieldDecl fd = { .type = NULL, .name = NULL, .line = peek(p)->line };
+        FieldDecl fd = { .type = NULL, .name = NULL, .is_linear_decl = false, .line = peek(p)->line };
+        if (match(p, TOK_KW_LINEAR)) {
+            fd.is_linear_decl = true;
+        }
         fd.type = parse_type(p);
         if (!parse_optional_fn_ptr(p, fd.type, &fd.name)) {
             const Token *fn = peek(p);

@@ -151,7 +151,10 @@ $negTests = @(
     @{ File = "tests/err_slice_alias_same.ce";             Expect = "potential mutable slice aliasing on 'arr' between arguments 1 and 2 in call to 'touch'" },
     @{ File = "tests/err_slice_alias_overlap.ce";          Expect = "potential mutable slice aliasing on 'arr' between arguments 1 and 2 in call to 'mark_halves'" },
     @{ File = "tests/err_slice_alias_mut_const.ce";        Expect = "potential mutable slice aliasing on 'raw' between arguments 1 and 2 in call to 'copy_span'" },
-    @{ File = "tests/err_slice_alias_mutated_idx.ce";      Expect = "potential mutable slice aliasing on 'arr' between arguments 1 and 2 in call to 'mark_halves'" }
+    @{ File = "tests/err_slice_alias_mutated_idx.ce";      Expect = "potential mutable slice aliasing on 'arr' between arguments 1 and 2 in call to 'mark_halves'" },
+    @{ File = "tests/err_var_missing_linear.ce";           Expect = "linear variable 'b' of type 'Buf' must be declared with 'linear'" },
+    @{ File = "tests/err_var_spurious_linear.ce";          Expect = "variable 'x' is marked 'linear' but type 'int' is not linear" },
+    @{ File = "tests/err_field_missing_linear.ce";         Expect = "linear field 'Holder.b' of type 'Buf' must be declared with 'linear'" }
 )
 
 $ErrorActionPreference = "Continue"

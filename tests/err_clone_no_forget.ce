@@ -15,7 +15,7 @@ linear choice {
     Ok { Arena arena; Block block; };
 }
 bad_arena_alloc(Arena a, size_t n) {
-    Block b = Block { .ptr = clone(a.base) + a.offset, .len = n };
+    linear Block b = Block { .ptr = clone(a.base) + a.offset, .len = n };
     a.offset += n;
     return Ok { .arena = a, .block = b };
 }

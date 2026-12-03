@@ -2413,6 +2413,16 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
                 init_subst = iv.subst;
             }
 
+            if (lin && !ty->is_array && !s->u.var_decl.is_linear_decl) {
+                check_error(c, s->line,
+                            "linear variable '%s' of type '%s' must be declared with 'linear'",
+                            s->u.var_decl.name, ty->base_name);
+            } else if (!lin && s->u.var_decl.is_linear_decl) {
+                check_error(c, s->line,
+                            "variable '%s' is marked 'linear' but type '%s' is not linear",
+                            s->u.var_decl.name, ty->base_name);
+            }
+
             int owner_slot = -1;
             if (s->u.var_decl.borrow_owner) {
                 owner_slot = validate_borrow_binding(c, fs, s->u.var_decl.name,
@@ -3167,10 +3177,21 @@ int ce_check(Program *prog) {
         if (d->kind == DECL_STRUCT) {
             for (size_t f = 0; f < d->u.struct_d.field_count; f++) {
                 FieldDecl *fd = &d->u.struct_d.fields[f];
-                if (fd->type->is_array && is_type_linear(&c, fd->type, false)) {
+                bool flin = is_type_linear(&c, fd->type, false);
+                if (fd->type->is_array && flin) {
                     check_error(&c, fd->line,
                                 "raw array of linear type '%s' is not allowed in struct '%s'",
                                 fd->type->base_name, d->u.struct_d.name ? d->u.struct_d.name : "<anon>");
+                } else if (flin && !fd->is_linear_decl) {
+                    check_error(&c, fd->line,
+                                "linear field '%s.%s' of type '%s' must be declared with 'linear'",
+                                d->u.struct_d.name ? d->u.struct_d.name : "<anon>",
+                                fd->name ? fd->name : "?", fd->type->base_name);
+                } else if (!flin && fd->is_linear_decl) {
+                    check_error(&c, fd->line,
+                                "field '%s.%s' is marked 'linear' but type '%s' is not linear",
+                                d->u.struct_d.name ? d->u.struct_d.name : "<anon>",
+                                fd->name ? fd->name : "?", fd->type->base_name);
                 }
                 if (is_slice_of_linear(&c, fd->type)) {
                     check_error(&c, fd->line,

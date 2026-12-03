@@ -8,7 +8,7 @@ extern int printf(const char *fmt, ...);
 static char g_sub_buf[256];
 
 boundary int main(void) {
-    Arena<External> a = arena_from_buffer(g_sub_buf, sizeof(g_sub_buf));
+    linear Arena<External> a = arena_from_buffer(g_sub_buf, sizeof(g_sub_buf));
     defer arena_release(a);
 
     []char blk = borrow(a) arena_alloc(a, 64);

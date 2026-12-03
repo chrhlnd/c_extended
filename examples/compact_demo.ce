@@ -91,7 +91,7 @@ boundary int main(void) {
         return 1;
     }
 
-    CompactHandle<Open> h = CompactHandle<Open> { true, &dummy, 2, 123 };
+    linear CompactHandle<Open> h = CompactHandle<Open> { true, &dummy, 2, 123 };
     defer close_handle(h);
     if (!h.active || h.raw != &dummy || h.kind != 2 || h.id != 123) {
         printf("FAIL: compact linear struct positional init mismatch\n");

@@ -8,7 +8,7 @@ do_write(Socket<Writeable> s);
 extern void sock_close(Socket<_> s);
 
 void bad(Socket<Writeable> s) {
-    do_write.Result r = do_write(s);
+    linear do_write.Result r = do_write(s);
     switch (r) {
         case Ok(sock):
             sock_close(sock);

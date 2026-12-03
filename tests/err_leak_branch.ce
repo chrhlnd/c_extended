@@ -3,7 +3,7 @@ extern Handle open_h(void);
 extern void close_h(Handle h);
 
 int bad(int cond) {
-    Handle h = open_h();
+    linear Handle h = open_h();
     if (cond) {
         close_h(h);
     }

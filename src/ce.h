@@ -357,6 +357,7 @@ struct Stmt {
             char *name;
             Expr *init; /* may be NULL */
             char *borrow_owner; /* non-NULL for: T x = borrow(owner) expr; */
+            bool is_linear_decl; /* true for: linear T x = ...; */
         } var_decl;
         struct {
             Stmt **decls;
@@ -427,6 +428,7 @@ struct Stmt {
 typedef struct {
     TypeRef *type;
     char *name;
+    bool is_linear_decl; /* true for: linear T field; in struct */
     int line;
 } FieldDecl;
 

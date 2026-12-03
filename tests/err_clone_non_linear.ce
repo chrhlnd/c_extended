@@ -1,7 +1,7 @@
 linear struct Buf { char *data; };
 
 int main(void) {
-    Buf b = Buf { .data = (char *)0 };
+    linear Buf b = Buf { .data = (char *)0 };
     char *leaked = clone(b.data);
     forget(b);
     (void)leaked;

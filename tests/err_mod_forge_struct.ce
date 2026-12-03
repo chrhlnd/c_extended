@@ -1,6 +1,6 @@
 import "../examples/mod_demo/arena.ce";
 
 void bad(void) {
-    Arena<External> a = Arena<External>{ .base = 0, .cap = 0, .offset = 0 }; /* ERROR: cannot forge */
+    linear Arena<External> a = Arena<External>{ .base = 0, .cap = 0, .offset = 0 }; /* ERROR: cannot forge */
     arena_release(a);
 }

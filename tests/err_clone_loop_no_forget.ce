@@ -7,10 +7,10 @@ linear struct SliceRef {
 };
 
 int main(void) {
-    Buf a = Buf { .data = (char *)0 };
+    linear Buf a = Buf { .data = (char *)0 };
     int i = 0;
     while (i < 3) {
-        SliceRef r = SliceRef { .ptr = clone(a.data) };
+        linear SliceRef r = SliceRef { .ptr = clone(a.data) };
         forget(r);
         i++;
     }

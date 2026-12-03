@@ -13,8 +13,8 @@ extern Arena<?own> arena_free(Arena<?own> a, Block b);
 extern void arena_destroy(Arena<Owned> a);
 
 void bad(void *buf) {
-    Arena<External> ext = arena_from_buffer(buf, 256);
-    arena_alloc.Result r = arena_alloc(ext, 64);
+    linear Arena<External> ext = arena_from_buffer(buf, 256);
+    linear arena_alloc.Result r = arena_alloc(ext, 64);
     switch (r) {
         case Ok(a, b):
             a = arena_free(a, b);

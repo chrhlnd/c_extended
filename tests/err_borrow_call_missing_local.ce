@@ -3,7 +3,7 @@ borrow(b) char *buf_ptr(borrow Buf b) { return b.data; }
 void buf_close(Buf b) { forget(b); }
 
 int main(void) {
-    Buf owner = Buf { .data = (char *)0 };
+    linear Buf owner = Buf { .data = (char *)0 };
     defer buf_close(owner);
     char *p = buf_ptr(owner);
     (void)p;

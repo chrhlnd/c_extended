@@ -54,8 +54,8 @@ socket_accept(Socket<Listening> listener, int client_fd) {
         return Errored { .listener = transition(listener, Socket<Errored>), .err = 9 };
     }
     printf("[fd %d] accepted client fd=%d (split into Readable + Writeable)\n", listener.fd, client_fd);
-    Socket<Readable>  r = Socket<Readable> { .fd = client_fd, .ops_left = 2, .fail_on_op = 0 };
-    Socket<Writeable> w = Socket<Writeable>{ .fd = client_fd, .ops_left = 3, .fail_on_op = listener.fail_on_op };
+    linear Socket<Readable>  r = Socket<Readable> { .fd = client_fd, .ops_left = 2, .fail_on_op = 0 };
+    linear Socket<Writeable> w = Socket<Writeable>{ .fd = client_fd, .ops_left = 3, .fail_on_op = listener.fail_on_op };
     return Ok { .listener = listener, .reader = r, .writer = w };
 }
 
