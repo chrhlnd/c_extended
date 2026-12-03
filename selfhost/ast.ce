@@ -51,6 +51,7 @@ typedef enum TokenKind {
     TOK_KW_TRANSITION,
     TOK_KW_BORROW,
     TOK_KW_COMPACT,
+    TOK_KW_RESTRICT,
 
     TOK_LPAREN,
     TOK_RPAREN,
@@ -303,6 +304,7 @@ compact struct ParamDecl {
     TypeRef *type;
     char *name;
     bool is_borrow;
+    bool is_restrict;
     int line;
 };
 

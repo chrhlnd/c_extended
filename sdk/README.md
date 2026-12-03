@@ -9,8 +9,8 @@ Emits clean, dependency-free C99 (`-Wall -Wextra -Werror`) with `#line` directiv
 ## Contents
 - `bin/ce.exe` — Self-hosted `ce` compiler binary (Windows x64)
 - `examples/` — Runnable `.ce` examples (sockets, arenas, Winsock2, spans, `defer`/`cancel`, containers, modules)
-- `tests/` — 66 negative static-checker tests demonstrating every compile-time error check
-- `run_tests.ps1` — Full 79-test verification suite (`powershell -ExecutionPolicy Bypass -File .\run_tests.ps1 -CeExe .\bin\ce.exe`)
+- `tests/` — 64 negative static-checker tests demonstrating every compile-time error check
+- `run_tests.ps1` — Full 77-test verification suite (`powershell -ExecutionPolicy Bypass -File .\run_tests.ps1 -CeExe .\bin\ce.exe`)
 - `README.md` — This SDK reference
 - `LICENSE` — zlib License
 
@@ -147,7 +147,7 @@ Fat `{ T *ptr; size_t len; }` views with runtime bounds checking:
 - `span_array(buf)` — `[]T` from fixed-size C array
 - `span_from(ptr, len)` — `[]T` / `const []T` from pointer + length
 - Indexing `s[i]` and sub-slicing `s[a..b]`, `s[a..]`, `s[..b]` are bounds-checked (opt out with `-DCE_NO_BOUNDS_CHECK`).
-- Passing overlapping mutable slices derived from the same backing array/slice in one call is rejected at compile time; provably disjoint constant/symbolic splits (`s[0..2], s[2..4]`, `s[..mid], s[mid..]`) and shared `const []T` reads are allowed.
+- Unadorned `[]T` allows overlapping/dynamic sub-slices; marking a slice parameter `restrict []T` opts into static disjoint-range checking at call sites (allowing provably disjoint constant/symbolic splits like `s[0..2], s[2..4]` or `s[..mid], s[mid..]` and shared `const []T` reads, while rejecting overlapping mutable slices at compile time).
 - `[]LinearType` and raw `LinearType arr[N]` are forbidden; wrap linear collections in a concrete `linear struct` container (see `examples/vec_demo.ce`).
 
 ### 6. Block-Scoped LIFO `defer`, `cancel(name)` & `defer return`
@@ -224,6 +224,6 @@ Distilled from wrapping real C APIs (such as SDL3 GPU/audio/windowing in `ce_sdl
 ---
 
 ### Keywords & Built-ins Summary
-- **Keywords:** `linear`, `choice`, `boundary`, `import`, `defer`, `cancel`, `forget`, `transition`, `borrow`, `compact`, contextual `extern [linear] type`
+- **Keywords:** `linear`, `choice`, `boundary`, `import`, `defer`, `cancel`, `forget`, `transition`, `borrow`, `compact`, `restrict`, contextual `extern [linear] type`
 - **Built-ins:** `span_str`, `span_array`, `span_from`, `clone`
 - **Syntax:** `[]T`, `const []T`, `s[a..b]`, `<S1 | S2>`, `<?var>`, `<_>`, `<fn>.Result`, `Variant(x) = expr [else { case ... }];`, `defer return <expr>;`, `T x = borrow(owner) expr;`, `x = borrow(owner) expr;`, `borrow(param) RetType fn(...)`, `&compact expr`

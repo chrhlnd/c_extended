@@ -78,6 +78,7 @@ typedef enum {
     TOK_KW_TYPE,
     TOK_KW_BORROW,
     TOK_KW_COMPACT,
+    TOK_KW_RESTRICT,
 
     /* Punctuation & Operators */
     TOK_LPAREN,    /* ( */
@@ -441,6 +442,7 @@ typedef struct {
     TypeRef *type;
     char *name; /* may be NULL in extern prototypes */
     bool is_borrow;
+    bool is_restrict;
     int line;
 } ParamDecl;
 

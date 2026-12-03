@@ -33,10 +33,17 @@ size_t copy_into([]char dst, const []char src) {
     return n;
 }
 
-/* Disjoint mutable halves + shared const reads (Issue #11) */
-void mark_halves([]uint16_t a, []uint16_t b) {
+/* Opt-in restrict disjoint mutable halves + shared const reads + default overlap */
+void mark_halves(restrict []uint16_t a, restrict []uint16_t b) {
     for (size_t i = 0; i < a.len; i = i + 1) a[i] = 1;
     for (size_t i = 0; i < b.len; i = i + 1) b[i] = 2;
+}
+
+/* Unadorned []T allows intentional overlap (e.g. memmove-style right shift) */
+void shift_right([]uint16_t dst, []uint16_t src) {
+    for (size_t i = dst.len; i > 0; i = i - 1) {
+        dst[i - 1] = src[i - 1];
+    }
 }
 
 uint32_t sum_both(const []uint16_t a, const []uint16_t b) {
@@ -81,7 +88,9 @@ boundary int main(void) {
     mark_halves(left, right);
     const []uint16_t cs = span_array(arr);
     uint32_t total = sum_both(cs, cs);
-    printf("Disjoint slice sum: %u\n", total);
+    /* Non-restrict slices allow overlapping memmove-style shifts */
+    shift_right(s[1..4], s[0..3]);
+    printf("Disjoint slice sum: %u (shifted tail=%u)\n", total, (unsigned)s[3]);
 
-    return (chunks == 4 && copied == 24 && buf[0] == 'h' && total == 12) ? 0 : 1;
+    return (chunks == 4 && copied == 24 && buf[0] == 'h' && total == 12 && s[3] == 2) ? 0 : 1;
 }

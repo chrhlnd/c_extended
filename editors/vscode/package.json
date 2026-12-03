@@ -2,7 +2,7 @@
   "name": "ce-lang",
   "displayName": "C Extended (ce)",
   "description": "Syntax highlighting for C Extended (.ce / .ceh) with Higher RAII, typestates, borrow, compact layouts, and choice results.",
-  "version": "0.2.8",
+  "version": "0.2.9",
   "publisher": "local",
   "engines": {
     "vscode": "^1.75.0"

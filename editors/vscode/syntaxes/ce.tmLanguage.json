@@ -129,7 +129,7 @@
       "patterns": [
         {
           "name": "storage.modifier.ce",
-          "match": "\\b(linear|boundary|borrow|compact)\\b"
+          "match": "\\b(linear|boundary|borrow|compact|restrict)\\b"
         },
         {
           "name": "keyword.control.import.ce",

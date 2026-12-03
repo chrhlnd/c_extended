@@ -1,7 +1,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-void mark_halves([]uint16_t a, []uint16_t b) {
+void mark_halves(restrict []uint16_t a, restrict []uint16_t b) {
     a[0] = 1;
     b[0] = 2;
 }

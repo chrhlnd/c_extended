@@ -1186,8 +1186,9 @@ static Decl *parse_func_tail(Parser *p, const Token *start, bool is_extern, bool
                 }
                 ParamDecl pd = {0};
                 pd.line = peek(p)->line;
-                if (match(p, TOK_KW_BORROW)) {
-                    pd.is_borrow = true;
+                while (check(p, TOK_KW_BORROW) || check(p, TOK_KW_RESTRICT)) {
+                    if (match(p, TOK_KW_BORROW)) pd.is_borrow = true;
+                    else if (match(p, TOK_KW_RESTRICT)) pd.is_restrict = true;
                 }
                 pd.type = parse_type(p);
                 if (!parse_optional_fn_ptr(p, pd.type, &pd.name)) {

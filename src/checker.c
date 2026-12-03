@@ -720,23 +720,6 @@ static void check_loop_rebind_borrows(Checker *c, const FlowState *entry, const 
 /* =========================================================================
  * Expression Checking
  * ========================================================================= */
-static bool type_contains_ptr_or_slice(Checker *c, const TypeRef *tr, int depth) {
-    if (!tr || depth > 16) return false;
-    if (tr->pointer_depth > 0 || tr->is_slice) return true;
-    TypeSym *ts = find_type(c, tr->base_name);
-    if (ts && ts->kind == TSYM_TYPEDEF && ts->decl && ts->decl->u.typedef_d.target) {
-        return type_contains_ptr_or_slice(c, ts->decl->u.typedef_d.target, depth + 1);
-    }
-    if (ts && ts->kind == TSYM_STRUCT && ts->decl) {
-        for (size_t i = 0; i < ts->decl->u.struct_d.field_count; i++) {
-            if (type_contains_ptr_or_slice(c, ts->decl->u.struct_d.fields[i].type, depth + 1)) {
-                return true;
-            }
-        }
-    }
-    return false;
-}
-
 static bool is_compact_value_expr(const ExprVal *ev) {
     if (!ev || !ev->tsym) return false;
     if (ev->type && (ev->type->pointer_depth > 0 || ev->type->is_slice || ev->type->is_array)) {
@@ -1497,6 +1480,7 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
             int borrow_ret_arg_slot = -1;
             SliceProv slice_args[64];
             bool slice_is_mut[64];
+            bool slice_is_restrict[64];
             size_t slice_arg_idx[64];
             size_t slice_arg_count = 0;
 
@@ -1549,11 +1533,14 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
 
                 if (av.type && av.type->is_slice && av.slice_prov.root_id != 0 && slice_arg_count < 64) {
                     bool is_mut = !av.type->is_const;
+                    bool is_rest = false;
                     if (i < pcount && fd->u.func_d.params[i].type && fd->u.func_d.params[i].type->is_slice) {
                         is_mut = !fd->u.func_d.params[i].type->is_const;
+                        is_rest = fd->u.func_d.params[i].is_restrict;
                     }
                     slice_args[slice_arg_count] = av.slice_prov;
                     slice_is_mut[slice_arg_count] = is_mut;
+                    slice_is_restrict[slice_arg_count] = is_rest;
                     slice_arg_idx[slice_arg_count] = i + 1;
                     slice_arg_count++;
                 }
@@ -1609,10 +1596,11 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
             for (size_t si = 0; si < slice_arg_count; si++) {
                 for (size_t sj = si + 1; sj < slice_arg_count; sj++) {
                     if (slice_args[si].root_id == slice_args[sj].root_id &&
+                        (slice_is_restrict[si] || slice_is_restrict[sj]) &&
                         (slice_is_mut[si] || slice_is_mut[sj]) &&
                         !slice_ranges_disjoint(slice_args[si], slice_args[sj])) {
                         check_error(c, e->line,
-                                    "potential mutable slice aliasing on '%s' between arguments %zu and %zu in call to '%s' (ranges are not provably disjoint)",
+                                    "potential mutable slice aliasing on '%s' between arguments %zu and %zu in call to '%s' (restrict requires provably disjoint ranges)",
                                     slice_root_name(c, slice_args[si].root_id),
                                     slice_arg_idx[si], slice_arg_idx[sj], fname);
                     }
@@ -1683,7 +1671,7 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                     FieldDecl *fd = &ov.tsym->decl->u.struct_d.fields[fidx];
                     res.type = fd->type;
                     res.tsym = find_type(c, fd->type->base_name);
-                    if (type_contains_ptr_or_slice(c, fd->type, 0)) {
+                    if (!e->u.member.is_arrow && (fd->type->pointer_depth > 0 || fd->type->is_slice)) {
                         if (ov.is_linear && ov.var_idx >= 0) {
                             res.is_borrow_alias = true;
                             res.borrow_from_borrow = c->vars[ov.var_idx].is_borrowed || fs->slots[ov.var_idx].borrow_owner_slot >= 0;

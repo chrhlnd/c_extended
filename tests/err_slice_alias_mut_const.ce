@@ -1,6 +1,6 @@
 #include <stddef.h>
 
-void copy_span([]char dst, const []char src) {
+void copy_span(restrict []char dst, const []char src) {
     dst[0] = src[0];
 }
 

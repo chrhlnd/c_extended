@@ -122,7 +122,7 @@ fprintf(fp, "hello\n"); // OK: passed downward to C/CE functions or dereferenced
 // return fp;            // ERROR: cannot return borrowed variable
 ```
 
-- **Flow-sensitive borrow tracking:** Taint propagates from linear struct pointer/slice fields (including inline non-linear sub-structs like `o.inner.data` and `->` indirection like `a.hdr->base`), `borrow(param)` calls, casts (`(void *)fp`), pointer arithmetic (`fp + n`), and ternaries (`?:`). Cursor rebinds (`p = borrow(owner) p + 1;`) are allowed; using a borrowed alias after its owner is consumed or rebound (including across loop back-edges), passing a borrowed alias/parameter alongside consuming its owner in the same call (`foo(fp, fh)` / `foo(fh, fh)`), or disagreeing on borrow owner/version across branch merges is rejected at compile time.
+- **Flow-sensitive borrow tracking:** Taint propagates from linear struct pointer/slice fields, `borrow(param)` calls, casts (`(void *)fp`), pointer arithmetic (`fp + n`), and ternaries (`?:`). Cursor rebinds (`p = borrow(owner) p + 1;`) are allowed; using a borrowed alias after its owner is consumed or rebound (including across loop back-edges), passing a borrowed alias/parameter alongside consuming its owner in the same call (`foo(fp, fh)` / `foo(fh, fh)`), or disagreeing on borrow owner/version across branch merges is rejected at compile time.
 - **`clone()` sacrifice rule:** When splitting an owned linear handle into new linear structs (e.g., splitting a connected `Socket<Unbound>` into ref-counted `Socket<Readable>` + `Socket<Writeable>` in `examples/winsock_demo.ce`), `clone(owner.field)` strips borrow taint **only** into a `linear struct` or `linear choice` field and **requires sacrificing `owner` via `forget(owner)`** on every path. Keeping `owner` alive alongside a cloned alias is rejected (use `borrow(owner) []T` instead).
 
 ### 4. Spans (`[]T` / `const []T`) & Static Disjoint-Range Aliasing
@@ -132,7 +132,7 @@ Fat `{ T *ptr; size_t len; }` views with runtime bounds checking (disabled under
 - `span_array(buf)` — `[]T` from a fixed-size C array (`len = sizeof(buf) / sizeof(buf[0])`)
 - `span_from(ptr, len)` — `[]T` / `const []T` from a raw pointer + length
 - Indexing `s[i]` and sub-slicing `s[a..b]` / `s[a..]` / `s[..b]` are bounds-checked; `[]LinearType` is rejected at compile time.
-- **Static slice-aliasing check:** Passing two slices derived from the same backing array/slice to the same call when at least one is mutable (`[]T`) requires provably disjoint constant or symbolic ranges (e.g. `s[0..2], s[2..4]` or `s[..mid], s[mid..]` pass; `s, s`, `s[0..3], s[2..4]`, `buf, buf[1..]`, or mutating `mid` between sub-slices are rejected at compile time; shared `const []T` reads are allowed).
+- **Opt-in `restrict` slice-aliasing check:** Unadorned `[]T` parameters allow overlapping/dynamic sub-slices (C-like, e.g. `memmove`-style shifts). Marking a slice parameter `restrict []T` opts into static disjoint-range checking at call sites: provably disjoint constant or symbolic splits (`s[0..2], s[2..4]`, `s[..mid], s[mid..]`) and shared `const []T` reads pass, while overlapping or unproven mutable pairs (`s, s`, `s[0..3], s[2..4]`, `buf, buf[1..]`, or mutating `mid` between sub-slices) are rejected at compile time.
 
 ### 5. Block-Scoped LIFO `defer`, `cancel(name)` & `defer return`
 `defer` runs in reverse (LIFO) order on block exit, `return`, `break`, and `continue`, and is statically tracked at exit points by the linear checker. Use `defer return <expr>;` to run active LIFO `defer`s **before** evaluating `<expr>` (useful when helpers release child resources back into a linear parent handle before returning it):
@@ -214,7 +214,7 @@ Distilled from wrapping real C APIs (such as SDL3 GPU/audio/windowing in `ce_sdl
 
 ## Language Reference (Additions Over C99)
 
-- **Keywords:** `linear`, `choice`, `boundary`, `import`, `defer`, `cancel`, `forget`, `transition`, `borrow`, `compact` (plus contextual `extern [linear] type Name[<S1, S2>];`)
+- **Keywords:** `linear`, `choice`, `boundary`, `import`, `defer`, `cancel`, `forget`, `transition`, `borrow`, `compact`, `restrict` (plus contextual `extern [linear] type Name[<S1, S2>];`)
 - **Built-ins:** `span_str(lit)`, `span_array(arr)`, `span_from(ptr, len)`, `clone(owner.field)` (requires `forget(owner)`), types `[]T` / `const []T`, sub-slice `s[a..b]` / `s[a..]` / `s[..b]`
 - **Typestate Syntax:** `<S1, S2>` on decls, `<S1 | S2>` union states, `<?var>` state-preserving polymorphism, `<_>` wildcard sink, `<fn>.Result` for inline function-scoped choices
 - **C99 Interop:** `#include` / `#define` / `#ifdef` passthrough, `extern` prototypes for C stdlib/OS APIs, `do/while`, bitwise/modulo assignments, multi-variable declarations, function pointers, forward `typedef struct Foo Foo;`
@@ -243,7 +243,7 @@ mingw32-make stage0
 # Transpile-only to inspect generated C99 (+ sibling .h header)
 .\ce.exe examples/winsock_demo.ce -o build/winsock_demo.c
 
-# Run the full 79-test suite (13 end-to-end runnable demos + 66 negative checker tests)
+# Run the full 77-test suite (13 end-to-end runnable demos + 64 negative checker tests)
 powershell -ExecutionPolicy Bypass -File .\run_tests.ps1
 # (Optional: test a specific binary via -CeExe .\build\ce_stage0.exe)
 
@@ -274,7 +274,7 @@ powershell -ExecutionPolicy Bypass -File .\profile_bench.ps1
   - `compact_demo.ce` — Opt-in `compact struct`/`linear struct`/`choice` layout packing (`sizeof` shrinkage), positional-to-designated init expansion, and `&compact expr`
   - `cfg_stress_demo.ce` — C99 `do/while`, bitwise/modulo assignments, multi-decl, function pointers, nested `switch`-in-loop, `for`/`continue` + `defer`, backward `goto`
   - `mod_demo/` — Multi-file module composition (`arena.ce` + `main.ce` + `app/subdir_main.ce`) with automatic `.h` emission, `ce build`, `borrow(a) []char`, and `linear struct` encapsulation
-- `tests/` — 66 negative static-analysis tests covering leaks, double-consume, use-after-consume, typestates, live overwrites, exhaustive `switch`, `boundary`, per-field moves/reads/borrows, raw arrays/slices, module privacy, short-circuit `&&`/`||`, `defer`/`cancel`/`defer return`, `choice_bind`, `borrow` (escape, nested sub-struct/`->` taint, rebind, loop/branch mismatch), `clone()` sacrifice, static slice aliasing, `compact` (`#pragma pack` + `&compact`), and nested loop/switch CFGs
+- `tests/` — 64 negative static-analysis tests covering leaks, double-consume, use-after-consume, typestates, live overwrites, exhaustive `switch`, `boundary`, per-field moves/reads/borrows, raw arrays/slices, module privacy, short-circuit `&&`/`||`, `defer`/`cancel`/`defer return`, `choice_bind`, `borrow` (escape, rebind, loop/branch mismatch), `clone()` sacrifice, static slice aliasing, `compact` (`#pragma pack` + `&compact`), and nested loop/switch CFGs
 - `profile_bench.ps1` & `profile_report.md` — C11 vs self-hosted CE benchmark harness and latest performance/memory/binary-size report
 - `editors/vscode/` — VS Code TextMate syntax highlighting extension for `.ce`/`.ceh` + `build_vsix.ps1`
 - `Tasks.md` — Roadmap and design notes

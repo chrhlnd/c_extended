@@ -51,11 +51,11 @@ borrow(o) CeArena *arena_ptr(borrow ArenaOwner o) {
 }
 
 void arena_destroy(ArenaOwner o) {
-    CeArenaBlock *b = borrow(o) o.arena->head;
+    CeArenaBlock *b = o.arena->head;
     while (b) {
-        CeArenaBlock *next = borrow(o) b->next;
+        CeArenaBlock *next = b->next;
         free(b);
-        b = borrow(o) next;
+        b = next;
     }
     free(o.arena);
     forget(o);

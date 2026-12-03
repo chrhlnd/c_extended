@@ -1,7 +1,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-void touch([]uint16_t a, []uint16_t b) {
+void touch(restrict []uint16_t a, restrict []uint16_t b) {
     a[0] = 1;
     b[0] = 2;
 }
