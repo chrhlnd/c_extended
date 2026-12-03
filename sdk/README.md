@@ -10,7 +10,7 @@ Emits clean, dependency-free C99 (`-Wall -Wextra -Werror`) with `#line` directiv
 - `bin/ce.exe` — Self-hosted `ce` compiler binary (Windows x64)
 - `examples/` — Runnable `.ce` examples (sockets, arenas, Winsock2, spans, `defer`/`cancel`, containers, modules)
 - `tests/` — 71 negative static-checker tests demonstrating every compile-time error check
-- `run_tests.ps1` — Full 84-test verification suite (`powershell -ExecutionPolicy Bypass -File .\run_tests.ps1 -CeExe .\bin\ce.exe`)
+- `run_tests.ps1` — Full 85-test verification suite (`powershell -ExecutionPolicy Bypass -File .\run_tests.ps1 -CeExe .\bin\ce.exe`)
 - `README.md` — This SDK reference
 - `LICENSE` — zlib License
 
@@ -36,16 +36,17 @@ Requires a C99 compiler on `PATH` (e.g., MinGW/WinLibs `gcc` or `clang`).
 
 ```text
 ce <input.ce> [-o <output.c>] [--emit-header <output.h>] [--check-only]
-ce build <entry.ce> [-o <out.exe>] [--cc <compiler>] [--keep-c] [cc flags...]
+ce build <entry.ce> [-o <out.exe>] [--cc <compiler>] [--keep-c] [--no-cache] [cc flags...]
 ```
 
 | Flag | Description |
 | :--- | :--- |
-| `-o <file>` | Output `.c` (transpile mode) or executable (`ce build` mode) |
+| `-o <file>` | Output `.c` (transpile mode, write-if-changed) or executable (`ce build` mode) |
 | `--emit-header <file>` | Explicitly write generated module `.h` header |
 | `--check-only` | Run parser and linear/typestate checker without emitting C |
 | `--cc <compiler>` | C compiler for `ce build` (default: `gcc`) |
-| `--keep-c` | Keep intermediate `.ce_tmp/*.c` and `.h` files after `ce build` |
+| `--keep-c` | Keep intermediate `.ce_tmp/*.c` and `.h` files (kept by default for incremental caching) |
+| `--no-cache` | Ignore cached `.ce_tmp/` lowering and `.o` files and force a full rebuild |
 | `-DCE_NO_BOUNDS_CHECK` | Disable runtime bounds checks on `[]T` span indexing/sub-slicing |
 
 ---

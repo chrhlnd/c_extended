@@ -86,6 +86,94 @@ if ($LASTEXITCODE -eq 0) {
     $failed++
 }
 
+# Incremental build cache & write-if-changed test
+$cacheDir = "build/cache_test"
+New-Item -ItemType Directory -Force -Path $cacheDir | Out-Null
+$libCe = "$cacheDir/cache_lib.ce"
+$appCe = "$cacheDir/cache_app.ce"
+$appExe = "$cacheDir/cache_app.exe"
+@"
+#include <stdio.h>
+enum { CACHE_TAG = 10 };
+int cache_val(void) { return 1; }
+"@ | Set-Content -Path $libCe -Encoding ASCII
+@"
+#include <stdio.h>
+import "cache_lib.ce";
+extern int printf(const char *fmt, ...);
+int main(void) {
+    printf("%d:%d\n", CACHE_TAG, cache_val());
+    return 0;
+}
+"@ | Set-Content -Path $appCe -Encoding ASCII
+
+$cacheOk = $true
+& $CeExe build $appCe -o $appExe --no-cache
+if ($LASTEXITCODE -ne 0) { $cacheOk = $false }
+$out1 = if ($cacheOk) { (& ".\$appExe" | Out-String).Trim() } else { "" }
+if ($out1 -ne "10:1") { $cacheOk = $false }
+
+if ($cacheOk) {
+    # 1. Warm rebuild: mtimes of .c, .h, .o, and .exe must be unchanged
+    Start-Sleep -Milliseconds 50
+    $tLibC1 = (Get-Item ".ce_tmp/cache_lib.c").LastWriteTimeUtc
+    $tLibH1 = (Get-Item ".ce_tmp/cache_lib.h").LastWriteTimeUtc
+    $tAppO1 = (Get-Item ".ce_tmp/cache_app.o").LastWriteTimeUtc
+    $tExe1  = (Get-Item $appExe).LastWriteTimeUtc
+    & $CeExe build $appCe -o $appExe
+    if ($LASTEXITCODE -ne 0 -or
+        (Get-Item ".ce_tmp/cache_lib.c").LastWriteTimeUtc -ne $tLibC1 -or
+        (Get-Item ".ce_tmp/cache_lib.h").LastWriteTimeUtc -ne $tLibH1 -or
+        (Get-Item ".ce_tmp/cache_app.o").LastWriteTimeUtc -ne $tAppO1 -or
+        (Get-Item $appExe).LastWriteTimeUtc -ne $tExe1) {
+        $cacheOk = $false
+    }
+}
+
+if ($cacheOk) {
+    # 2. Body-only edit in cache_lib.ce: cache_lib.h and cache_app.o stay untouched, exe updates
+    Start-Sleep -Milliseconds 50
+    @"
+#include <stdio.h>
+enum { CACHE_TAG = 10 };
+int cache_val(void) { return 2; }
+"@ | Set-Content -Path $libCe -Encoding ASCII
+    & $CeExe build $appCe -o $appExe
+    $out2 = (& ".\$appExe" | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0 -or $out2 -ne "10:2" -or
+        (Get-Item ".ce_tmp/cache_lib.h").LastWriteTimeUtc -ne $tLibH1 -or
+        (Get-Item ".ce_tmp/cache_app.o").LastWriteTimeUtc -ne $tAppO1) {
+        $cacheOk = $false
+    }
+}
+
+if ($cacheOk) {
+    # 3. Public header edit (enum CACHE_TAG): cache_lib.h and cache_app.o must update
+    Start-Sleep -Milliseconds 50
+    @"
+#include <stdio.h>
+enum { CACHE_TAG = 20 };
+int cache_val(void) { return 2; }
+"@ | Set-Content -Path $libCe -Encoding ASCII
+    & $CeExe build $appCe -o $appExe
+    $out3 = (& ".\$appExe" | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0 -or $out3 -ne "20:2" -or
+        (Get-Item ".ce_tmp/cache_lib.h").LastWriteTimeUtc -eq $tLibH1 -or
+        (Get-Item ".ce_tmp/cache_app.o").LastWriteTimeUtc -eq $tAppO1) {
+        $cacheOk = $false
+    }
+}
+
+Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $cacheDir
+Remove-Item -Force -ErrorAction SilentlyContinue ".ce_tmp/cache_lib.*", ".ce_tmp/cache_app.*"
+if ($cacheOk) {
+    Write-Host "[PASS] incremental build cache (warm hit, header write-if-changed, transitive invalidation)" -ForegroundColor Green
+    $passed++
+} else {
+    Write-Host "[FAIL] incremental build cache" -ForegroundColor Red
+    $failed++
+}
+
 Write-Host "`n=== Negative Static Checker Tests (must reject with expected diagnostic) ===" -ForegroundColor Cyan
 $negTests = @(
     @{ File = "tests/err_leak_return.ce";          Expect = "leaked at return" },

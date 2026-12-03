@@ -26,6 +26,6 @@ sdk: $(TARGET) sdk/README.md LICENSE build_sdk.ps1
 	powershell -ExecutionPolicy Bypass -File ./build_sdk.ps1
 
 clean:
-	rm -f $(TARGET) build/*.c build/*.h build/*.exe
+	rm -f $(TARGET) build/*.c build/*.h build/*.exe .ce_tmp/*.c .ce_tmp/*.h .ce_tmp/*.o .ce_tmp/*.hash
 
 .PHONY: all stage0 sdk clean

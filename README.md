@@ -242,18 +242,18 @@ mingw32-make
 # Or build only the C11 Stage-0 bootstrap compiler (build/ce_stage0.exe)
 mingw32-make stage0
 
-# Build & run in one step (auto-discovers imported .ce modules and invokes gcc)
+# Build & run in one step (incremental cache in .ce_tmp/ with transitive import traversal; pass --no-cache to force full rebuild)
 .\ce.exe build examples/mod_demo/main.ce -o build/mod_app.exe
 .\build\mod_app.exe
 
-# Forward linker/compiler flags (e.g., -lws2_32, -O2, -DCE_NO_BOUNDS_CHECK, --cc clang, --keep-c)
+# Forward linker/compiler flags (e.g., -lws2_32, -O2, -DCE_NO_BOUNDS_CHECK, --cc clang, --no-cache)
 .\ce.exe build examples/winsock_demo.ce -o build/winsock_demo.exe -lws2_32
 .\build\winsock_demo.exe
 
-# Transpile-only to inspect generated C99 (+ sibling .h header)
+# Transpile-only to inspect generated C99 (+ sibling .h header, write-if-changed)
 .\ce.exe examples/winsock_demo.ce -o build/winsock_demo.c
 
-# Run the full 84-test suite (13 end-to-end runnable demos + 71 negative checker tests)
+# Run the full 85-test suite (14 end-to-end runnable/build tests + 71 negative checker tests)
 powershell -ExecutionPolicy Bypass -File .\run_tests.ps1
 # (Optional: test a specific binary via -CeExe .\build\ce_stage0.exe)
 
