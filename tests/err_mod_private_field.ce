@@ -1,6 +1,6 @@
 import "../examples/mod_demo/arena.ce";
 
-void bad(Arena<External> a) {
+void bad(linear Arena<External> a) {
     size_t x = a.offset; /* ERROR: private field of Arena */
     (void)x;
     arena_release(a);

@@ -21,7 +21,7 @@ linear choice {
     Data    { Socket<Readable> sock; int bytes; };
     Errored { Socket<Errored>  sock; int err; };
 }
-socket_read(Socket<Readable> s) {
+socket_read(linear Socket<Readable> s) {
     if (s.reads_left <= 0) {
         return Errored { .sock = transition(s, Socket<Errored>), .err = 104 };
     }
@@ -29,22 +29,22 @@ socket_read(Socket<Readable> s) {
     return Data { .sock = s, .bytes = 16 };
 }
 
-void socket_close_read(Socket<Readable> s) {
+void socket_close_read(linear Socket<Readable> s) {
     printf("  [fd %d] read closed\n", s.fd);
     forget(s);
 }
 
-void socket_close_write(Socket<Writeable> s) {
+void socket_close_write(linear Socket<Writeable> s) {
     printf("  [fd %d] write closed\n", s.fd);
     forget(s);
 }
 
-void socket_close_err(Socket<Errored> s) {
+void socket_close_err(linear Socket<Errored> s) {
     printf("  [fd %d] errored handle closed\n", s.fd);
     forget(s);
 }
 
-void close_session(ClientSession sess) {
+void close_session(linear ClientSession sess) {
     printf("  closing session #%d\n", sess.id);
     socket_close_read(sess.reader);
     socket_close_write(sess.writer);
@@ -61,7 +61,7 @@ linear struct ClientVec<Owned, External> {
     size_t cap;
 };
 
-ClientVec<External> client_vec_from_buffer(void *buf, size_t byte_cap) {
+linear ClientVec<External> client_vec_from_buffer(void *buf, size_t byte_cap) {
     return ClientVec<External>{
         .items = (ClientSession *)buf,
         .len = 0,
@@ -73,7 +73,7 @@ linear choice {
     Ok   { ClientVec<?own> vec; };
     Full { ClientVec<?own> vec; ClientSession sess; };
 }
-client_vec_push(ClientVec<?own> v, ClientSession sess) {
+client_vec_push(linear ClientVec<?own> v, linear ClientSession sess) {
     if (v.len >= v.cap) {
         return Full { .vec = v, .sess = sess };
     }
@@ -88,7 +88,7 @@ linear choice {
     Taken { ClientVec<?own> vec; ClientSession sess; };
     Empty { ClientVec<?own> vec; };
 }
-client_vec_take(ClientVec<?own> v, size_t idx) {
+client_vec_take(linear ClientVec<?own> v, size_t idx) {
     if (idx >= v.len) {
         return Empty { .vec = v };
     }
@@ -101,7 +101,7 @@ client_vec_take(ClientVec<?own> v, size_t idx) {
 }
 
 /* Drains any remaining sessions before releasing External backing memory */
-void client_vec_release(ClientVec<External> v) {
+void client_vec_release(linear ClientVec<External> v) {
     while (v.len > 0) {
         v.len = v.len - 1;
         linear ClientSession s = v.items[v.len];
@@ -117,7 +117,7 @@ void client_vec_release(ClientVec<External> v) {
 linear choice {
     Done { ClientVec<?own> vec; int active; };
 }
-poll_all_sessions(ClientVec<?own> vec) {
+poll_all_sessions(linear ClientVec<?own> vec) {
     size_t remaining = vec.len;
     size_t processed = 0;
 

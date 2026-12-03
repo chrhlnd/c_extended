@@ -308,6 +308,7 @@ compact struct ParamDecl {
     char *name;
     bool is_borrow;
     bool is_restrict;
+    bool is_linear_decl;
     char *borrow_owner;
     int line;
 };
@@ -388,15 +389,15 @@ linear struct CompileUnit<Parsed, Checked> {
     Program *prog;
 };
 
-CompileUnit<Parsed> unit_create_parsed(Program *prog) {
+linear CompileUnit<Parsed> unit_create_parsed(Program *prog) {
     return CompileUnit<Parsed>{ .prog = prog };
 }
 
-CompileUnit<Checked> unit_mark_checked(CompileUnit<Parsed> u) {
+linear CompileUnit<Checked> unit_mark_checked(linear CompileUnit<Parsed> u) {
     return transition(u, CompileUnit<Checked>);
 }
 
-void unit_release(CompileUnit<_> u) {
+void unit_release(linear CompileUnit<_> u) {
     forget(u);
 }
 

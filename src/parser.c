@@ -1196,7 +1196,7 @@ static Decl *parse_func_tail(Parser *p, const Token *start, bool is_extern, bool
                 }
                 ParamDecl pd = {0};
                 pd.line = peek(p)->line;
-                while (check(p, TOK_KW_BORROW) || check(p, TOK_KW_RESTRICT)) {
+                while (check(p, TOK_KW_BORROW) || check(p, TOK_KW_RESTRICT) || check(p, TOK_KW_LINEAR)) {
                     if (match(p, TOK_KW_BORROW)) {
                         if (match(p, TOK_LPAREN)) {
                             const Token *ow = peek(p);
@@ -1209,6 +1209,8 @@ static Decl *parse_func_tail(Parser *p, const Token *start, bool is_extern, bool
                         }
                     } else if (match(p, TOK_KW_RESTRICT)) {
                         pd.is_restrict = true;
+                    } else if (match(p, TOK_KW_LINEAR)) {
+                        pd.is_linear_decl = true;
                     }
                 }
                 pd.type = parse_type(p);
@@ -1523,6 +1525,8 @@ static void parse_decl(Parser *p, Program *prog) {
     }
 
     /* compact / linear struct / choice (in either modifier order) */
+    bool returns_linear = false;
+
     if (check(p, TOK_KW_LINEAR) || check(p, TOK_KW_COMPACT)) {
         bool is_linear = false;
         bool is_compact = false;
@@ -1540,23 +1544,27 @@ static void parse_decl(Parser *p, Program *prog) {
             parse_choice_or_fn_result(p, prog, is_linear, is_compact, false, false, NULL, t);
             return;
         }
-        parse_error(p, peek(p), "'struct' or 'choice' after 'linear'/'compact'");
-        return;
+        if (is_linear && !is_compact) {
+            returns_linear = true;
+        } else {
+            parse_error(p, peek(p), "'struct' or 'choice' after 'compact'");
+            return;
+        }
     }
 
-    if (check(p, TOK_KW_STRUCT) &&
+    if (!returns_linear && check(p, TOK_KW_STRUCT) &&
         (peek_n(p, 2)->kind == TOK_LBRACE || peek_n(p, 2)->kind == TOK_LT || peek_n(p, 1)->kind == TOK_LBRACE)) {
         Decl *d = parse_struct_decl(p, false, false, t);
         DA_PUSH(prog->decls, prog->count, prog->cap, d);
         return;
     }
 
-    if (check(p, TOK_KW_CHOICE)) {
+    if (!returns_linear && check(p, TOK_KW_CHOICE)) {
         parse_choice_or_fn_result(p, prog, false, false, false, false, NULL, t);
         return;
     }
 
-    if (check(p, TOK_KW_ENUM) && (peek_n(p, 1)->kind == TOK_LBRACE || peek_n(p, 2)->kind == TOK_LBRACE)) {
+    if (!returns_linear && check(p, TOK_KW_ENUM) && (peek_n(p, 1)->kind == TOK_LBRACE || peek_n(p, 2)->kind == TOK_LBRACE)) {
         Decl *d = parse_enum_decl(p, false, t);
         DA_PUSH(prog->decls, prog->count, prog->cap, d);
         return;
@@ -1566,11 +1574,11 @@ static void parse_decl(Parser *p, Program *prog) {
     bool is_extern = false;
     bool is_static = false;
     bool is_boundary = false;
-    bool returns_linear = false;
     char *borrow_ret_param = NULL;
 
-    if (match(p, TOK_KW_BOUNDARY)) {
+    if (!returns_linear && match(p, TOK_KW_BOUNDARY)) {
         is_boundary = true;
+        if (match(p, TOK_KW_LINEAR)) returns_linear = true;
     }
 
     if (match(p, TOK_KW_EXTERN)) {

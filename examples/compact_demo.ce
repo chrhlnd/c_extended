@@ -33,7 +33,7 @@ compact linear struct CompactHandle<Open> {
     int32_t id;
 };
 
-void close_handle(CompactHandle<Open> h) {
+void close_handle(linear CompactHandle<Open> h) {
     forget(h);
 }
 

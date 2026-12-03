@@ -3,10 +3,10 @@ extern linear choice {
     Keep { Token tok; };
     Done { Token tok; };
 }
-poll_tok(Token t);
-extern void drop_tok(Token t);
+poll_tok(linear Token t);
+extern void drop_tok(linear Token t);
 
-boundary void bad(Token t) {
+boundary void bad(linear Token t) {
     int run = 1;
     while (run) {
         linear poll_tok.Result r = poll_tok(t);

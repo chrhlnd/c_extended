@@ -52,7 +52,7 @@ wsa_init(void) {
     return Ok { .wsa = WsaCtx { .started = 1 } };
 }
 
-void wsa_shutdown(WsaCtx wsa) {
+void wsa_shutdown(linear WsaCtx wsa) {
     WSACleanup();
     forget(wsa);
 }
@@ -70,7 +70,7 @@ linear struct Arena<Owned, External> {
     ArenaHdr *hdr;
 };
 
-Arena<External> arena_from_buffer([]char buf) {
+linear Arena<External> arena_from_buffer([]char buf) {
     ArenaHdr *hdr = (ArenaHdr *)buf.ptr;
     hdr->base = buf.ptr + sizeof(ArenaHdr);
     hdr->cap = buf.len - sizeof(ArenaHdr);
@@ -78,7 +78,7 @@ Arena<External> arena_from_buffer([]char buf) {
     return Arena<External>{ .hdr = hdr };
 }
 
-void arena_release(Arena<External> a) {
+void arena_release(linear Arena<External> a) {
     printf("[Arena] released static buffer (used=%zu/%zu bytes)\n", a.hdr->offset, a.hdr->cap);
     forget(a);
 }
@@ -87,7 +87,7 @@ linear choice {
     Ok  { Arena<?own> arena; void *ptr; };
     Oom { Arena<?own> arena; };
 }
-arena_alloc_raw(Arena<?own> a, size_t n) {
+arena_alloc_raw(linear Arena<?own> a, size_t n) {
     size_t aligned = (a.hdr->offset + 7) & ~((size_t)7);
     if (aligned + n > a.hdr->cap) {
         return Oom { .arena = a };
@@ -114,7 +114,7 @@ linear choice {
     Oom     { Arena<?own> arena; };
     OsError { Arena<?own> arena; int err; };
 }
-socket_open(Arena<?own> arena) {
+socket_open(linear Arena<?own> arena) {
     linear arena_alloc_raw.Result ar = arena_alloc_raw(arena, sizeof(SocketCtrl));
     switch (ar) {
         case Oom(a):
@@ -136,7 +136,7 @@ linear choice {
     Ok      { Socket<Listening> sock; int port; };
     Errored { Socket<Errored>   sock; int err; };
 }
-socket_listen_loopback(Socket<Unbound> s, int backlog) {
+socket_listen_loopback(linear Socket<Unbound> s, int backlog) {
     struct sockaddr_in addr;
     memset(&addr, 0, sizeof(struct sockaddr_in));
     addr.sin_family = AF_INET;
@@ -163,7 +163,7 @@ linear choice {
     Ok      { Socket<Readable> reader; Socket<Writeable> writer; };
     Errored { Socket<Errored>  sock;   int err; };
 }
-socket_connect_loopback(Socket<Unbound> s, int port) {
+socket_connect_loopback(linear Socket<Unbound> s, int port) {
     struct sockaddr_in addr;
     memset(&addr, 0, sizeof(struct sockaddr_in));
     addr.sin_family = AF_INET;
@@ -200,7 +200,7 @@ linear choice {
         int err;
     };
 }
-socket_accept(Arena<?own> arena, Socket<Listening> listener) {
+socket_accept(linear Arena<?own> arena, linear Socket<Listening> listener) {
     linear arena_alloc_raw.Result ar = arena_alloc_raw(arena, sizeof(SocketCtrl));
     switch (ar) {
         case Oom(a):
@@ -232,7 +232,7 @@ linear choice {
     WouldBlock { Socket<Writeable> sock; };
     Errored    { Socket<Errored>   sock; int err; };
 }
-socket_write(Socket<Writeable> s, const []char data) {
+socket_write(linear Socket<Writeable> s, const []char data) {
     int n = send(s.ctrl->fd, data.ptr, (int)data.len, 0);
     if (n < 0) {
         int err = WSAGetLastError();
@@ -250,7 +250,7 @@ linear choice {
     Eof        { Socket<Readable> sock; };
     Errored    { Socket<Errored>  sock; int err; };
 }
-socket_read(Socket<Readable> s, []char buf) {
+socket_read(linear Socket<Readable> s, []char buf) {
     int n = recv(s.ctrl->fd, buf.ptr, (int)buf.len, 0);
     if (n < 0) {
         int err = WSAGetLastError();
@@ -275,19 +275,19 @@ static void ctrl_release_half(SocketCtrl *ctrl, const char *side) {
     }
 }
 
-void socket_close_read(Socket<Readable> s) {
+void socket_close_read(linear Socket<Readable> s) {
     shutdown(s.ctrl->fd, SD_RECEIVE);
     ctrl_release_half(s.ctrl, "read");
     forget(s);
 }
 
-void socket_close_write(Socket<Writeable> s) {
+void socket_close_write(linear Socket<Writeable> s) {
     shutdown(s.ctrl->fd, SD_SEND);
     ctrl_release_half(s.ctrl, "write");
     forget(s);
 }
 
-void socket_close(Socket<Unbound | Listening | Errored> s) {
+void socket_close(linear Socket<Unbound | Listening | Errored> s) {
     ctrl_release_half(s.ctrl, "handle");
     forget(s);
 }
@@ -299,7 +299,7 @@ choice {
     Ok {};
     WriteFailed { int err; };
 }
-write_all_and_close(Socket<Writeable> w, const []char data) {
+write_all_and_close(linear Socket<Writeable> w, const []char data) {
     const []char rem = data;
     while (rem.len > 0) {
         linear socket_write.Result r = socket_write(w, rem);
@@ -324,7 +324,7 @@ choice {
     Ok         { []char data; };
     ReadFailed { int err; };
 }
-read_all_and_close(Socket<Readable> r, []char out) {
+read_all_and_close(linear Socket<Readable> r, []char out) {
     size_t total = 0;
     while (total < out.len) {
         linear socket_read.Result res = socket_read(r, out[total..]);

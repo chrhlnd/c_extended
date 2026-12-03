@@ -31,7 +31,7 @@ linear choice {
     WouldBlock { Socket<Writeable> sock; };
     Errored    { Socket<Errored>   sock; int err; };
 }
-socket_write(Socket<Writeable> s, const []char data) {
+socket_write(linear Socket<Writeable> s, const []char data) {
     int n = send(s.ctrl->fd, data.ptr, (int)data.len, 0);
     if (n < 0) {
         int err = WSAGetLastError();
@@ -92,7 +92,7 @@ linear choice {
     Ok  { Arena<?own> arena; Block block; };
     Oom { Arena<?own> arena; };
 }
-arena_alloc(Arena<?own> a, size_t n);
+arena_alloc(linear Arena<?own> a, size_t n);
 ```
 
 Passing an `Arena<External>` through `arena_alloc` preserves `External`, so calling `arena_destroy(Arena<Owned>)` on it afterward is a compile error.
@@ -123,7 +123,7 @@ fprintf(fp, "hello\n"); // OK: passed downward to C/CE functions or dereferenced
 ```
 
 - **Flow-sensitive borrow tracking:** Taint propagates from linear struct pointer/slice fields, `borrow(param)` calls, casts (`(void *)fp`), pointer arithmetic (`fp + n`), and ternaries (`?:`). Cursor rebinds (`p = borrow(owner) p + 1;`) are allowed; using a borrowed alias after its owner is consumed or rebound (including across loop back-edges), passing a borrowed alias/parameter alongside consuming its owner in the same call (`foo(fp, fh)` / `foo(fh, fh)`), or disagreeing on borrow owner/version across branch merges is rejected at compile time.
-- **Dependent linear resources:** `borrow(owner)` also works on **linear** return types, inline `linear choice`s (`borrow(a) linear choice { Ok { Block blk; borrow []char view; }; Error { const char *msg; }; }`), local declarations (`linear Block blk = borrow(a) ...;`), choice destructuring (`Ok(blk, view) = borrow(a) ...`), and owner-matched consuming parameters (`void block_free(borrow Buf b, borrow(b) Block blk)`). The owner cannot be consumed while any dependent linear variable is still live, and dependencies propagate automatically through composite struct linear fields (`pair.a`), `transition()`, and linear-returning transforms. In a `borrow(owner) linear choice`, non-linear pointer/slice fields stay untainted (e.g., `Error { const char *msg; }`) unless explicitly marked `borrow`.
+- **Dependent linear resources:** `borrow(owner)` also works on **linear** return types (`borrow(a) linear Block fn(...)`), inline `linear choice`s (`borrow(a) linear choice { Ok { Block blk; borrow []char view; }; Error { const char *msg; }; }`), local declarations (`linear Block blk = borrow(a) ...;`), choice destructuring (`Ok(blk, view) = borrow(a) ...`), and owner-matched consuming parameters (`void block_free(borrow Buf b, borrow(b) linear Block blk)`). The owner cannot be consumed while any dependent linear variable is still live, and dependencies propagate automatically through composite struct linear fields (`pair.a`), `transition()`, and linear-returning transforms. In a `borrow(owner) linear choice`, non-linear pointer/slice fields stay untainted (e.g., `Error { const char *msg; }`) unless explicitly marked `borrow`.
 - **`clone()` sacrifice rule:** When splitting an owned linear handle into new linear structs (e.g., splitting a connected `Socket<Unbound>` into ref-counted `Socket<Readable>` + `Socket<Writeable>` in `examples/winsock_demo.ce`), `clone(owner.field)` strips borrow taint **only** into a `linear struct` or `linear choice` field and **requires sacrificing `owner` via `forget(owner)`** on every path. Keeping `owner` alive alongside a cloned alias is rejected (use `borrow(owner) []T` instead).
 
 ### 4. Spans (`[]T` / `const []T`) & Static Disjoint-Range Aliasing
@@ -225,7 +225,7 @@ Distilled from wrapping real C APIs (such as SDL3 GPU/audio/windowing in `ce_sdl
 ## Design Principles & Contributor Workflow
 
 - **Explicit & opt-in by default:** Keep plain C constructs C-like with zero surprise restrictions. Static checks beyond direct linear ownership are opt-in (e.g., `compact` for layout packing, `restrict []T` for static slice-aliasing proofs, `borrow(param)` for lifetime-tied returns/dependents). Plain C pointers inside non-linear sub-structs or behind `->` are intentionally **not** auto-tainted — embed a `linear` field or expose an explicit `borrow(param)` accessor when checking is desired.
-- **Explicit `linear` declarations:** Local variables and struct fields of linear types must be declared with `linear` so ownership is visible at a glance; function parameters, choice variant fields, and inferred destructuring bindings (`Ok(x) = ...`, `case Ok(x):`) stay uncluttered.
+- **Explicit `linear` declarations:** Local variables, struct fields, consuming parameters (`linear T` vs `borrow T` vs copyable `T`), and linear return types (`linear T fn(...)`) must be declared with `linear` so ownership and moves are visible at a glance; non-consuming `borrow` parameters, choice variant fields, and inferred destructuring bindings (`Ok(x) = ...`, `case Ok(x):`) stay uncluttered.
 - **Stage-0 ↔ Stage-2 parity:** Mirror every compiler change in both `src/` (C11 Stage-0) and `selfhost/` (CE Stage-2), then verify with a clean 3-stage bootstrap and `run_tests.ps1` on both `.\build\ce_stage0.exe` and `.\ce.exe`.
 - **Standard workflows (`feature`, `verify`, `sync`, `release`):** See [COMMANDS.md](COMMANDS.md).
 
@@ -253,7 +253,7 @@ mingw32-make stage0
 # Transpile-only to inspect generated C99 (+ sibling .h header, write-if-changed)
 .\ce.exe examples/winsock_demo.ce -o build/winsock_demo.c
 
-# Run the full 88-test suite (14 end-to-end runnable/build tests + 74 negative checker tests)
+# Run the full 93-test suite (14 end-to-end runnable/build tests + 79 negative checker tests)
 powershell -ExecutionPolicy Bypass -File .\run_tests.ps1
 # (Optional: test a specific binary via -CeExe .\build\ce_stage0.exe)
 
@@ -284,7 +284,7 @@ powershell -ExecutionPolicy Bypass -File .\profile_bench.ps1
   - `compact_demo.ce` — Opt-in `compact struct`/`linear struct`/`choice` layout packing (`sizeof` shrinkage), positional-to-designated init expansion, and `&compact expr`
   - `cfg_stress_demo.ce` — C99 `do/while`, bitwise/modulo assignments, multi-decl, function pointers, nested `switch`-in-loop, `for`/`continue` + `defer`, backward `goto`
   - `mod_demo/` — Multi-file module composition (`arena.ce` + `main.ce` + `app/subdir_main.ce`) with automatic `.h` emission, `ce build`, `borrow(a) []char`, and `linear struct` encapsulation
-- `tests/` — 74 negative static-analysis tests covering leaks, double-consume, use-after-consume, typestates, live overwrites, explicit `linear` local/field declarations, exhaustive `switch`, `boundary`, per-field moves/reads/borrows, raw arrays/slices, module privacy, short-circuit `&&`/`||`, `defer`/`cancel`/`defer return`, `choice_bind`, `borrow` (escape, rebind, loop/branch mismatch, dependent linear parent-child ordering, composite fields, explicit `borrow` choice fields), `clone()` sacrifice, opt-in `restrict` slice aliasing, `compact` (`#pragma pack` + `&compact`), and nested loop/switch CFGs
+- `tests/` — 79 negative static-analysis tests covering leaks, double-consume, use-after-consume, typestates, live overwrites, explicit `linear` local/field/param/return declarations, exhaustive `switch`, `boundary`, per-field moves/reads/borrows, raw arrays/slices, module privacy, short-circuit `&&`/`||`, `defer`/`cancel`/`defer return`, `choice_bind`, `borrow` (escape, rebind, loop/branch mismatch, dependent linear parent-child ordering, composite fields, explicit `borrow` choice fields), `clone()` sacrifice, opt-in `restrict` slice aliasing, `compact` (`#pragma pack` + `&compact`), and nested loop/switch CFGs
 - `profile_bench.ps1` & `profile_report.md` — C11 vs self-hosted CE benchmark harness and latest performance/memory/binary-size report
 - `editors/vscode/` — VS Code TextMate syntax highlighting extension for `.ce`/`.ceh` + `build_vsix.ps1`
 - `COMMANDS.md` — Agent & contributor procedures (`feature`, `verify`, `sync`, `release`)

@@ -3363,11 +3363,40 @@ int ce_check(Program *prog) {
                 }
             }
         } else if (d->kind == DECL_FUNC) {
+            bool rlin = is_type_linear(&c, d->u.func_d.ret_type, false);
+            if (rlin && !d->u.func_d.returns_linear) {
+                check_error(&c, d->line,
+                            "linear return type '%s' of function '%s' must be declared with 'linear'",
+                            d->u.func_d.ret_type->base_name, d->u.func_d.name);
+            } else if (!rlin && d->u.func_d.returns_linear &&
+                       !(d->u.func_d.is_extern && d->u.func_d.ret_type->pointer_depth > 0)) {
+                check_error(&c, d->line,
+                            "function '%s' is marked 'linear' but return type '%s' is not linear",
+                            d->u.func_d.name, d->u.func_d.ret_type->base_name);
+            }
             for (size_t p = 0; p < d->u.func_d.param_count; p++) {
-                if (is_slice_of_linear(&c, d->u.func_d.params[p].type)) {
-                    check_error(&c, d->u.func_d.params[p].line,
+                ParamDecl *pd = &d->u.func_d.params[p];
+                if (is_slice_of_linear(&c, pd->type)) {
+                    check_error(&c, pd->line,
                                 "slice of linear type '%s' is not allowed",
-                                d->u.func_d.params[p].type->base_name);
+                                pd->type->base_name);
+                }
+                bool plin = is_type_linear(&c, pd->type, false);
+                if (pd->is_borrow) {
+                    if (pd->is_linear_decl) {
+                        check_error(&c, pd->line,
+                                    "borrow parameter '%s' in '%s' does not need 'linear' (use 'borrow %s %s')",
+                                    pd->name ? pd->name : "?", d->u.func_d.name,
+                                    pd->type->base_name, pd->name ? pd->name : "?");
+                    }
+                } else if (plin && !pd->is_linear_decl) {
+                    check_error(&c, pd->line,
+                                "consuming linear parameter '%s' of type '%s' in '%s' must be declared with 'linear'",
+                                pd->name ? pd->name : "?", pd->type->base_name, d->u.func_d.name);
+                } else if (!plin && pd->is_linear_decl) {
+                    check_error(&c, pd->line,
+                                "parameter '%s' in '%s' is marked 'linear' but type '%s' is not linear",
+                                pd->name ? pd->name : "?", d->u.func_d.name, pd->type->base_name);
                 }
             }
         } else if (d->kind == DECL_GLOBAL_VAR) {

@@ -34,7 +34,7 @@ size_t buf_cap(borrow Buf<Open> b) {
     return b.cap;
 }
 
-void buf_destroy(Buf<Open> b) {
+void buf_destroy(linear Buf<Open> b) {
     printf("Destroying buffer (%zu bytes)\n", b.cap);
     free(b.data);
     forget(b);
@@ -71,13 +71,13 @@ size_t block_len(borrow Block blk) {
     return blk.len;
 }
 
-void block_free(borrow Buf<Open> b, borrow(b) Block blk) {
+void block_free(borrow Buf<Open> b, borrow(b) linear Block blk) {
     (void)b.cap;
     forget(blk);
 }
 
 /* Issue #15: linear fields of a borrow(b) composite struct inherit borrow(b) */
-void block_pair_free(borrow Buf<Open> b, borrow(b) BlockPair pair) {
+void block_pair_free(borrow Buf<Open> b, borrow(b) linear BlockPair pair) {
     block_free(b, pair.a);
     block_free(b, pair.b);
 }

@@ -10,16 +10,16 @@ linear struct Block<Raw, Ready> {
     size_t len;
 };
 
-borrow(a) Block<Raw> alloc_blk(borrow Arena a, size_t n) {
+borrow(a) linear Block<Raw> alloc_blk(borrow Arena a, size_t n) {
     return Block<Raw> { .ptr = a.base, .len = n };
 }
 
-Block<Ready> upgrade_blk(Block<Raw> b) {
+linear Block<Ready> upgrade_blk(linear Block<Raw> b) {
     return transition(b, Block<Ready>);
 }
 
-void free_blk(Block<Ready> b) { forget(b); }
-void destroy_arena(Arena a) { forget(a); }
+void free_blk(linear Block<Ready> b) { forget(b); }
+void destroy_arena(linear Arena a) { forget(a); }
 
 int main(void) {
     linear Arena a = Arena { .base = (char *)0, .cap = 64 };

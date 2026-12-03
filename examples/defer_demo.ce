@@ -8,12 +8,12 @@ linear struct Handle {
 
 static int g_closed_count = 0;
 
-Handle open_handle(int id) {
+linear Handle open_handle(int id) {
     printf("  open #%d\n", id);
     return Handle { .id = id };
 }
 
-void close_handle(Handle h) {
+void close_handle(linear Handle h) {
     printf("  close #%d\n", h.id);
     g_closed_count = g_closed_count + 1;
     forget(h);
@@ -63,18 +63,18 @@ linear struct Tx {
 static int g_commits = 0;
 static int g_rollbacks = 0;
 
-Tx tx_begin(int id) {
+linear Tx tx_begin(int id) {
     printf("  tx #%d begin\n", id);
     return Tx { .id = id };
 }
 
-void tx_commit(Tx tx) {
+void tx_commit(linear Tx tx) {
     printf("  tx #%d COMMIT\n", tx.id);
     g_commits = g_commits + 1;
     forget(tx);
 }
 
-void tx_rollback(Tx tx) {
+void tx_rollback(linear Tx tx) {
     printf("  tx #%d ROLLBACK\n", tx.id);
     g_rollbacks = g_rollbacks + 1;
     forget(tx);
@@ -131,17 +131,17 @@ linear struct SdlWin<Unclaimed, Claimed> { int id; };
 linear struct GpuDev { int id; };
 linear struct GpuPipe { int id; };
 
-SdlWin<Unclaimed> win_create(int id) { return SdlWin<Unclaimed>{ .id = id }; }
-SdlWin<Claimed> win_claim_plain(SdlWin<Unclaimed> w) { return transition(w, SdlWin<Claimed>); }
-SdlWin<Unclaimed> win_release_plain(SdlWin<Claimed> w) { return transition(w, SdlWin<Unclaimed>); }
-void win_destroy(SdlWin<Unclaimed> w) {
+linear SdlWin<Unclaimed> win_create(int id) { return SdlWin<Unclaimed>{ .id = id }; }
+linear SdlWin<Claimed> win_claim_plain(linear SdlWin<Unclaimed> w) { return transition(w, SdlWin<Claimed>); }
+linear SdlWin<Unclaimed> win_release_plain(linear SdlWin<Claimed> w) { return transition(w, SdlWin<Unclaimed>); }
+void win_destroy(linear SdlWin<Unclaimed> w) {
     printf("  win_destroy #%d\n", w.id);
     g_closed_count = g_closed_count + 1;
     forget(w);
 }
 
-GpuDev dev_create(int id) { return GpuDev{ .id = id }; }
-void dev_destroy(GpuDev d) {
+linear GpuDev dev_create(int id) { return GpuDev{ .id = id }; }
+void dev_destroy(linear GpuDev d) {
     printf("  dev_destroy #%d\n", d.id);
     g_closed_count = g_closed_count + 1;
     forget(d);
@@ -150,14 +150,14 @@ void dev_destroy(GpuDev d) {
 linear choice {
     Ok { GpuDev dev; SdlWin<Claimed> win; };
 }
-dev_claim_win(GpuDev dev, SdlWin<Unclaimed> win) {
+dev_claim_win(linear GpuDev dev, linear SdlWin<Unclaimed> win) {
     return Ok { .dev = dev, .win = transition(win, SdlWin<Claimed>) };
 }
 
 linear choice {
     Ok { GpuDev dev; SdlWin<Unclaimed> win; };
 }
-dev_release_win(GpuDev dev, SdlWin<Claimed> win) {
+dev_release_win(linear GpuDev dev, linear SdlWin<Claimed> win) {
     printf("  dev_release_win #%d\n", win.id);
     return Ok { .dev = dev, .win = transition(win, SdlWin<Unclaimed>) };
 }
@@ -166,11 +166,11 @@ linear choice {
     Ok    { GpuDev dev; GpuPipe pipe; };
     Error { GpuDev dev; };
 }
-dev_make_pipe(GpuDev dev, int id, int fail) {
+dev_make_pipe(linear GpuDev dev, int id, int fail) {
     if (fail) return Error { .dev = dev };
     return Ok { .dev = dev, .pipe = GpuPipe{ .id = id } };
 }
-GpuDev dev_drop_pipe(GpuDev dev, GpuPipe p) {
+linear GpuDev dev_drop_pipe(linear GpuDev dev, linear GpuPipe p) {
     printf("  dev_drop_pipe #%d\n", p.id);
     g_closed_count = g_closed_count + 1;
     forget(p);
@@ -210,7 +210,7 @@ linear choice {
     Ok    { GpuDev dev; GpuPipe vb; GpuPipe ib; };
     Error { GpuDev dev; int code; };
 }
-upload_pair(GpuDev dev, int fail_step) {
+upload_pair(linear GpuDev dev, int fail_step) {
     Ok(dev, vb) = dev_make_pipe(dev, 401, fail_step == 1) else {
         case Error(dev): return Error { .dev = dev, .code = 10 };
     };

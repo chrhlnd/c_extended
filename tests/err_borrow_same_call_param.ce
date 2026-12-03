@@ -1,5 +1,5 @@
 linear struct Buf { char *data; };
-void borrow_and_consume(borrow Buf a, Buf b) { (void)a; forget(b); }
+void borrow_and_consume(borrow Buf a, linear Buf b) { (void)a; forget(b); }
 
 int main(void) {
     linear Buf b = Buf { .data = (char *)0 };

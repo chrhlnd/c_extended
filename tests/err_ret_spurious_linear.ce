@@ -1,0 +1,7 @@
+linear int bad_ret(void) {
+    return 0;
+}
+
+int main(void) {
+    return bad_ret();
+}

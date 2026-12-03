@@ -9,8 +9,8 @@ Emits clean, dependency-free C99 (`-Wall -Wextra -Werror`) with `#line` directiv
 ## Contents
 - `bin/ce.exe` — Self-hosted `ce` compiler binary (Windows x64)
 - `examples/` — Runnable `.ce` examples (sockets, arenas, Winsock2, spans, `defer`/`cancel`, containers, modules)
-- `tests/` — 74 negative static-checker tests demonstrating every compile-time error check
-- `run_tests.ps1` — Full 88-test verification suite (`powershell -ExecutionPolicy Bypass -File .\run_tests.ps1 -CeExe .\bin\ce.exe`)
+- `tests/` — 79 negative static-checker tests demonstrating every compile-time error check
+- `run_tests.ps1` — Full 93-test verification suite (`powershell -ExecutionPolicy Bypass -File .\run_tests.ps1 -CeExe .\bin\ce.exe`)
 - `README.md` — This SDK reference
 - `SANITIZE.md` — Guide for running `-fanalyzer`, ASan/UBSan/TSan, CBMC, Frama-C, and `libFuzzer` on emitted C99
 - `LICENSE` — zlib License
@@ -67,7 +67,7 @@ linear choice {
     WouldBlock { Socket<Writeable> sock; };
     Errored    { Socket<Errored>   sock; int err; };
 }
-socket_write(Socket<Writeable> s, const []char data) {
+socket_write(linear Socket<Writeable> s, const []char data) {
     int n = send(s.ctrl->fd, data.ptr, (int)data.len, 0);
     if (n < 0) {
         int err = WSAGetLastError();
@@ -141,7 +141,7 @@ FILE *fp = borrow(fh) file_fp(fh);
 fprintf(fp, "hello\n"); // OK: downward calls & dereference; cannot escape via =, &, or return
 ```
 
-When splitting an owned linear struct into new linear handles (e.g., ref-counted read/write socket halves), `clone(owner.field)` strips borrow taint only into a `linear struct` or `linear choice` field and requires sacrificing `owner` via `forget(owner)` on every path. For parent-child linear lifetimes (`GpuDevice` → `GpuPipeline`, `Arena` → `Block`), return `borrow(owner) Child` (or `borrow(owner) linear choice { ... }`) and bind with `linear Child c = borrow(owner) ...;` / `Ok(c) = borrow(owner) ...` — the owner cannot be consumed while `c` is still live, and linear fields of a `borrow(owner)` composite struct (`pair.a`) inherit `owner`. In a `borrow(owner) linear choice`, non-linear pointer/slice fields (such as `Error { const char *msg; }`) stay untainted unless explicitly marked `borrow` (`borrow []uint8_t bytes;`).
+When splitting an owned linear struct into new linear handles (e.g., ref-counted read/write socket halves), `clone(owner.field)` strips borrow taint only into a `linear struct` or `linear choice` field and requires sacrificing `owner` via `forget(owner)` on every path. For parent-child linear lifetimes (`GpuDevice` → `GpuPipeline`, `Arena` → `Block`), return `borrow(owner) linear Child` (or `borrow(owner) linear choice { ... }`) and bind with `linear Child c = borrow(owner) ...;` / `Ok(c) = borrow(owner) ...` — the owner cannot be consumed while `c` is still live, and linear fields of a `borrow(owner)` composite struct (`pair.a`) inherit `owner`. In a `borrow(owner) linear choice`, non-linear pointer/slice fields (such as `Error { const char *msg; }`) stay untainted unless explicitly marked `borrow` (`borrow []uint8_t bytes;`).
 
 ### 5. Spans (`[]T` / `const []T`) & Static Slice-Aliasing Check
 Fat `{ T *ptr; size_t len; }` views with runtime bounds checking:
@@ -228,4 +228,4 @@ Distilled from wrapping real C APIs (such as SDL3 GPU/audio/windowing in `ce_sdl
 ### Keywords & Built-ins Summary
 - **Keywords:** `linear`, `choice`, `boundary`, `import`, `defer`, `cancel`, `forget`, `transition`, `borrow`, `compact`, `restrict`, contextual `extern [linear] type`
 - **Built-ins:** `span_str`, `span_array`, `span_from`, `clone`
-- **Syntax:** `[]T`, `const []T`, `restrict []T`, `s[a..b]`, `<S1 | S2>`, `<?var>`, `<_>`, `<fn>.Result`, `linear Type x = ...;` (required on linear locals & struct fields), `Variant(x) = expr [else { case ... }];`, `defer return <expr>;`, `T x = borrow(owner) expr;`, `x = borrow(owner) expr;`, `borrow(param) RetType fn(...)`, `&compact expr`
+- **Syntax:** `[]T`, `const []T`, `restrict []T`, `s[a..b]`, `<S1 | S2>`, `<?var>`, `<_>`, `<fn>.Result`, `linear Type x = ...;` / `linear Type fn(linear Type x)` (required on linear locals, struct fields, consuming params & linear returns), `Variant(x) = expr [else { case ... }];`, `defer return <expr>;`, `T x = borrow(owner) expr;`, `x = borrow(owner) expr;`, `borrow(param) [linear] RetType fn(...)`, `&compact expr`

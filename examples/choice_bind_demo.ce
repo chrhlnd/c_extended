@@ -18,7 +18,7 @@ init_video(bool fail) {
     printf("  init video\n");
     return Ok { .ctx = VideoCtx { .id = 1 } };
 }
-void quit_video(VideoCtx ctx) {
+void quit_video(linear VideoCtx ctx) {
     printf("  quit video #%d\n", ctx.id);
     g_destroyed = g_destroyed + 1;
     forget(ctx);
@@ -33,7 +33,7 @@ create_window(const char *title, bool fail) {
     printf("  create window '%s'\n", title);
     return Ok { .win = Window { .id = 2 } };
 }
-void destroy_window(Window win) {
+void destroy_window(linear Window win) {
     printf("  destroy window #%d\n", win.id);
     g_destroyed = g_destroyed + 1;
     forget(win);
@@ -51,7 +51,7 @@ create_device(bool fail) {
 int device_id(borrow Device dev) {
     return dev.id;
 }
-void destroy_device(Device dev) {
+void destroy_device(linear Device dev) {
     printf("  destroy device #%d\n", dev.id);
     g_destroyed = g_destroyed + 1;
     forget(dev);
@@ -70,7 +70,7 @@ acquire_frame(int frame) {
     if (frame == 3) return Error { .msg = "device lost" };
     return Acquired { .tok = FrameToken { .frame = frame }, .tex_id = 100 + frame };
 }
-void submit_frame(FrameToken tok) {
+void submit_frame(linear FrameToken tok) {
     printf("  submit frame #%d\n", tok.frame);
     forget(tok);
 }
@@ -132,7 +132,7 @@ linear choice {
 gpu_open(void) {
     return Ok { .dev = GpuDev { .id = 7 } };
 }
-void gpu_close(GpuDev dev) {
+void gpu_close(linear GpuDev dev) {
     printf("  gpu_close #%d\n", dev.id);
     g_destroyed = g_destroyed + 1;
     forget(dev);
@@ -142,7 +142,7 @@ void gpu_close(GpuDev dev) {
 linear choice {
     Ok { GpuDev dev; int fmt; };
 }
-gpu_query_fmt(GpuDev dev) {
+gpu_query_fmt(linear GpuDev dev) {
     return Ok { .dev = dev, .fmt = 42 };
 }
 
@@ -150,12 +150,12 @@ linear choice {
     Ok    { GpuDev dev; Pipeline pipe; };
     Error { GpuDev dev; const char *msg; };
 }
-gpu_make_pipeline(GpuDev dev, int id, int fmt, bool fail) {
+gpu_make_pipeline(linear GpuDev dev, int id, int fmt, bool fail) {
     if (fail) return Error { .dev = dev, .msg = "shader compile failed" };
     printf("  gpu_make_pipeline #%d (fmt=%d)\n", id, fmt);
     return Ok { .dev = dev, .pipe = Pipeline { .id = id } };
 }
-GpuDev gpu_drop_pipeline(GpuDev dev, Pipeline p) {
+linear GpuDev gpu_drop_pipeline(linear GpuDev dev, linear Pipeline p) {
     printf("  gpu_drop_pipeline #%d\n", p.id);
     g_destroyed = g_destroyed + 1;
     forget(p);

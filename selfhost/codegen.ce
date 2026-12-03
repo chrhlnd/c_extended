@@ -1386,12 +1386,12 @@ boundary int ce_codegen_header(const Program *prog, FILE *out) {
     return ce_codegen_header_with_scratch(scratch, prog, out);
 }
 
-CompileUnit<Checked> ce_codegen_unit(CompileUnit<Checked> unit, const Program *prog, FILE *out) {
+linear CompileUnit<Checked> ce_codegen_unit(linear CompileUnit<Checked> unit, const Program *prog, FILE *out) {
     ce_codegen(prog, out);
     return unit;
 }
 
-CompileUnit<Checked> ce_codegen_header_unit(CompileUnit<Checked> unit, const Program *prog, FILE *out) {
+linear CompileUnit<Checked> ce_codegen_header_unit(linear CompileUnit<Checked> unit, const Program *prog, FILE *out) {
     ce_codegen_header(prog, out);
     return unit;
 }

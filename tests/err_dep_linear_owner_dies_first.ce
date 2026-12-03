@@ -10,16 +10,16 @@ linear struct Block {
     size_t len;
 };
 
-borrow(a) Block alloc_blk(borrow Arena a, size_t n) {
+borrow(a) linear Block alloc_blk(borrow Arena a, size_t n) {
     return Block { .ptr = a.base, .len = n };
 }
 
-void free_blk(borrow Arena a, borrow(a) Block b) {
+void free_blk(borrow Arena a, borrow(a) linear Block b) {
     (void)a.cap;
     forget(b);
 }
 
-void destroy_arena(Arena a) {
+void destroy_arena(linear Arena a) {
     forget(a);
 }
 

@@ -1,0 +1,11 @@
+linear struct Buf { void *ptr; };
+
+void buf_drop(Buf b) {
+    forget(b);
+}
+
+int main(void) {
+    linear Buf b = Buf { .ptr = (void *)0 };
+    buf_drop(b);
+    return 0;
+}

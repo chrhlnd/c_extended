@@ -1,7 +1,7 @@
 linear struct Buf { char *data; };
 linear struct Half { char *ptr; };
 
-Half bad_clone(borrow Buf b) {
+linear Half bad_clone(borrow Buf b) {
     return Half { .ptr = clone(b.data) };
 }
 

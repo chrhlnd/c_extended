@@ -7,7 +7,7 @@ linear choice {
 acquire(void) {
     return Ok { .r = Res { .id = 1 } };
 }
-void drop_res(Res r) { forget(r); }
+void drop_res(linear Res r) { forget(r); }
 
 boundary int main(void) {
     /* Omitting 'else {}' is only allowed for 1-variant choices! */

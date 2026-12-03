@@ -3260,11 +3260,40 @@ static int ce_check_with_scratch(CeArena *arena, CeArena *scratch, Program *prog
                 }
             }
         } else if (d->kind == DECL_FUNC) {
+            bool rlin = is_type_linear(&c, d->type, false);
+            if (rlin && !d->returns_linear) {
+                fprintf(stderr, "%s:%d: error: linear return type '%s' of function '%s' must be declared with 'linear'\n",
+                        c.filename, d->line, d->type->base_name, d->name);
+                err_done(&c, d->line);
+            } else if (!rlin && d->returns_linear &&
+                       !(d->is_extern && d->type->pointer_depth > 0)) {
+                fprintf(stderr, "%s:%d: error: function '%s' is marked 'linear' but return type '%s' is not linear\n",
+                        c.filename, d->line, d->name, d->type->base_name);
+                err_done(&c, d->line);
+            }
             for (size_t p = 0; p < d->param_count; p = p + 1) {
-                if (is_slice_of_linear(&c, d->params[p].type)) {
+                ParamDecl *pd = &compact d->params[p];
+                if (is_slice_of_linear(&c, pd->type)) {
                     fprintf(stderr, "%s:%d: error: slice of linear type '%s' is not allowed\n",
-                            c.filename, d->params[p].line, d->params[p].type->base_name);
-                    err_done(&c, d->params[p].line);
+                            c.filename, pd->line, pd->type->base_name);
+                    err_done(&c, pd->line);
+                }
+                bool plin = is_type_linear(&c, pd->type, false);
+                if (pd->is_borrow) {
+                    if (pd->is_linear_decl) {
+                        fprintf(stderr, "%s:%d: error: borrow parameter '%s' in '%s' does not need 'linear' (use 'borrow %s %s')\n",
+                                c.filename, pd->line, pd->name ? pd->name : "?", d->name,
+                                pd->type->base_name, pd->name ? pd->name : "?");
+                        err_done(&c, pd->line);
+                    }
+                } else if (plin && !pd->is_linear_decl) {
+                    fprintf(stderr, "%s:%d: error: consuming linear parameter '%s' of type '%s' in '%s' must be declared with 'linear'\n",
+                            c.filename, pd->line, pd->name ? pd->name : "?", pd->type->base_name, d->name);
+                    err_done(&c, pd->line);
+                } else if (!plin && pd->is_linear_decl) {
+                    fprintf(stderr, "%s:%d: error: parameter '%s' in '%s' is marked 'linear' but type '%s' is not linear\n",
+                            c.filename, pd->line, pd->name ? pd->name : "?", d->name, pd->type->base_name);
+                    err_done(&c, pd->line);
                 }
             }
         } else if (d->kind == DECL_GLOBAL_VAR) {
@@ -3305,7 +3334,7 @@ linear choice {
     Ok    { CompileUnit<Checked> unit; };
     Error {};
 }
-ce_check_unit(CeArena *arena, CompileUnit<Parsed> unit, Program *prog) {
+ce_check_unit(CeArena *arena, linear CompileUnit<Parsed> unit, Program *prog) {
     int errs = ce_check(arena, prog);
     if (errs > 0) {
         fprintf(stderr, "ce: %d check error(s)\n", errs);

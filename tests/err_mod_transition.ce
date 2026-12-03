@@ -1,6 +1,6 @@
 import "../examples/mod_demo/arena.ce";
 
-void bad(Arena<External> a) {
+void bad(linear Arena<External> a) {
     linear Arena<Owned> forged = transition(a, Arena<Owned>); /* ERROR: cannot transition() outside arena.ce */
     arena_destroy(forged);
 }

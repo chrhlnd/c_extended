@@ -18,8 +18,8 @@ bad_choice(borrow Arena a) {
     return Error { .msg = a.base };
 }
 
-void free_blk(Block b) { forget(b); }
-void destroy_arena(Arena a) { forget(a); }
+void free_blk(linear Block b) { forget(b); }
+void destroy_arena(linear Arena a) { forget(a); }
 
 boundary int main(void) {
     linear Arena a = Arena { .base = (char *)0, .cap = 64 };

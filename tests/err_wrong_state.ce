@@ -1,7 +1,7 @@
 linear struct Socket<Readable, Writeable, Errored> { int fd; };
-extern Socket<Readable> get_reader(void);
-extern void sock_write(Socket<Writeable> s);
-extern void sock_close(Socket<_> s);
+extern linear Socket<Readable> get_reader(void);
+extern void sock_write(linear Socket<Writeable> s);
+extern void sock_close(linear Socket<_> s);
 
 void bad(void) {
     linear Socket<Readable> r = get_reader();

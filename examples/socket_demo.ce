@@ -27,7 +27,7 @@ linear choice {
     Ok      { Socket<Listening> sock; };
     Errored { Socket<Errored>   sock; int err; };
 }
-socket_listen(Socket<Unbound> s, int backlog) {
+socket_listen(linear Socket<Unbound> s, int backlog) {
     if (backlog <= 0) {
         return Errored { .sock = transition(s, Socket<Errored>), .err = 22 };
     }
@@ -49,7 +49,7 @@ linear choice {
         int err;
     };
 }
-socket_accept(Socket<Listening> listener, int client_fd) {
+socket_accept(linear Socket<Listening> listener, int client_fd) {
     if (client_fd < 0) {
         return Errored { .listener = transition(listener, Socket<Errored>), .err = 9 };
     }
@@ -64,7 +64,7 @@ linear choice {
     WouldBlock { Socket<Writeable> sock; };
     Errored    { Socket<Errored>   sock; int err; };
 }
-socket_write(Socket<Writeable> s, const []char data) {
+socket_write(linear Socket<Writeable> s, const []char data) {
     if (s.fail_on_op && s.ops_left == 1) {
         printf("[fd %d/W] fatal write error (EPIPE)\n", s.fd);
         return Errored { .sock = transition(s, Socket<Errored>), .err = 32 };
@@ -86,7 +86,7 @@ linear choice {
     Eof        {};
     Errored    { Socket<Errored>  sock; int err; };
 }
-socket_read(Socket<Readable> s) {
+socket_read(linear Socket<Readable> s) {
     if (s.ops_left <= 0) {
         printf("[fd %d/R] EOF (read stream closed)\n", s.fd);
         forget(s);
@@ -97,7 +97,7 @@ socket_read(Socket<Readable> s) {
     return Data { .sock = s, .n = 16 };
 }
 
-int socket_close(Socket<_> s) {
+int socket_close(linear Socket<_> s) {
     printf("[fd %d] handle closed\n", s.fd);
     forget(s);
     return 0;
@@ -107,7 +107,7 @@ choice {
     Ok {};
     WriteFailed { int err; };
 }
-write_all(Socket<Writeable> w, const []char msg) {
+write_all(linear Socket<Writeable> w, const []char msg) {
     const []char rem = msg;
 
     while (rem.len > 0) {
@@ -130,7 +130,7 @@ choice {
     Ok         { size_t bytes; };
     ReadFailed { int err; };
 }
-drain_reader(Socket<Readable> r) {
+drain_reader(linear Socket<Readable> r) {
     size_t total = 0;
     while (1) {
         Data(r, n) = socket_read(r) else {

@@ -3,11 +3,11 @@ extern linear choice {
     Ok      { Socket<Writeable> sock; };
     Errored { Socket<Errored>   sock; };
 }
-do_write(Socket<Writeable> s);
+do_write(linear Socket<Writeable> s);
 
-extern void sock_close(Socket<_> s);
+extern void sock_close(linear Socket<_> s);
 
-void bad(Socket<Writeable> s) {
+void bad(linear Socket<Writeable> s) {
     linear do_write.Result r = do_write(s);
     switch (r) {
         case Ok(sock):

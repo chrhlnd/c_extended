@@ -1,6 +1,6 @@
 linear struct Tx { int id; };
-extern Tx tx_begin(int id);
-extern void tx_rollback(Tx tx);
+extern linear Tx tx_begin(int id);
+extern void tx_rollback(linear Tx tx);
 
 int bad(void) {
     linear Tx tx = tx_begin(1);

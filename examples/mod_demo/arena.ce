@@ -15,7 +15,7 @@ linear struct Arena<Owned, External> {
     size_t *offset;
 };
 
-Arena<External> arena_from_buffer(void *buf, size_t cap) {
+linear Arena<External> arena_from_buffer(void *buf, size_t cap) {
     size_t *off = (size_t *)buf;
     *off = 0;
     return Arena<External>{
@@ -34,12 +34,12 @@ borrow(a) []char arena_alloc(borrow Arena<?own> a, size_t n) {
     return span_from(p, n);
 }
 
-void arena_release(Arena<External> a) {
+void arena_release(linear Arena<External> a) {
     printf("[arena.ce] released external arena (used=%zu/%zu)\n", *a.offset, a.cap);
     forget(a);
 }
 
-void arena_destroy(Arena<Owned> a) {
+void arena_destroy(linear Arena<Owned> a) {
     printf("[arena.ce] destroyed owned arena (used=%zu/%zu)\n", *a.offset, a.cap);
     free((void *)a.offset);
     forget(a);

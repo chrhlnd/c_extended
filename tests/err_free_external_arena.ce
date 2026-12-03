@@ -3,14 +3,14 @@
 linear struct Arena<Owned, External> { char *base; size_t cap; };
 linear struct Block { void *ptr; };
 
-extern Arena<External> arena_from_buffer(void *buf, size_t cap);
+extern linear Arena<External> arena_from_buffer(void *buf, size_t cap);
 extern linear choice {
     Ok  { Arena<?own> arena; Block block; };
     Oom { Arena<?own> arena; };
 }
-arena_alloc(Arena<?own> a, size_t n);
-extern Arena<?own> arena_free(Arena<?own> a, Block b);
-extern void arena_destroy(Arena<Owned> a);
+arena_alloc(linear Arena<?own> a, size_t n);
+extern linear Arena<?own> arena_free(linear Arena<?own> a, linear Block b);
+extern void arena_destroy(linear Arena<Owned> a);
 
 void bad(void *buf) {
     linear Arena<External> ext = arena_from_buffer(buf, 256);

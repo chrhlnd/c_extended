@@ -447,6 +447,7 @@ typedef struct {
     char *name; /* may be NULL in extern prototypes */
     bool is_borrow;
     bool is_restrict;
+    bool is_linear_decl; /* true for: linear T param (consuming linear param) */
     char *borrow_owner; /* non-NULL for: borrow(owner_param) LinearType x */
     int line;
 } ParamDecl;

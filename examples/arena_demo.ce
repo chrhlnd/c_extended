@@ -40,7 +40,7 @@ arena_create(size_t cap) {
 }
 
 /* Pre-allocated / static-buffer constructor -> Arena<External> (will NOT be freed) */
-Arena<External> arena_from_buffer([]char buf) {
+linear Arena<External> arena_from_buffer([]char buf) {
     ArenaState *hdr = (ArenaState *)buf.ptr;
     hdr->base = buf.ptr + sizeof(ArenaState);
     hdr->cap = buf.len - sizeof(ArenaState);
@@ -59,7 +59,7 @@ borrow(a) []char arena_alloc(borrow Arena<?own> a, size_t n) {
 }
 
 /* Only Owned arenas can be destroyed (freeing heap memory) */
-void arena_destroy(Arena<Owned> a) {
+void arena_destroy(linear Arena<Owned> a) {
     printf("[Owned]    destroy: free(%p), used=%zu/%zu\n",
            (void *)a.hdr, a.hdr->offset, a.hdr->cap);
     free(a.hdr);
@@ -67,7 +67,7 @@ void arena_destroy(Arena<Owned> a) {
 }
 
 /* Only External arenas can be released (does NOT call free) */
-void arena_release(Arena<External> a) {
+void arena_release(linear Arena<External> a) {
     printf("[External] release: keeping static/stack buffer, used=%zu/%zu\n",
            a.hdr->offset, a.hdr->cap);
     forget(a);

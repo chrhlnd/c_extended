@@ -1,0 +1,14 @@
+linear struct Buf { void *ptr; };
+
+void bad_borrow(borrow linear Buf b) {
+    (void)b.ptr;
+}
+
+void buf_drop(linear Buf b) { forget(b); }
+
+int main(void) {
+    linear Buf b = Buf { .ptr = (void *)0 };
+    bad_borrow(b);
+    buf_drop(b);
+    return 0;
+}

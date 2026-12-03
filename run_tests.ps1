@@ -249,7 +249,12 @@ $negTests = @(
     @{ File = "tests/err_dep_linear_transform_escape.ce";  Expect = "borrowed value from 'a' must be bound with 'borrow(a)'" },
     @{ File = "tests/err_dep_linear_field_wrong_owner.ce"; Expect = "argument 2 in call to 'free_blk' must be borrowed from 'a2'" },
     @{ File = "tests/err_borrow_choice_field_escape.ce";   Expect = "cannot store borrowed variable 'a' in choice literal" },
-    @{ File = "tests/err_borrow_choice_borrow_field_escape.ce"; Expect = "cannot return borrowed variable 'view'" }
+    @{ File = "tests/err_borrow_choice_borrow_field_escape.ce"; Expect = "cannot return borrowed variable 'view'" },
+    @{ File = "tests/err_param_missing_linear.ce";         Expect = "consuming linear parameter 'b' of type 'Buf' in 'buf_drop' must be declared with 'linear'" },
+    @{ File = "tests/err_param_spurious_linear.ce";        Expect = "parameter 'x' in 'bad_fn' is marked 'linear' but type 'int' is not linear" },
+    @{ File = "tests/err_param_borrow_linear.ce";          Expect = "borrow parameter 'b' in 'bad_borrow' does not need 'linear'" },
+    @{ File = "tests/err_ret_missing_linear.ce";           Expect = "linear return type 'Buf' of function 'buf_new' must be declared with 'linear'" },
+    @{ File = "tests/err_ret_spurious_linear.ce";          Expect = "function 'bad_ret' is marked 'linear' but return type 'int' is not linear" }
 )
 
 $ErrorActionPreference = "Continue"

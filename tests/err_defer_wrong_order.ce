@@ -1,10 +1,10 @@
 linear struct GpuDevice { int id; };
 linear struct GpuPipeline { int id; };
 
-GpuDevice gpu_open(void) { return GpuDevice{ .id = 1 }; }
-void gpu_destroy(GpuDevice dev) { forget(dev); }
-GpuPipeline pipe_open(void) { return GpuPipeline{ .id = 2 }; }
-GpuDevice pipe_release(GpuDevice dev, GpuPipeline p) { forget(p); return dev; }
+linear GpuDevice gpu_open(void) { return GpuDevice{ .id = 1 }; }
+void gpu_destroy(linear GpuDevice dev) { forget(dev); }
+linear GpuPipeline pipe_open(void) { return GpuPipeline{ .id = 2 }; }
+linear GpuDevice pipe_release(linear GpuDevice dev, linear GpuPipeline p) { forget(p); return dev; }
 
 int main(void) {
     linear GpuDevice dev = gpu_open();

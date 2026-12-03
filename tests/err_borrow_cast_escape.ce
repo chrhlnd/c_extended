@@ -1,6 +1,6 @@
 linear struct Buf { char *data; };
 borrow(b) char *buf_ptr(borrow Buf b) { return b.data; }
-void buf_close(Buf b) { forget(b); }
+void buf_close(linear Buf b) { forget(b); }
 
 static void *g_slot = (void *)0;
 

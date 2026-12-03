@@ -1,7 +1,7 @@
 linear struct Buf { char *data; };
 linear struct Pair { linear Buf a; linear Buf b; };
 
-void drop_buf(Buf b) { forget(b); }
+void drop_buf(linear Buf b) { forget(b); }
 
 int main(void) {
     linear Pair p = Pair { .a = Buf { .data = (char *)0 }, .b = Buf { .data = (char *)0 } };

@@ -1,0 +1,7 @@
+int bad_fn(linear int x) {
+    return x;
+}
+
+int main(void) {
+    return bad_fn(0);
+}

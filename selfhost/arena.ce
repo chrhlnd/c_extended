@@ -50,7 +50,7 @@ borrow(o) CeArena *arena_ptr(borrow ArenaOwner o) {
     return o.arena;
 }
 
-void arena_destroy(ArenaOwner o) {
+void arena_destroy(linear ArenaOwner o) {
     CeArenaBlock *b = o.arena->head;
     while (b) {
         CeArenaBlock *next = b->next;

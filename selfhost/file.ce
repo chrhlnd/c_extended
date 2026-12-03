@@ -44,7 +44,7 @@ borrow(f) FILE *file_fp(borrow FileHandle<_> f) {
     return f.fp;
 }
 
-void file_close(FileHandle<_> f) {
+void file_close(linear FileHandle<_> f) {
     fclose(f.fp);
     forget(f);
 }

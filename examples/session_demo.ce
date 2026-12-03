@@ -19,7 +19,7 @@ linear choice {
     Data    { Socket<Readable> sock; int bytes; };
     Errored { Socket<Errored>  sock; int err; };
 }
-socket_read(Socket<Readable> s) {
+socket_read(linear Socket<Readable> s) {
     if (s.reads_left <= 0) {
         return Errored { .sock = transition(s, Socket<Errored>), .err = 104 };
     }
@@ -27,23 +27,23 @@ socket_read(Socket<Readable> s) {
     return Data { .sock = s, .bytes = 32 };
 }
 
-void socket_close_read(Socket<Readable> s) {
+void socket_close_read(linear Socket<Readable> s) {
     printf("[fd %d] read closed\n", s.fd);
     forget(s);
 }
 
-void socket_close_write(Socket<Writeable> s) {
+void socket_close_write(linear Socket<Writeable> s) {
     printf("[fd %d] write closed\n", s.fd);
     forget(s);
 }
 
-void socket_close_err(Socket<Errored> s) {
+void socket_close_err(linear Socket<Errored> s) {
     printf("[fd %d] errored handle closed\n", s.fd);
     forget(s);
 }
 
 /* Teardown consumes both linear fields -> sess is automatically CONSUMED */
-void close_session(ClientSession sess) {
+void close_session(linear ClientSession sess) {
     printf("Closing session #%d\n", sess.id);
     socket_close_read(sess.reader);
     socket_close_write(sess.writer);
@@ -54,7 +54,7 @@ linear choice {
     Ok     { ClientSession sess; int bytes; };
     Closed { int err; };
 }
-session_read_once(ClientSession sess) {
+session_read_once(linear ClientSession sess) {
     Data(r, n) = socket_read(sess.reader) else {
         case Errored(es, err):
             socket_close_err(es);
