@@ -222,6 +222,15 @@ Distilled from wrapping real C APIs (such as SDL3 GPU/audio/windowing in `ce_sdl
 
 ---
 
+## Design Principles & Contributor Workflow
+
+- **Explicit & opt-in by default:** Keep plain C constructs C-like with zero surprise restrictions. Static checks beyond direct linear ownership are opt-in (e.g., `compact` for layout packing, `restrict []T` for static slice-aliasing proofs, `borrow(param)` for lifetime-tied returns/dependents). Plain C pointers inside non-linear sub-structs or behind `->` are intentionally **not** auto-tainted — embed a `linear` field or expose an explicit `borrow(param)` accessor when checking is desired.
+- **Explicit `linear` declarations:** Local variables and struct fields of linear types must be declared with `linear` so ownership is visible at a glance; function parameters, choice variant fields, and inferred destructuring bindings (`Ok(x) = ...`, `case Ok(x):`) stay uncluttered.
+- **Stage-0 ↔ Stage-2 parity:** Mirror every compiler change in both `src/` (C11 Stage-0) and `selfhost/` (CE Stage-2), then verify with a clean 3-stage bootstrap and `run_tests.ps1` on both `.\build\ce_stage0.exe` and `.\ce.exe`.
+- **Standard workflows (`verify`, `sync`, `release`):** See [COMMANDS.md](COMMANDS.md).
+
+---
+
 ## Building, Bootstrapping & Testing
 
 Requires a C11/C99 compiler (tested with WinLibs GCC 15.2.0 on Windows).
@@ -278,5 +287,6 @@ powershell -ExecutionPolicy Bypass -File .\profile_bench.ps1
 - `tests/` — 71 negative static-analysis tests covering leaks, double-consume, use-after-consume, typestates, live overwrites, explicit `linear` local/field declarations, exhaustive `switch`, `boundary`, per-field moves/reads/borrows, raw arrays/slices, module privacy, short-circuit `&&`/`||`, `defer`/`cancel`/`defer return`, `choice_bind`, `borrow` (escape, rebind, loop/branch mismatch, dependent linear parent-child ordering), `clone()` sacrifice, opt-in `restrict` slice aliasing, `compact` (`#pragma pack` + `&compact`), and nested loop/switch CFGs
 - `profile_bench.ps1` & `profile_report.md` — C11 vs self-hosted CE benchmark harness and latest performance/memory/binary-size report
 - `editors/vscode/` — VS Code TextMate syntax highlighting extension for `.ce`/`.ceh` + `build_vsix.ps1`
+- `COMMANDS.md` — Agent & contributor procedures (`verify`, `sync`, `release`)
 - `Tasks.md` — Roadmap and design notes
 - `LICENSE` — zlib License
