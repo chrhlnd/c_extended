@@ -97,24 +97,24 @@ arena_alloc(Arena<?own> a, size_t n);
 
 Passing an `Arena<External>` through `arena_alloc` preserves `External`, so calling `arena_destroy(Arena<Owned>)` on it afterward is a compile error.
 
-### 3. Non-Consuming `borrow` Parameters & Scoped `borrow(owner)` Aliases
-For non-consuming operations on linear handles (allocators, GPU devices, shared read-only assets, composite structs), mark parameters `borrow` so callers keep ownership without threading the handle back through every return value. Inside the callee, a `borrow` parameter cannot be consumed, `forget()`-ed, `transition()`-ed, or modified:
+### 3. Non-Consuming `borrow` Parameters, `borrow(owner)` Aliases & `clone()`
+For non-consuming operations on linear handles (allocators, GPU devices, shared read-only assets, composite structs), mark parameters `borrow` so callers keep ownership without threading the handle back through every return value. Inside the callee, a `borrow` parameter cannot be consumed, `forget()`-ed, `transition()`-ed, or modified. Accessors returning a pointer or slice tied to a `borrow` parameter declare `borrow(param)` on the return type:
 
 ```c
 linear choice { Ok { ArenaOwner owner; }; Error {}; }
 arena_create(void);
 
-CeArena *arena_ptr(borrow ArenaOwner o) { return o.arena; } // non-consuming accessor
-FILE *file_fp(borrow FileHandle<_> f)   { return f.fp; }    // works with typestate wildcards
+borrow(o) CeArena *arena_ptr(borrow ArenaOwner o) { return o.arena; } // non-consuming accessor
+borrow(f) FILE *file_fp(borrow FileHandle<_> f)   { return f.fp; }    // works with typestate wildcards
 ```
 
-When interoperating with legacy C APIs that require a raw pointer (`FILE *` with `fprintf`, `CeArena *`, SDL3), bind a **non-escaping local alias** tied to the live linear owner with `borrow(owner)` (see `examples/borrow_demo.ce` and `selfhost/`):
+When interoperating with legacy C APIs that require a raw pointer (`FILE *` with `fprintf`, `CeArena *`, SDL3) or returning borrowed slices (`borrow(a) []char`), bind or rebind a **non-escaping local alias** tied to the live linear owner using RHS `borrow(owner)` (see `examples/borrow_demo.ce`, `examples/arena_demo.ce`, and `selfhost/`):
 
 ```c
 Ok(fh) = file_open_write(path) else { case Error: return 1; };
 defer file_close(fh);
 
-borrow(fh) FILE *fp = file_fp(fh);
+FILE *fp = borrow(fh) file_fp(fh);
 fprintf(fp, "hello\n"); // OK: passed downward to C/CE functions or dereferenced
 // global = fp;          // ERROR: cannot assign borrowed variable (cannot escape)
 // FILE *copy = fp;      // ERROR: cannot copy borrowed variable
@@ -122,15 +122,17 @@ fprintf(fp, "hello\n"); // OK: passed downward to C/CE functions or dereferenced
 // return fp;            // ERROR: cannot return borrowed variable
 ```
 
-Taint propagates through casts (`(void *)fp`), pointer arithmetic (`fp + n`), and ternaries (`?:`); using `fp` after `fh` is consumed or passing a borrowed alias/parameter alongside consuming its owner in the same call (`foo(fp, fh)` / `foo(fh, fh)`) is rejected at compile time — all with zero runtime overhead.
+- **Flow-sensitive borrow tracking:** Taint propagates from linear struct pointer/slice fields, `borrow(param)` calls, casts (`(void *)fp`), pointer arithmetic (`fp + n`), and ternaries (`?:`). Cursor rebinds (`p = borrow(owner) p + 1;`) are allowed; using a borrowed alias after its owner is consumed or rebound (including across loop back-edges), passing a borrowed alias/parameter alongside consuming its owner in the same call (`foo(fp, fh)` / `foo(fh, fh)`), or disagreeing on borrow owner/version across branch merges is rejected at compile time.
+- **`clone()` sacrifice rule:** When splitting an owned linear handle into new linear structs (e.g., splitting a connected `Socket<Unbound>` into ref-counted `Socket<Readable>` + `Socket<Writeable>` in `examples/winsock_demo.ce`), `clone(owner.field)` strips borrow taint **only** into a `linear struct` or `linear choice` field and **requires sacrificing `owner` via `forget(owner)`** on every path. Keeping `owner` alive alongside a cloned alias is rejected (use `borrow(owner) []T` instead).
 
-### 4. Spans (`[]T` / `const []T`)
+### 4. Spans (`[]T` / `const []T`) & Static Disjoint-Range Aliasing
 Fat `{ T *ptr; size_t len; }` views with runtime bounds checking (disabled under `-DCE_NO_BOUNDS_CHECK`):
 
 - `span_str("hello")` — `const []char` from a string literal (strips trailing `\0`, `len = sizeof - 1`)
 - `span_array(buf)` — `[]T` from a fixed-size C array (`len = sizeof(buf) / sizeof(buf[0])`)
 - `span_from(ptr, len)` — `[]T` / `const []T` from a raw pointer + length
 - Indexing `s[i]` and sub-slicing `s[a..b]` / `s[a..]` / `s[..b]` are bounds-checked; `[]LinearType` is rejected at compile time.
+- **Static slice-aliasing check:** Passing two slices derived from the same backing array/slice to the same call when at least one is mutable (`[]T`) requires provably disjoint constant or symbolic ranges (e.g. `s[0..2], s[2..4]` or `s[..mid], s[mid..]` pass; `s, s`, `s[0..3], s[2..4]`, `buf, buf[1..]`, or mutating `mid` between sub-slices are rejected at compile time; shared `const []T` reads are allowed).
 
 ### 5. Block-Scoped LIFO `defer`, `cancel(name)` & `defer return`
 `defer` runs in reverse (LIFO) order on block exit, `return`, `break`, and `continue`, and is statically tracked at exit points by the linear checker. Use `defer return <expr>;` to run active LIFO `defer`s **before** evaluating `<expr>` (useful when helpers release child resources back into a linear parent handle before returning it):
@@ -213,7 +215,7 @@ Distilled from wrapping real C APIs (such as SDL3 GPU/audio/windowing in `ce_sdl
 ## Language Reference (Additions Over C99)
 
 - **Keywords:** `linear`, `choice`, `boundary`, `import`, `defer`, `cancel`, `forget`, `transition`, `borrow`, `compact` (plus contextual `extern [linear] type Name[<S1, S2>];`)
-- **Span Built-ins:** `span_str(lit)`, `span_array(arr)`, `span_from(ptr, len)`, types `[]T` / `const []T`, sub-slice `s[a..b]` / `s[a..]`
+- **Built-ins:** `span_str(lit)`, `span_array(arr)`, `span_from(ptr, len)`, `clone(owner.field)` (requires `forget(owner)`), types `[]T` / `const []T`, sub-slice `s[a..b]` / `s[a..]` / `s[..b]`
 - **Typestate Syntax:** `<S1, S2>` on decls, `<S1 | S2>` union states, `<?var>` state-preserving polymorphism, `<_>` wildcard sink, `<fn>.Result` for inline function-scoped choices
 - **C99 Interop:** `#include` / `#define` / `#ifdef` passthrough, `extern` prototypes for C stdlib/OS APIs, `do/while`, bitwise/modulo assignments, multi-variable declarations, function pointers, forward `typedef struct Foo Foo;`
 
@@ -241,7 +243,7 @@ mingw32-make stage0
 # Transpile-only to inspect generated C99 (+ sibling .h header)
 .\ce.exe examples/winsock_demo.ce -o build/winsock_demo.c
 
-# Run the full 59-test suite (13 end-to-end runnable demos + 46 negative checker tests)
+# Run the full 77-test suite (13 end-to-end runnable demos + 64 negative checker tests)
 powershell -ExecutionPolicy Bypass -File .\run_tests.ps1
 # (Optional: test a specific binary via -CeExe .\build\ce_stage0.exe)
 
@@ -266,13 +268,13 @@ powershell -ExecutionPolicy Bypass -File .\profile_bench.ps1
   - `session_demo.ce` — Contagiously linear composite struct (`ClientSession`) with per-field move-out/put-back and flat choice destructuring
   - `vec_demo.ce` — Concrete linear container (`ClientVec<Owned, External>`) with O(1) swap-remove `take` and draining `release`
   - `defer_demo.ce` — Block-scoped LIFO `defer`, `defer return <expr>;`, and zero-overhead static `defer(rb)` / `cancel(rb)` transactions
-  - `slice_demo.ce` — `[]T` / `const []T` spans (`span_str`, `span_array`, `span_from`) with bounds-checked indexing and sub-slicing (`s[a..b]`, `s[a..]`)
+  - `slice_demo.ce` — `[]T` / `const []T` spans (`span_str`, `span_array`, `span_from`) with bounds-checked indexing, sub-slicing (`s[a..b]`, `s[a..]`, `s[..b]`), disjoint-range mutable slices, and shared `const` reads
   - `choice_bind_demo.ce` — Flat `Variant(x) = expr else { ... };` destructuring, 1-variant omitted `else`, in-place re-binding, and `borrow` parameters
-  - `borrow_demo.ce` — Non-consuming `borrow` accessor parameters + non-escaping `borrow(owner)` local raw-pointer aliases
+  - `borrow_demo.ce` — Non-consuming `borrow` accessor parameters, `borrow(param)` returns, RHS `borrow(owner)` local bindings, cursor rebinds, and owner rebinding
   - `compact_demo.ce` — Opt-in `compact struct`/`linear struct`/`choice` layout packing (`sizeof` shrinkage), positional-to-designated init expansion, and `&compact expr`
   - `cfg_stress_demo.ce` — C99 `do/while`, bitwise/modulo assignments, multi-decl, function pointers, nested `switch`-in-loop, `for`/`continue` + `defer`, backward `goto`
-  - `mod_demo/` — Multi-file module composition (`arena.ce` + `main.ce` + `app/subdir_main.ce`) with automatic `.h` emission, `ce build`, and `linear struct` encapsulation
-- `tests/` — 46 negative static-analysis tests covering leaks, double-consume, use-after-consume, typestates, live overwrites, exhaustive `switch`, `boundary`, per-field moves, raw arrays/slices, module privacy, short-circuit `&&`/`||`, `defer`/`cancel`/`defer return`, `choice_bind`, `borrow`, `compact` (`#pragma pack` + `&compact`), and nested loop/switch CFGs
+  - `mod_demo/` — Multi-file module composition (`arena.ce` + `main.ce` + `app/subdir_main.ce`) with automatic `.h` emission, `ce build`, `borrow(a) []char`, and `linear struct` encapsulation
+- `tests/` — 64 negative static-analysis tests covering leaks, double-consume, use-after-consume, typestates, live overwrites, exhaustive `switch`, `boundary`, per-field moves/reads/borrows, raw arrays/slices, module privacy, short-circuit `&&`/`||`, `defer`/`cancel`/`defer return`, `choice_bind`, `borrow` (escape, rebind, loop/branch mismatch), `clone()` sacrifice, static slice aliasing, `compact` (`#pragma pack` + `&compact`), and nested loop/switch CFGs
 - `profile_bench.ps1` & `profile_report.md` — C11 vs self-hosted CE benchmark harness and latest performance/memory/binary-size report
 - `editors/vscode/` — VS Code TextMate syntax highlighting extension for `.ce`/`.ceh` + `build_vsix.ps1`
 - `Tasks.md` — Roadmap and design notes

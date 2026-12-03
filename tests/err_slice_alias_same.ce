@@ -1,0 +1,14 @@
+#include <stddef.h>
+#include <stdint.h>
+
+void touch([]uint16_t a, []uint16_t b) {
+    a[0] = 1;
+    b[0] = 2;
+}
+
+int main(void) {
+    uint16_t arr[4] = { 0, 0, 0, 0 };
+    []uint16_t s = span_array(arr);
+    touch(s, s);
+    return 0;
+}

@@ -1,0 +1,12 @@
+#include <stddef.h>
+
+void copy_span([]char dst, const []char src) {
+    dst[0] = src[0];
+}
+
+int main(void) {
+    char raw[8] = { 0 };
+    []char buf = span_array(raw);
+    copy_span(buf, buf[1..]);
+    return 0;
+}

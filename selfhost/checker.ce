@@ -13,6 +13,7 @@ extern char *strncat(char *dst, const char *src, size_t n);
 extern char *strstr(const char *a, const char *b);
 extern char *strchr(const char *s, int c);
 extern int fputc(int c, FILE *f);
+extern long long strtoll(const char *s, char **endptr, int base);
 
 /* =========================================================================
  * Symbol Tables & Dataflow Types
@@ -70,6 +71,25 @@ struct VarSlot {
     int last_borrow_use_line;
 };
 
+typedef enum BoundKind {
+    BOUND_UNKNOWN = 0,
+    BOUND_CONST,
+    BOUND_SYM,
+    BOUND_END
+} BoundKind;
+
+struct SliceBound {
+    BoundKind kind;
+    int64_t val;
+    int var_slot;
+};
+
+struct SliceProv {
+    int root_id;
+    SliceBound lo;
+    SliceBound hi;
+};
+
 struct SlotState {
     VarStatus status;
     uint64_t state_mask;
@@ -79,6 +99,7 @@ struct SlotState {
     uint64_t borrow_owner_version;
     int clone_pending_line;
     int consumed_line;
+    SliceProv slice_prov;
 };
 
 struct FlowState {
@@ -179,6 +200,7 @@ struct ExprVal {
     bool is_cloned;
     int borrow_owner_slot;
     const char *borrow_var_name;
+    SliceProv slice_prov;
 };
 
 /* =========================================================================
@@ -236,12 +258,17 @@ static FuncSym *find_func(Checker *c, const char *name) {
     return NULL;
 }
 
-static GlobalSym *find_global(Checker *c, const char *name) {
-    if (!name) return NULL;
+static int find_global_idx(Checker *c, const char *name) {
+    if (!name) return -1;
     for (size_t i = 0; i < c->global_count; i = i + 1) {
-        if (strcmp(c->globals[i].name, name) == 0) return &c->globals[i];
+        if (strcmp(c->globals[i].name, name) == 0) return (int)i;
     }
-    return NULL;
+    return -1;
+}
+
+static GlobalSym *find_global(Checker *c, const char *name) {
+    int idx = find_global_idx(c, name);
+    return (idx >= 0) ? &c->globals[idx] : NULL;
 }
 
 static int find_state_bit(const TypeSym *ts, const char *state_name) {
@@ -404,6 +431,54 @@ static FlowState flow_clone(Checker *c, const FlowState *fs) {
     return out;
 }
 
+static SliceProv slice_prov_none(void) {
+    SliceProv p = { .root_id = 0 };
+    return p;
+}
+
+static SliceProv slice_prov_full(int root_id) {
+    SliceProv p = { .root_id = root_id };
+    p.lo.kind = BOUND_CONST;
+    p.lo.val = 0;
+    p.hi.kind = BOUND_END;
+    return p;
+}
+
+static bool slice_bound_eq(SliceBound a, SliceBound b) {
+    if (a.kind != b.kind) return false;
+    if (a.kind == BOUND_CONST) return a.val == b.val;
+    if (a.kind == BOUND_SYM) return a.var_slot == b.var_slot && a.val == b.val;
+    return true;
+}
+
+static bool slice_bound_le(SliceBound a, SliceBound b) {
+    if (a.kind == BOUND_CONST && b.kind == BOUND_CONST) return a.val <= b.val;
+    if (a.kind == BOUND_SYM && b.kind == BOUND_SYM && a.var_slot == b.var_slot) return a.val <= b.val;
+    return false;
+}
+
+static bool slice_ranges_disjoint(SliceProv a, SliceProv b) {
+    return slice_bound_le(a.hi, b.lo) || slice_bound_le(b.hi, a.lo);
+}
+
+static void invalidate_slice_sym_var(FlowState *fs, int var_slot) {
+    if (var_slot < 0) return;
+    for (size_t i = 0; i < fs->count; i = i + 1) {
+        if (fs->slots[i].slice_prov.lo.kind == BOUND_SYM &&
+            fs->slots[i].slice_prov.lo.var_slot == var_slot) {
+            fs->slots[i].slice_prov.lo.kind = BOUND_UNKNOWN;
+            fs->slots[i].slice_prov.lo.val = 0;
+            fs->slots[i].slice_prov.lo.var_slot = 0;
+        }
+        if (fs->slots[i].slice_prov.hi.kind == BOUND_SYM &&
+            fs->slots[i].slice_prov.hi.var_slot == var_slot) {
+            fs->slots[i].slice_prov.hi.kind = BOUND_UNKNOWN;
+            fs->slots[i].slice_prov.hi.val = 0;
+            fs->slots[i].slice_prov.hi.var_slot = 0;
+        }
+    }
+}
+
 static void flow_grow(Checker *c, FlowState *fs, size_t new_count) {
     if (new_count <= fs->count) return;
     SlotState *ns = (SlotState *)arena_alloc(c->scratch, new_count * sizeof(SlotState));
@@ -420,6 +495,7 @@ static void flow_grow(Checker *c, FlowState *fs, size_t new_count) {
         fs->slots[i].borrow_owner_version = 0;
         fs->slots[i].clone_pending_line = 0;
         fs->slots[i].consumed_line = 0;
+        fs->slots[i].slice_prov = slice_prov_none();
     }
     fs->count = new_count;
 }
@@ -443,6 +519,7 @@ static int add_var_slot(Checker *c, FlowState *fs, const char *name, TypeRef *ty
     fs->slots[idx].borrow_owner_version = 0;
     fs->slots[idx].clone_pending_line = 0;
     fs->slots[idx].consumed_line = 0;
+    fs->slots[idx].slice_prov = (type && type->is_slice) ? slice_prov_full(idx + 1) : slice_prov_none();
     return idx;
 }
 
@@ -550,6 +627,20 @@ static void verify_states_match(Checker *c, FlowState *a, const FlowState *b,
                 fprintf(stderr, "%s:%d: error: inconsistent borrow version for '%s' at %s\n",
                         c->filename, line, v->name, context);
                 err_done(c, line);
+            }
+        }
+        if (sa.slice_prov.root_id != sb.slice_prov.root_id) {
+            a->slots[i].slice_prov = slice_prov_none();
+        } else if (sa.slice_prov.root_id != 0) {
+            if (!slice_bound_eq(sa.slice_prov.lo, sb.slice_prov.lo)) {
+                a->slots[i].slice_prov.lo.kind = BOUND_UNKNOWN;
+                a->slots[i].slice_prov.lo.val = 0;
+                a->slots[i].slice_prov.lo.var_slot = 0;
+            }
+            if (!slice_bound_eq(sa.slice_prov.hi, sb.slice_prov.hi)) {
+                a->slots[i].slice_prov.hi.kind = BOUND_UNKNOWN;
+                a->slots[i].slice_prov.hi.val = 0;
+                a->slots[i].slice_prov.hi.var_slot = 0;
             }
         }
     }
@@ -895,6 +986,108 @@ static void consume_val(Checker *c, const ExprVal *val, FlowState *fs,
     }
 }
 
+static SliceBound eval_slice_bound(Checker *c, const Expr *e) {
+    SliceBound b = { .kind = BOUND_UNKNOWN, .val = 0, .var_slot = 0 };
+    if (!e) return b;
+    switch (e->data) {
+        case Int(lit): {
+            b.kind = BOUND_CONST;
+            b.val = (int64_t)strtoll(lit, NULL, 0);
+            return b;
+        }
+        case Ident(lit): {
+            int idx = find_var_slot(c, lit);
+            if (idx >= 0) {
+                b.kind = BOUND_SYM;
+                b.var_slot = idx;
+                b.val = 0;
+            }
+            return b;
+        }
+        case Unary(op, is_postfix, operand): {
+            if (op == TOK_MINUS) {
+                SliceBound inner = eval_slice_bound(c, operand);
+                if (inner.kind == BOUND_CONST) {
+                    inner.val = -inner.val;
+                    return inner;
+                }
+            }
+            return b;
+        }
+        case Binary(op, lhs, rhs): {
+            if (op == TOK_PLUS || op == TOK_MINUS) {
+                SliceBound l = eval_slice_bound(c, lhs);
+                SliceBound r = eval_slice_bound(c, rhs);
+                bool is_plus = (op == TOK_PLUS);
+                if (l.kind == BOUND_CONST && r.kind == BOUND_CONST) {
+                    b.kind = BOUND_CONST;
+                    b.val = is_plus ? (l.val + r.val) : (l.val - r.val);
+                    return b;
+                }
+                if (l.kind == BOUND_SYM && r.kind == BOUND_CONST) {
+                    b.kind = BOUND_SYM;
+                    b.var_slot = l.var_slot;
+                    b.val = is_plus ? (l.val + r.val) : (l.val - r.val);
+                    return b;
+                }
+                if (is_plus && l.kind == BOUND_CONST && r.kind == BOUND_SYM) {
+                    b.kind = BOUND_SYM;
+                    b.var_slot = r.var_slot;
+                    b.val = r.val + l.val;
+                    return b;
+                }
+            }
+            return b;
+        }
+        default:
+            return b;
+    }
+}
+
+static SliceBound compose_slice_bound(SliceBound base_lo, SliceBound sub_b) {
+    SliceBound out = { .kind = BOUND_UNKNOWN, .val = 0, .var_slot = 0 };
+    if (base_lo.kind == BOUND_CONST && base_lo.val == 0) return sub_b;
+    if (base_lo.kind == BOUND_CONST) {
+        if (sub_b.kind == BOUND_CONST) {
+            out.kind = BOUND_CONST;
+            out.val = base_lo.val + sub_b.val;
+            return out;
+        }
+        if (sub_b.kind == BOUND_SYM) {
+            out.kind = BOUND_SYM;
+            out.var_slot = sub_b.var_slot;
+            out.val = base_lo.val + sub_b.val;
+            return out;
+        }
+        return out;
+    }
+    if (base_lo.kind == BOUND_SYM && sub_b.kind == BOUND_CONST) {
+        out.kind = BOUND_SYM;
+        out.var_slot = base_lo.var_slot;
+        out.val = base_lo.val + sub_b.val;
+        return out;
+    }
+    return out;
+}
+
+static SliceProv compute_subslice_prov(Checker *c, SliceProv base, const Expr *start_e, const Expr *end_e) {
+    if (base.root_id == 0) return slice_prov_none();
+    SliceProv out = { .root_id = base.root_id };
+    out.lo = start_e ? compose_slice_bound(base.lo, eval_slice_bound(c, start_e)) : base.lo;
+    out.hi = end_e ? compose_slice_bound(base.lo, eval_slice_bound(c, end_e)) : base.hi;
+    return out;
+}
+
+static const char *slice_root_name(Checker *c, int root_id) {
+    if (root_id > 0 && (size_t)(root_id - 1) < c->var_count) {
+        return c->vars[root_id - 1].name;
+    }
+    if (root_id < 0 && (size_t)((-root_id) - 1) < c->global_count) {
+        return c->globals[(-root_id) - 1].name;
+    }
+    return "?";
+}
+
 static ExprVal ident_val_no_err(Checker *c, const char *name, const FlowState *fs) {
     ExprVal av = { .var_idx = -1, .field_idx = -1 };
     int idx = find_var_slot(c, name);
@@ -903,6 +1096,7 @@ static ExprVal ident_val_no_err(Checker *c, const char *name, const FlowState *f
         av.type = v->type;
         av.tsym = v->tsym;
         av.is_linear = v->is_linear;
+        av.slice_prov = fs->slots[idx].slice_prov;
         av.var_idx = idx;
         av.subst = v->subst;
         if (fs->slots[idx].borrow_owner_slot >= 0) {
@@ -937,6 +1131,7 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                 res.tsym = v->tsym;
                 res.is_linear = v->is_linear;
                 res.var_idx = idx;
+                res.slice_prov = fs->slots[idx].slice_prov;
                 if (fs->slots[idx].borrow_owner_slot >= 0) {
                     check_borrow_alias_liveness(c, idx, fs, e->line);
                     res.is_borrow_alias = true;
@@ -982,6 +1177,7 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                     err_done(c, e->line);
                 }
                 check_compact_addr(c, &inner, e->is_compact_addr, e->line);
+                if (inner.var_idx >= 0) invalidate_slice_sym_var(fs, inner.var_idx);
                 return inner;
             }
             ExprVal inner = check_expr(c, operand, fs);
@@ -989,6 +1185,10 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                 fprintf(stderr, "%s:%d: error: cloned value can only initialize a field of a linear struct or choice\n",
                         c->filename, e->line);
                 err_done(c, e->line);
+            }
+            if ((op == TOK_PLUSPLUS || op == TOK_MINUSMINUS) &&
+                expr_ident_name(operand) != NULL && inner.var_idx >= 0) {
+                invalidate_slice_sym_var(fs, inner.var_idx);
             }
             if (op == TOK_AMP) {
                 if (inner.is_borrow_alias) {
@@ -1168,6 +1368,17 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                 }
             }
 
+            if (lhs_idx >= 0 && !c->vars[lhs_idx].is_linear) {
+                invalidate_slice_sym_var(fs, lhs_idx);
+                if (c->vars[lhs_idx].type && c->vars[lhs_idx].type->is_slice) {
+                    if (rv.slice_prov.root_id != 0) {
+                        fs->slots[lhs_idx].slice_prov = rv.slice_prov;
+                    } else {
+                        fs->slots[lhs_idx].slice_prov = slice_prov_full(lhs_idx + 1);
+                    }
+                }
+            }
+
             if (lhs_idx >= 0 && c->vars[lhs_idx].is_linear) {
                 VarSlot *v = &c->vars[lhs_idx];
                 if (v->is_borrowed) {
@@ -1238,6 +1449,15 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                 ce_slice_mangle(st, mbuf, 128);
                 e->resolved_name = arena_strdup(c->arena, mbuf);
                 res.type = st;
+                if (av.var_idx >= 0) {
+                    res.slice_prov = slice_prov_full(av.var_idx + 1);
+                } else {
+                    const char *gname = expr_ident_name(args[0]);
+                    if (gname) {
+                        int gidx = find_global_idx(c, gname);
+                        if (gidx >= 0) res.slice_prov = slice_prov_full(-(gidx + 1));
+                    }
+                }
                 return res;
             }
             if (strcmp(fname, "span_from") == 0) {
@@ -1346,6 +1566,10 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
             const char *borrowed_names[64];
             size_t borrowed_count = 0;
             int borrow_ret_arg_slot = -1;
+            SliceProv slice_args[64];
+            bool slice_is_mut[64];
+            size_t slice_arg_idx[64];
+            size_t slice_arg_count = 0;
 
             for (size_t i = 0; i < arg_count; i = i + 1) {
                 Expr *arg = args[i];
@@ -1369,6 +1593,16 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                     borrowed_owners[borrowed_count] = av.borrow_owner_slot;
                     borrowed_names[borrowed_count] = av.borrow_var_name ? av.borrow_var_name : "?";
                     borrowed_count = borrowed_count + 1;
+                }
+                if (av.type && av.type->is_slice && av.slice_prov.root_id != 0 && slice_arg_count < 64) {
+                    bool is_mut = !av.type->is_const;
+                    if (i < pcount && fd->params[i].type && fd->params[i].type->is_slice) {
+                        is_mut = !fd->params[i].type->is_const;
+                    }
+                    slice_args[slice_arg_count] = av.slice_prov;
+                    slice_is_mut[slice_arg_count] = is_mut;
+                    slice_arg_idx[slice_arg_count] = i + 1;
+                    slice_arg_count = slice_arg_count + 1;
                 }
 
                 if (i < pcount) {
@@ -1415,6 +1649,19 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                     fprintf(stderr, "%s:%d: error: cannot pass borrowed '%s' and consume its owner '%s' in the same call to '%s'\n",
                             c->filename, e->line, borrowed_names[bi], c->vars[oslot].name, fname);
                     err_done(c, e->line);
+                }
+            }
+
+            for (size_t si = 0; si < slice_arg_count; si = si + 1) {
+                for (size_t sj = si + 1; sj < slice_arg_count; sj = sj + 1) {
+                    if (slice_args[si].root_id == slice_args[sj].root_id &&
+                        (slice_is_mut[si] || slice_is_mut[sj]) &&
+                        !slice_ranges_disjoint(slice_args[si], slice_args[sj])) {
+                        fprintf(stderr, "%s:%d: error: potential mutable slice aliasing on '%s' between arguments %zu and %zu in call to '%s' (ranges are not provably disjoint)\n",
+                                c->filename, e->line, slice_root_name(c, slice_args[si].root_id),
+                                slice_arg_idx[si], slice_arg_idx[sj], fname);
+                        err_done(c, e->line);
+                    }
                 }
             }
 
@@ -1537,6 +1784,7 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
             res.borrow_from_borrow = ov.borrow_from_borrow;
             res.borrow_owner_slot = ov.borrow_owner_slot;
             res.borrow_var_name = ov.borrow_var_name;
+            res.slice_prov = compute_subslice_prov(c, ov.slice_prov, start, end);
             return res;
         }
 
@@ -2166,6 +2414,9 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
             c->vars[slot_idx].subst = init_subst;
             fs->slots[slot_idx].borrow_owner_slot = owner_slot;
             fs->slots[slot_idx].borrow_owner_version = (owner_slot >= 0) ? fs->slots[owner_slot].version : 0;
+            if (ty->is_slice && s->expr1 && iv.slice_prov.root_id != 0) {
+                fs->slots[slot_idx].slice_prov = iv.slice_prov;
+            }
             return;
         }
 

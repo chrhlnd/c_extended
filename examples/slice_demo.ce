@@ -33,6 +33,19 @@ size_t copy_into([]char dst, const []char src) {
     return n;
 }
 
+/* Disjoint mutable halves + shared const reads (Issue #11) */
+void mark_halves([]uint16_t a, []uint16_t b) {
+    for (size_t i = 0; i < a.len; i = i + 1) a[i] = 1;
+    for (size_t i = 0; i < b.len; i = i + 1) b[i] = 2;
+}
+
+uint32_t sum_both(const []uint16_t a, const []uint16_t b) {
+    uint32_t total = 0;
+    for (size_t i = 0; i < a.len; i = i + 1) total += a[i];
+    for (size_t i = 0; i < b.len; i = i + 1) total += b[i];
+    return total;
+}
+
 static char g_buf[32];
 
 boundary int main(void) {
@@ -58,5 +71,17 @@ boundary int main(void) {
     print_str(view);
     printf("'\n");
 
-    return (chunks == 4 && copied == 24 && buf[0] == 'h') ? 0 : 1;
+    /* Disjoint constant and symbolic sub-slices + shared const reads */
+    uint16_t arr[4] = { 0, 0, 0, 0 };
+    []uint16_t s = span_array(arr);
+    mark_halves(s[0..2], s[2..4]);
+    size_t mid = 2;
+    []uint16_t left = s[..mid];
+    []uint16_t right = s[mid..];
+    mark_halves(left, right);
+    const []uint16_t cs = span_array(arr);
+    uint32_t total = sum_both(cs, cs);
+    printf("Disjoint slice sum: %u\n", total);
+
+    return (chunks == 4 && copied == 24 && buf[0] == 'h' && total == 12) ? 0 : 1;
 }

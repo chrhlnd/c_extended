@@ -9,8 +9,8 @@ Emits clean, dependency-free C99 (`-Wall -Wextra -Werror`) with `#line` directiv
 ## Contents
 - `bin/ce.exe` — Self-hosted `ce` compiler binary (Windows x64)
 - `examples/` — Runnable `.ce` examples (sockets, arenas, Winsock2, spans, `defer`/`cancel`, containers, modules)
-- `tests/` — 29 negative static-checker tests demonstrating every compile-time error check
-- `run_tests.ps1` — Full 38-test verification suite (`powershell -ExecutionPolicy Bypass -File .\run_tests.ps1 -CeExe .\bin\ce.exe`)
+- `tests/` — 64 negative static-checker tests demonstrating every compile-time error check
+- `run_tests.ps1` — Full 77-test verification suite (`powershell -ExecutionPolicy Bypass -File .\run_tests.ps1 -CeExe .\bin\ce.exe`)
 - `README.md` — This SDK reference
 - `LICENSE` — zlib License
 
@@ -113,38 +113,41 @@ Any function calling a `choice`-returning function must return a `choice` itself
 - `FileHandle<_>` accepts a linear resource in any state (useful for destructors/sinks).
 - `Socket<Unbound | Listening | Errored>` accepts a union of specific states.
 
-### 4. Non-Consuming `borrow` Parameters & Scoped `borrow(owner)` Aliases
-Prefer `borrow` parameters for non-consuming operations on linear handles (allocators, GPU devices, shared read-only meshes/assets) so callers keep ownership without threading the handle back through every return value:
+### 4. Non-Consuming `borrow` Parameters, `borrow(owner)` Aliases & `clone()`
+Prefer `borrow` parameters for non-consuming operations on linear handles (allocators, GPU devices, shared read-only meshes/assets) so callers keep ownership without threading the handle back through every return value. Accessors returning pointers or slices tied to a `borrow` parameter annotate `borrow(param)` on the return type:
 
 ```c
 linear choice { Ok { Arena<Owned> arena; }; Error {}; }
 arena_create(void);
 
-void *arena_alloc(borrow Arena<_> a, size_t n); // non-consuming; cannot forget/destroy a
+borrow(a) []char arena_alloc(borrow Arena<_> a, size_t n); // non-consuming; result tied to a
 
 // Caller:
 Ok(arena) = arena_create() else { case Error: return 1; };
 defer arena_destroy(arena); // guaranteed on every exit path
-void *buf = arena_alloc(arena, 256);
+[]char buf = borrow(arena) arena_alloc(arena, 256);
 ```
 
-When interoperating with raw C APIs (e.g. `FILE *` with `fprintf`), expose a `borrow` accessor and bind a non-escaping local alias with `borrow(owner)`:
+When interoperating with raw C APIs (e.g. `FILE *` with `fprintf`), expose a `borrow(param)` accessor and bind/rebind a non-escaping local alias with RHS `borrow(owner)`:
 
 ```c
-FILE *file_fp(borrow FileHandle<_> f) { return f.fp; }
+borrow(f) FILE *file_fp(borrow FileHandle<_> f) { return f.fp; }
 
 Ok(fh) = file_open_write(path) else { case Error: return 1; };
 defer file_close(fh);
-borrow(fh) FILE *fp = file_fp(fh);
+FILE *fp = borrow(fh) file_fp(fh);
 fprintf(fp, "hello\n"); // OK: downward calls & dereference; cannot escape via =, &, or return
 ```
 
-### 5. Spans (`[]T` / `const []T`)
+When splitting an owned linear struct into new linear handles (e.g., ref-counted read/write socket halves), `clone(owner.field)` strips borrow taint only into a `linear struct` or `linear choice` field and requires sacrificing `owner` via `forget(owner)` on every path.
+
+### 5. Spans (`[]T` / `const []T`) & Static Slice-Aliasing Check
 Fat `{ T *ptr; size_t len; }` views with runtime bounds checking:
 - `span_str("hello")` — `const []char` from string literal (`len = sizeof - 1`, strips `\0`)
 - `span_array(buf)` — `[]T` from fixed-size C array
 - `span_from(ptr, len)` — `[]T` / `const []T` from pointer + length
 - Indexing `s[i]` and sub-slicing `s[a..b]`, `s[a..]`, `s[..b]` are bounds-checked (opt out with `-DCE_NO_BOUNDS_CHECK`).
+- Passing overlapping mutable slices derived from the same backing array/slice in one call is rejected at compile time; provably disjoint constant/symbolic splits (`s[0..2], s[2..4]`, `s[..mid], s[mid..]`) and shared `const []T` reads are allowed.
 - `[]LinearType` and raw `LinearType arr[N]` are forbidden; wrap linear collections in a concrete `linear struct` container (see `examples/vec_demo.ce`).
 
 ### 6. Block-Scoped LIFO `defer`, `cancel(name)` & `defer return`
@@ -204,14 +207,14 @@ Distilled from wrapping real C APIs (such as SDL3 GPU/audio/windowing in `ce_sdl
     - `#define` stays in the emitted `.c` file; declare cross-module integer constants and array capacities with `enum { MAX_ENEMIES = 128 };` so `ce` exports them into the generated `.h` header.
 11. **Both Halves of `borrow` (Parameters + Scoped Raw-Pointer Aliases):**
     - **`borrow T x` parameters:** Use for non-consuming methods, draw-loop asset reads, and composite linear structs (`borrow GameMeshes`, passing `meshes.grunt` directly). Validated for liveness + typestate at call sites without consuming the caller's handle.
-    - **`borrow(owner) T *p = accessor(owner);`:** Use when calling legacy C APIs that require a raw pointer (`FILE *` with `fprintf`, `CeArena *`, etc.) while keeping return choices minimal (`Ok { FileHandle<Write> file; }`):
+    - **`T *p = borrow(owner) accessor(owner);`:** Use when calling legacy C APIs that require a raw pointer (`FILE *` with `fprintf`, `CeArena *`, etc.) while keeping return choices minimal (`Ok { FileHandle<Write> file; }`):
       ```c
       Ok(fh) = file_open_write(path) else { case Error: return 1; };
       defer file_close(fh);
-      borrow(fh) FILE *fp = file_fp(fh);
+      FILE *fp = borrow(fh) file_fp(fh);
       fprintf(fp, "hello\n"); // OK: downward calls & dereference allowed
       ```
-      The checker rejects `fp` on the RHS of `=`, in variable/struct/choice initializers, in `return`, under `&`, through casts/pointer arithmetic/ternaries, or after `fh` is consumed (see `examples/borrow_demo.ce`).
+      Cursor rebinding (`p = borrow(owner) p + 1;`) is allowed; the checker rejects `fp` escaping via `=`, initializers, `return`, `&`, or being used after `fh` is consumed or rebound (see `examples/borrow_demo.ce`).
 12. **Opt-In `compact` Layout Optimization (`compact struct` / `compact choice`):**
     - **Keep layout-sensitive & normal structs unadorned by default:** Any struct with a fixed layout contract (FFI / GPU / shader / wire-format ABI structs like `Vertex3D`, `FrameUBO`) or already-aligned / homogeneous structs should remain plain unadorned `struct`s — C99 WYSIWYG layout with plain `&x` everywhere.
     - **Use `compact` when field order isn't important:** Marking an internal struct/choice `compact` tells `ce` you allow field reordering as an optimization (and lets you organize fields logically alongside narrow `bool` / `uint8_t` flags without manual sorting; e.g., in `ce_sdl3_wrap`, `SdlInputState` dropped **136 B → 52 B (−62%)** and `WorldState` entity pools dropped **−1,160 B**).
@@ -222,5 +225,5 @@ Distilled from wrapping real C APIs (such as SDL3 GPU/audio/windowing in `ce_sdl
 
 ### Keywords & Built-ins Summary
 - **Keywords:** `linear`, `choice`, `boundary`, `import`, `defer`, `cancel`, `forget`, `transition`, `borrow`, `compact`, contextual `extern [linear] type`
-- **Built-ins:** `span_str`, `span_array`, `span_from`
-- **Syntax:** `[]T`, `const []T`, `s[a..b]`, `<S1 | S2>`, `<?var>`, `<_>`, `<fn>.Result`, `Variant(x) = expr [else { case ... }];`, `defer return <expr>;`, `borrow(owner) T x = expr;`, `&compact expr`
+- **Built-ins:** `span_str`, `span_array`, `span_from`, `clone`
+- **Syntax:** `[]T`, `const []T`, `s[a..b]`, `<S1 | S2>`, `<?var>`, `<_>`, `<fn>.Result`, `Variant(x) = expr [else { case ... }];`, `defer return <expr>;`, `T x = borrow(owner) expr;`, `x = borrow(owner) expr;`, `borrow(param) RetType fn(...)`, `&compact expr`

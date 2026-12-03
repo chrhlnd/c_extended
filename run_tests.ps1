@@ -147,7 +147,11 @@ $negTests = @(
     @{ File = "tests/err_clone_no_forget.ce";              Expect = "clone() requires sacrificing 'a' with forget()" },
     @{ File = "tests/err_clone_loop_no_forget.ce";         Expect = "linear variable 'a' cloned inside loop without forget()" },
     @{ File = "tests/err_field_use_after_move.ce";         Expect = "use of consumed linear field 'p.a'" },
-    @{ File = "tests/err_field_borrow_after_move.ce";      Expect = "cannot borrow consumed linear field 'p.a'" }
+    @{ File = "tests/err_field_borrow_after_move.ce";      Expect = "cannot borrow consumed linear field 'p.a'" },
+    @{ File = "tests/err_slice_alias_same.ce";             Expect = "potential mutable slice aliasing on 'arr' between arguments 1 and 2 in call to 'touch'" },
+    @{ File = "tests/err_slice_alias_overlap.ce";          Expect = "potential mutable slice aliasing on 'arr' between arguments 1 and 2 in call to 'mark_halves'" },
+    @{ File = "tests/err_slice_alias_mut_const.ce";        Expect = "potential mutable slice aliasing on 'raw' between arguments 1 and 2 in call to 'copy_span'" },
+    @{ File = "tests/err_slice_alias_mutated_idx.ce";      Expect = "potential mutable slice aliasing on 'arr' between arguments 1 and 2 in call to 'mark_halves'" }
 )
 
 $ErrorActionPreference = "Continue"

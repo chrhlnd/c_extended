@@ -1,0 +1,14 @@
+#include <stddef.h>
+#include <stdint.h>
+
+void mark_halves([]uint16_t a, []uint16_t b) {
+    a[0] = 1;
+    b[0] = 2;
+}
+
+int main(void) {
+    uint16_t arr[4] = { 0, 0, 0, 0 };
+    []uint16_t s = span_array(arr);
+    mark_halves(s[0..3], s[2..4]);
+    return 0;
+}
