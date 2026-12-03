@@ -60,18 +60,26 @@ void wsa_shutdown(WsaCtx wsa) {
 /* =========================================================================
  * Linear Arena<Owned, External> (backed by user's 4 KB static buffer)
  * ========================================================================= */
-linear struct Arena<Owned, External> {
+struct ArenaHdr {
     char *base;
     size_t cap;
     size_t offset;
 };
 
+linear struct Arena<Owned, External> {
+    ArenaHdr *hdr;
+};
+
 Arena<External> arena_from_buffer([]char buf) {
-    return Arena<External>{ .base = buf.ptr, .cap = buf.len, .offset = 0 };
+    ArenaHdr *hdr = (ArenaHdr *)buf.ptr;
+    hdr->base = buf.ptr + sizeof(ArenaHdr);
+    hdr->cap = buf.len - sizeof(ArenaHdr);
+    hdr->offset = 0;
+    return Arena<External>{ .hdr = hdr };
 }
 
 void arena_release(Arena<External> a) {
-    printf("[Arena] released static buffer (used=%zu/%zu bytes)\n", a.offset, a.cap);
+    printf("[Arena] released static buffer (used=%zu/%zu bytes)\n", a.hdr->offset, a.hdr->cap);
     forget(a);
 }
 
@@ -80,12 +88,12 @@ linear choice {
     Oom { Arena<?own> arena; };
 }
 arena_alloc_raw(Arena<?own> a, size_t n) {
-    size_t aligned = (a.offset + 7) & ~((size_t)7);
-    if (aligned + n > a.cap) {
+    size_t aligned = (a.hdr->offset + 7) & ~((size_t)7);
+    if (aligned + n > a.hdr->cap) {
         return Oom { .arena = a };
     }
-    void *p = (void *)(a.base + aligned);
-    a.offset = aligned + n;
+    void *p = (void *)(a.hdr->base + aligned);
+    a.hdr->offset = aligned + n;
     return Ok { .arena = a, .ptr = p };
 }
 
@@ -167,12 +175,11 @@ socket_connect_loopback(Socket<Unbound> s, int port) {
     }
 
     /* Split connected handle into 2 linear streams sharing ctrl */
-    SocketCtrl *ctrl = s.ctrl;
-    ctrl->open_halves = 2;
-    forget(s);
+    s.ctrl->open_halves = 2;
+    defer forget(s);
     return Ok {
-        .reader = Socket<Readable> { .ctrl = ctrl },
-        .writer = Socket<Writeable>{ .ctrl = ctrl }
+        .reader = Socket<Readable> { .ctrl = clone(s.ctrl) },
+        .writer = Socket<Writeable>{ .ctrl = clone(s.ctrl) }
     };
 }
 

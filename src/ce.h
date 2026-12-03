@@ -230,6 +230,7 @@ struct Expr {
             TokenKind op; /* =, +=, -=, etc. */
             Expr *lhs;
             Expr *rhs;
+            char *borrow_owner; /* non-NULL for: x = borrow(owner) expr */
         } assign;
         struct {
             Expr *callee;
@@ -354,7 +355,7 @@ struct Stmt {
             TypeRef *type;
             char *name;
             Expr *init; /* may be NULL */
-            char *borrow_owner; /* non-NULL for: borrow(owner) T x = expr; */
+            char *borrow_owner; /* non-NULL for: T x = borrow(owner) expr; */
         } var_decl;
         struct {
             Stmt **decls;
@@ -509,6 +510,8 @@ typedef struct {
             bool returns_linear; /* e.g. extern linear FILE* fopen(...) */
             TypeRef *ret_type;
             char *name;
+            char *borrow_ret_param; /* non-NULL for: borrow(param) T fn(...) */
+            int borrow_param_idx;   /* resolved 0-based param index, or -1 */
             ParamDecl *params;
             size_t param_count;
             size_t param_cap;

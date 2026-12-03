@@ -71,7 +71,7 @@ boundary static int compile_unit(CeArena *arena, const char *in_path, const char
                 return 1;
         };
         defer file_close(fh);
-        borrow(fh) FILE *fp = file_fp(fh);
+        FILE *fp = borrow(fh) file_fp(fh);
         checked = ce_codegen_unit(checked, prog, fp);
     } else if (emit_stdout) {
         checked = ce_codegen_unit(checked, prog, stdout);
@@ -84,7 +84,7 @@ boundary static int compile_unit(CeArena *arena, const char *in_path, const char
                 return 1;
         };
         defer file_close(fh);
-        borrow(fh) FILE *fp = file_fp(fh);
+        FILE *fp = borrow(fh) file_fp(fh);
         checked = ce_codegen_header_unit(checked, prog, fp);
     }
 
@@ -244,7 +244,7 @@ boundary int main(int argc, char **argv) {
             return 1;
     };
     defer arena_destroy(arena_owner);
-    borrow(arena_owner) CeArena *arena = arena_ptr(arena_owner);
+    CeArena *arena = borrow(arena_owner) arena_ptr(arena_owner);
 
     if (argc >= 2 && strcmp(argv[1], "build") == 0) {
         return run_build_mode(arena, argc, argv);

@@ -1,0 +1,6 @@
+linear struct Buf { char *data; };
+
+void bad_escape(borrow Buf b) {
+    char *leaked = b.data;
+    (void)leaked;
+}

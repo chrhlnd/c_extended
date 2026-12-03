@@ -7,56 +7,40 @@ extern void free(void *ptr);
 extern int printf(const char *fmt, ...);
 
 /* Linear structs are private to arena.ce:
- * External modules can hold/pass Arena and Block by value,
- * but cannot access their fields, forge them, transition(), or forget() them. */
+ * External modules can hold/pass Arena by value or borrow,
+ * but cannot access its fields, forge it, transition(), or forget() it. */
 linear struct Arena<Owned, External> {
     char *base;
     size_t cap;
-    size_t offset;
-};
-
-linear struct Block {
-    void *ptr;
-    size_t len;
+    size_t *offset;
 };
 
 Arena<External> arena_from_buffer(void *buf, size_t cap) {
-    return Arena<External>{ .base = (char *)buf, .cap = cap, .offset = 0 };
+    size_t *off = (size_t *)buf;
+    *off = 0;
+    return Arena<External>{
+        .base = (char *)buf + sizeof(size_t),
+        .cap = (cap > sizeof(size_t)) ? (cap - sizeof(size_t)) : 0,
+        .offset = off
+    };
 }
 
-linear choice {
-    Ok  { Arena<?own> arena; Block block; };
-    Oom { Arena<?own> arena; };
-}
-arena_alloc(Arena<?own> a, size_t n) {
-    if (a.offset + n > a.cap) {
-        return Oom { .arena = a };
+borrow(a) []char arena_alloc(borrow Arena<?own> a, size_t n) {
+    if (n > a.cap - *a.offset) {
+        return span_from((char *)NULL, 0);
     }
-    Block b = Block { .ptr = a.base + a.offset, .len = n };
-    a.offset += n;
-    return Ok { .arena = a, .block = b };
-}
-
-linear choice {
-    Ok { Block block; size_t len; };
-}
-block_len(Block b) {
-    size_t len = b.len;
-    return Ok { .block = b, .len = len };
-}
-
-Arena<?own> arena_free(Arena<?own> a, Block b) {
-    forget(b);
-    return a;
+    char *p = borrow(a) a.base + *a.offset;
+    *a.offset += n;
+    return span_from(p, n);
 }
 
 void arena_release(Arena<External> a) {
-    printf("[arena.ce] released external arena (used=%zu/%zu)\n", a.offset, a.cap);
+    printf("[arena.ce] released external arena (used=%zu/%zu)\n", *a.offset, a.cap);
     forget(a);
 }
 
 void arena_destroy(Arena<Owned> a) {
-    printf("[arena.ce] destroyed owned arena (used=%zu/%zu)\n", a.offset, a.cap);
-    free(a.base);
+    printf("[arena.ce] destroyed owned arena (used=%zu/%zu)\n", *a.offset, a.cap);
+    free((void *)a.offset);
     forget(a);
 }

@@ -195,6 +195,13 @@ static void emit_expr(Codegen *cg, const Expr *e) {
             break;
 
         case EXPR_CALL:
+            if (e->u.call.callee->kind == EXPR_IDENT && strcmp(e->u.call.callee->u.lit, "clone") == 0 &&
+                e->u.call.arg_count == 1) {
+                fputc('(', cg->out);
+                emit_expr(cg, e->u.call.args[0]);
+                fputc(')', cg->out);
+                break;
+            }
             if (e->u.call.callee->kind == EXPR_IDENT && e->u.call.resolved_slice_type) {
                 const char *fn = e->u.call.callee->u.lit;
                 if (strcmp(fn, "span_str") == 0 && e->u.call.arg_count == 1) {

@@ -25,8 +25,8 @@ buf_create(size_t cap) {
     return Ok { .buf = Buf<Open>{ .data = mem, .cap = cap } };
 }
 
-/* Non-consuming borrow accessor: caller keeps ownership of Buf<Open> */
-char *buf_ptr(borrow Buf<Open> b) {
+/* Non-consuming borrow accessor: return type borrow(b) forces caller to bind borrow(owner) */
+borrow(b) char *buf_ptr(borrow Buf<Open> b) {
     return b.data;
 }
 
@@ -54,17 +54,34 @@ boundary int main(void) {
     defer buf_destroy(owner);
 
     /* Scoped borrow alias tied to 'owner':
-     * - cannot appear on RHS of '=', in initializers, '&p', or 'return p'
-     * - cannot be used after 'owner' is consumed
-     * - CAN be passed downward to legacy C functions & dereferenced */
-    borrow(owner) char *p = buf_ptr(owner);
+     * - cannot appear on RHS of '=' without borrow(...), '&p', or 'return p'
+     * - cannot be used after 'owner' is consumed or rebound
+     * - CAN be passed downward to legacy C functions, dereferenced, and rebound as a cursor */
+    char *p = borrow(owner) buf_ptr(owner);
     size_t cap = buf_cap(owner);
 
     if (p != NULL && cap >= 16) {
         memcpy(p, "Hello, borrow!", 15);
         p[0] = 'h';
         print_slice(p);
-        print_slice(p + 7);
+        p = borrow(owner) p + 7;
+        print_slice(p);
+        while (*p != '\0') {
+            p = borrow(owner) p + 1;
+        }
+    }
+
+    /* Owner consumed + rebound; rebinding p before use restores validity */
+    Ok(rebound) = buf_create(32) else {
+        case Error:
+            return 1;
+    };
+    buf_destroy(owner);
+    owner = rebound;
+    p = borrow(owner) buf_ptr(owner);
+    if (p != NULL) {
+        memcpy(p, "rebound!", 9);
+        print_slice(p);
     }
 
     return 0;

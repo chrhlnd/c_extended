@@ -1,0 +1,5 @@
+linear struct Buf { char *data; };
+
+char *bad_accessor(borrow Buf b) {
+    return b.data;
+}

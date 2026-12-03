@@ -1,10 +1,10 @@
 linear struct Buf { char *data; };
-char *buf_ptr(borrow Buf b) { return b.data; }
+borrow(b) char *buf_ptr(borrow Buf b) { return b.data; }
 void close_and_use(char *p, Buf b) { (void)p; forget(b); }
 
 int main(void) {
     Buf b = Buf { .data = (char *)0 };
-    borrow(b) char *p = buf_ptr(b);
+    char *p = borrow(b) buf_ptr(b);
     close_and_use(p, b);
     return 0;
 }

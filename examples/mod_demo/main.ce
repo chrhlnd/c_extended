@@ -11,12 +11,10 @@ boundary int main(void) {
     Arena<External> a = arena_from_buffer(g_buf, sizeof(g_buf));
     defer arena_release(a);
 
-    Ok(a, blk) = arena_alloc(a, 128) else {
-        case Oom(a): return 1;
-    };
-    defer a = arena_free(a, blk);
+    []char blk = borrow(a) arena_alloc(a, 128);
+    if (blk.len == 0) return 1;
 
-    Ok(blk, n) = block_len(blk);
-    printf("[main.ce] allocated block of %zu bytes\n", n);
-    return (n == 128) ? 0 : 1;
+    blk[0] = 'X';
+    printf("[main.ce] allocated block of %zu bytes\n", blk.len);
+    return (blk.len == 128 && blk[0] == 'X') ? 0 : 1;
 }

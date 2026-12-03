@@ -206,6 +206,12 @@ static void emit_expr(Codegen *cg, const Expr *e) {
 
         case Call(callee, args, arg_count, arg_cap): {
             const char *fn = expr_ident_name(callee);
+            if (fn && strcmp(fn, "clone") == 0 && arg_count == 1) {
+                fputc('(', cg->out);
+                emit_expr(cg, args[0]);
+                fputc(')', cg->out);
+                break;
+            }
             if (fn && e->resolved_name) {
                 if (strcmp(fn, "span_str") == 0 && arg_count == 1) {
                     fprintf(cg->out, "((%s){ .ptr = ", e->resolved_name);
@@ -1311,7 +1317,7 @@ boundary int ce_codegen(const Program *prog, FILE *out) {
             return 1;
     };
     defer arena_destroy(scratch_owner);
-    borrow(scratch_owner) CeArena *scratch = arena_ptr(scratch_owner);
+    CeArena *scratch = borrow(scratch_owner) arena_ptr(scratch_owner);
     return ce_codegen_with_scratch(scratch, prog, out);
 }
 
@@ -1376,7 +1382,7 @@ boundary int ce_codegen_header(const Program *prog, FILE *out) {
             return 1;
     };
     defer arena_destroy(scratch_owner);
-    borrow(scratch_owner) CeArena *scratch = arena_ptr(scratch_owner);
+    CeArena *scratch = borrow(scratch_owner) arena_ptr(scratch_owner);
     return ce_codegen_header_with_scratch(scratch, prog, out);
 }
 

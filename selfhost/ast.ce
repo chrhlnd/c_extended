@@ -180,6 +180,7 @@ compact struct Expr {
     bool is_slice_index;
     bool is_compact_addr;
     char *resolved_name; /* resolved_slice_type (Call/SliceOp) or resolved choice_name (ChoiceLit) */
+    char *borrow_owner;  /* non-NULL on Assign for: x = borrow(owner) expr */
     ExprData data;
 };
 
@@ -337,6 +338,8 @@ compact struct Decl {
     TypeRef *type;
     Expr *init;
     Stmt *body;
+    char *borrow_ret_param;
+    int borrow_param_idx;
 
     char **states;
     size_t state_count;

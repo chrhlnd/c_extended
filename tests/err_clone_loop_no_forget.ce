@@ -1,0 +1,19 @@
+linear struct Buf {
+    char *data;
+};
+
+linear struct SliceRef {
+    char *ptr;
+};
+
+int main(void) {
+    Buf a = Buf { .data = (char *)0 };
+    int i = 0;
+    while (i < 3) {
+        SliceRef r = SliceRef { .ptr = clone(a.data) };
+        forget(r);
+        i++;
+    }
+    forget(a);
+    return 0;
+}

@@ -6,22 +6,20 @@ extern int printf(const char *fmt, ...);
 extern void *malloc(size_t size);
 extern void free(void *ptr);
 
-/* One single Arena struct (24-byte header), two compile-time ownership states:
+/* Backing header so `borrow Arena<?own>` can bump offset without consuming/copying Arena.
  *   Owned    -> backed by heap memory; MUST end in arena_destroy() (calls free)
  *   External -> backed by static/stack memory; MUST end in arena_release() (no free)
  *
- * Functions taking Arena<?own> work on BOTH states and preserve S,
- * compiling down to a single plain C function with zero monomorphization. */
-linear struct Arena<Owned, External> {
+ * Functions taking `borrow Arena<?own>` work on BOTH states without consuming `a`,
+ * and returned `borrow(a) []char` slices are statically tied to that exact Arena owner. */
+struct ArenaState {
     char *base;
     size_t cap;
     size_t offset;
-    int live_blocks;
 };
 
-linear struct Block {
-    void *ptr;
-    size_t len;
+linear struct Arena<Owned, External> {
+    ArenaState *hdr;
 };
 
 /* Heap-backed constructor -> Arena<Owned> */
@@ -30,81 +28,66 @@ linear choice {
     Oom {};
 }
 arena_create(size_t cap) {
-    char *mem = (char *)malloc(cap);
+    char *mem = (char *)malloc(sizeof(ArenaState) + cap);
     if (!mem) {
         return Oom {};
     }
-    return Ok {
-        .arena = Arena<Owned>{ .base = mem, .cap = cap, .offset = 0, .live_blocks = 0 }
-    };
+    ArenaState *hdr = (ArenaState *)mem;
+    hdr->base = mem + sizeof(ArenaState);
+    hdr->cap = cap;
+    hdr->offset = 0;
+    return Ok { .arena = Arena<Owned>{ .hdr = hdr } };
 }
 
 /* Pre-allocated / static-buffer constructor -> Arena<External> (will NOT be freed) */
-Arena<External> arena_from_buffer(void *buf, size_t cap) {
-    return Arena<External>{ .base = (char *)buf, .cap = cap, .offset = 0, .live_blocks = 0 };
+Arena<External> arena_from_buffer([]char buf) {
+    ArenaState *hdr = (ArenaState *)buf.ptr;
+    hdr->base = buf.ptr + sizeof(ArenaState);
+    hdr->cap = buf.len - sizeof(ArenaState);
+    hdr->offset = 0;
+    return Arena<External>{ .hdr = hdr };
 }
 
-/* Explicit ownership adoption -> Arena<Owned> (caller transfers heap ownership) */
-Arena<Owned> arena_adopt(void *buf, size_t cap) {
-    return Arena<Owned>{ .base = (char *)buf, .cap = cap, .offset = 0, .live_blocks = 0 };
-}
-
-/* Polymorphic over S (Owned or External) — returns the EXACT same state S! */
-linear choice {
-    Ok  { Arena<?own> arena; Block block; };
-    Oom { Arena<?own> arena; };
-}
-arena_alloc(Arena<?own> a, size_t n) {
-    if (a.offset + n > a.cap) {
-        return Oom { .arena = a };
+/* Non-consuming allocation: returns a fat []char slice statically borrowed from `a` */
+borrow(a) []char arena_alloc(borrow Arena<?own> a, size_t n) {
+    if (a.hdr->offset + n > a.hdr->cap) {
+        return span_from((char *)NULL, 0);
     }
-    Block b = Block { .ptr = a.base + a.offset, .len = n };
-    a.offset += n;
-    a.live_blocks = a.live_blocks + 1;
-    return Ok { .arena = a, .block = b };
-}
-
-Arena<?own> arena_free(Arena<?own> a, Block b) {
-    a.live_blocks = a.live_blocks - 1;
-    forget(b);
-    return a;
+    char *p = a.hdr->base + a.hdr->offset;
+    a.hdr->offset += n;
+    return span_from(p, n);
 }
 
 /* Only Owned arenas can be destroyed (freeing heap memory) */
 void arena_destroy(Arena<Owned> a) {
-    printf("[Owned]    destroy: free(%p), used=%zu/%zu, live_blocks=%d\n",
-           (void *)a.base, a.offset, a.cap, a.live_blocks);
-    free(a.base);
+    printf("[Owned]    destroy: free(%p), used=%zu/%zu\n",
+           (void *)a.hdr, a.hdr->offset, a.hdr->cap);
+    free(a.hdr);
     forget(a);
 }
 
 /* Only External arenas can be released (does NOT call free) */
 void arena_release(Arena<External> a) {
-    printf("[External] release: keeping static/stack buffer, used=%zu/%zu, live_blocks=%d\n",
-           a.offset, a.cap, a.live_blocks);
+    printf("[External] release: keeping static/stack buffer, used=%zu/%zu\n",
+           a.hdr->offset, a.hdr->cap);
     forget(a);
 }
 
 /* Shared workload function: doesn't care if the Arena is Owned or External! */
-linear choice {
-    Ok  { Arena<?own> arena; };
-    Oom { Arena<?own> arena; };
-}
-do_work(Arena<?own> a) {
-    Ok(a, b1) = arena_alloc(a, 64) else {
-        case Oom(a): return Oom { .arena = a };
-    };
-    defer a = arena_free(a, b1);
+int do_work(borrow Arena<?own> a) {
+    []char b1 = borrow(a) arena_alloc(a, 64);
+    if (b1.len == 0) return -1;
 
-    Ok(a, b2) = arena_alloc(a, 128) else {
-        case Oom(a):
-            printf("second alloc OOM (freeing b1 first)\n");
-            defer return Oom { .arena = a };
-    };
-    defer a = arena_free(a, b2);
+    []char b2 = borrow(a) arena_alloc(a, 128);
+    if (b2.len == 0) {
+        printf("second alloc OOM\n");
+        return -1;
+    }
 
-    printf("Allocated blocks: %zu and %zu bytes\n", b1.len, b2.len);
-    defer return Ok { .arena = a };
+    b1[0] = 'A';
+    b2[0] = 'B';
+    printf("Allocated slices: %zu and %zu bytes\n", b1.len, b2.len);
+    return 0;
 }
 
 static char g_static_backing[512];
@@ -122,23 +105,15 @@ boundary int main(void) {
         };
         defer arena_destroy(heap_arena); /* Owned -> must destroy */
 
-        Ok(heap_arena) = do_work(heap_arena) else {
-            case Oom(heap_arena):
-                return 1;
-        };
-        rc1 = 0;
+        rc1 = do_work(heap_arena);
     }
 
     printf("\n--- 2. Static pre-allocated arena (Arena<External>) ---\n");
     {
-        Arena<External> ext_arena = arena_from_buffer(g_static_backing, sizeof(g_static_backing));
+        Arena<External> ext_arena = arena_from_buffer(span_array(g_static_backing));
         defer arena_release(ext_arena); /* External -> must release, CANNOT call arena_destroy! */
 
-        Ok(ext_arena) = do_work(ext_arena) else {
-            case Oom(ext_arena):
-                return 1;
-        };
-        rc2 = 0;
+        rc2 = do_work(ext_arena);
     }
 
     printf("\nDone: rc1=%d rc2=%d\n", rc1, rc2);

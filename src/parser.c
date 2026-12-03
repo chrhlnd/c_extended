@@ -625,6 +625,18 @@ static Expr *parse_ternary(Parser *p) {
     return cond;
 }
 
+static char *parse_optional_borrow_owner(Parser *p) {
+    if (!match(p, TOK_KW_BORROW)) return NULL;
+    expect(p, TOK_LPAREN, "'(' after borrow");
+    const Token *own = peek(p);
+    char *owner_name = NULL;
+    if (expect(p, TOK_IDENT, "owner variable name in borrow(owner)")) {
+        owner_name = ce_strdup(own->text);
+    }
+    expect(p, TOK_RPAREN, "')' after borrow owner");
+    return owner_name;
+}
+
 static Expr *parse_assign_expr(Parser *p) {
     Expr *lhs = parse_ternary(p);
     const Token *op = peek(p);
@@ -633,11 +645,13 @@ static Expr *parse_assign_expr(Parser *p) {
         op->kind == TOK_PIPE_EQ || op->kind == TOK_AMP_EQ || op->kind == TOK_CARET_EQ ||
         op->kind == TOK_SHL_EQ || op->kind == TOK_SHR_EQ) {
         advance(p);
+        char *borrow_owner = (op->kind == TOK_ASSIGN) ? parse_optional_borrow_owner(p) : NULL;
         Expr *rhs = parse_assign_expr(p);
         Expr *a = new_expr(EXPR_ASSIGN, op);
         a->u.assign.op = op->kind;
         a->u.assign.lhs = lhs;
         a->u.assign.rhs = rhs;
+        a->u.assign.borrow_owner = borrow_owner;
         return a;
     }
     return lhs;
@@ -667,6 +681,7 @@ static Stmt *parse_var_decl(Parser *p, bool consume_semi) {
     first->u.var_decl.type = ty;
     first->u.var_decl.name = vname;
     if (match(p, TOK_ASSIGN)) {
+        first->u.var_decl.borrow_owner = parse_optional_borrow_owner(p);
         first->u.var_decl.init = parse_expr(p);
     }
 
@@ -685,6 +700,7 @@ static Stmt *parse_var_decl(Parser *p, bool consume_semi) {
             d2->u.var_decl.type = nty;
             d2->u.var_decl.name = ce_strdup(nm2->text);
             if (match(p, TOK_ASSIGN)) {
+                d2->u.var_decl.borrow_owner = parse_optional_borrow_owner(p);
                 d2->u.var_decl.init = parse_expr(p);
             }
             DA_PUSH(multi->u.multi_decl.decls, multi->u.multi_decl.count, multi->u.multi_decl.cap, d2);
@@ -1012,21 +1028,13 @@ static Stmt *parse_stmt(Parser *p) {
         return s;
     }
     if (match(p, TOK_KW_BORROW)) {
-        expect(p, TOK_LPAREN, "'(' after borrow");
-        const Token *own = peek(p);
-        char *owner_name = NULL;
-        if (expect(p, TOK_IDENT, "owner variable name in borrow(owner)")) {
-            owner_name = ce_strdup(own->text);
+        parse_error(p, t, "'borrow(owner)' goes after '=': write 'Type name = borrow(owner) expr;'");
+        if (match(p, TOK_LPAREN)) {
+            if (!check(p, TOK_RPAREN)) advance(p);
+            match(p, TOK_RPAREN);
         }
-        expect(p, TOK_RPAREN, "')' after borrow owner");
-        Stmt *s = parse_var_decl(p, true);
-        if (s->kind == STMT_VAR_DECL) {
-            s->u.var_decl.borrow_owner = owner_name;
-            if (!s->u.var_decl.init) {
-                parse_error(p, t, "borrow(%s) variable '%s' must be initialized",
-                            owner_name ? owner_name : "?", s->u.var_decl.name);
-            }
-        }
+        if (starts_type(p)) return parse_var_decl(p, true);
+        Stmt *s = new_stmt(STMT_EMPTY, t);
         return s;
     }
 
@@ -1156,11 +1164,13 @@ static void parse_choice_variants(Parser *p, Decl *d) {
 }
 
 static Decl *parse_func_tail(Parser *p, const Token *start, bool is_extern, bool is_static,
-                             bool returns_linear, TypeRef *ret_ty, const char *name) {
+                             bool returns_linear, char *borrow_ret_param, TypeRef *ret_ty, const char *name) {
     Decl *d = new_decl(p, DECL_FUNC, start);
     d->u.func_d.is_extern = is_extern;
     d->u.func_d.is_static = is_static;
     d->u.func_d.returns_linear = returns_linear;
+    d->u.func_d.borrow_ret_param = borrow_ret_param;
+    d->u.func_d.borrow_param_idx = -1;
     d->u.func_d.ret_type = ret_ty;
     d->u.func_d.name = ce_strdup(name);
 
@@ -1227,7 +1237,7 @@ static void parse_choice_or_fn_result(Parser *p, Program *prog, bool is_linear, 
         ret_ty->base_name = ce_strdup(cname);
 
         expect(p, TOK_LPAREN, "'(' after function name");
-        Decl *fd = parse_func_tail(p, fn_tok, is_extern, is_static, is_linear, ret_ty, fn_tok->text);
+        Decl *fd = parse_func_tail(p, fn_tok, is_extern, is_static, is_linear, NULL, ret_ty, fn_tok->text);
         DA_PUSH(prog->decls, prog->count, prog->cap, fd);
         return;
     }
@@ -1535,6 +1545,7 @@ static void parse_decl(Parser *p, Program *prog) {
     bool is_static = false;
     bool is_boundary = false;
     bool returns_linear = false;
+    char *borrow_ret_param = NULL;
 
     if (match(p, TOK_KW_BOUNDARY)) {
         is_boundary = true;
@@ -1584,6 +1595,15 @@ static void parse_decl(Parser *p, Program *prog) {
         returns_linear = st_linear;
     }
 
+    if (match(p, TOK_KW_BORROW)) {
+        expect(p, TOK_LPAREN, "'(' after borrow in return annotation");
+        const Token *bp = peek(p);
+        if (expect(p, TOK_IDENT, "parameter name in borrow(param)")) {
+            borrow_ret_param = ce_strdup(bp->text);
+        }
+        expect(p, TOK_RPAREN, "')' after borrow parameter name");
+    }
+
     /* Function or global variable */
     TypeRef *ty = parse_type(p);
     const Token *nm = peek(p);
@@ -1594,10 +1614,14 @@ static void parse_decl(Parser *p, Program *prog) {
     }
 
     if (match(p, TOK_LPAREN)) {
-        Decl *d = parse_func_tail(p, t, is_extern, is_static, returns_linear, ty, nm->text);
+        Decl *d = parse_func_tail(p, t, is_extern, is_static, returns_linear, borrow_ret_param, ty, nm->text);
         d->u.func_d.is_boundary = is_boundary;
         DA_PUSH(prog->decls, prog->count, prog->cap, d);
         return;
+    }
+
+    if (borrow_ret_param) {
+        parse_error(p, t, "'borrow(param)' annotation is only valid on function declarations");
     }
 
     /* Global variable */

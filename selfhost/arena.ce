@@ -46,7 +46,7 @@ arena_create(void) {
     return Ok { .owner = ArenaOwner{ .arena = a } };
 }
 
-CeArena *arena_ptr(borrow ArenaOwner o) {
+borrow(o) CeArena *arena_ptr(borrow ArenaOwner o) {
     return o.arena;
 }
 

@@ -40,7 +40,7 @@ file_open_write(const char *path) {
     return Ok { .file = FileHandle<Write>{ .fp = f } };
 }
 
-FILE *file_fp(borrow FileHandle<_> f) {
+borrow(f) FILE *file_fp(borrow FileHandle<_> f) {
     return f.fp;
 }
 

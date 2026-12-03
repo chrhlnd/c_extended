@@ -133,7 +133,21 @@ $negTests = @(
     @{ File = "tests/err_borrow_same_call_alias.ce";       Expect = "cannot pass borrowed 'p' and consume its owner 'b' in the same call to 'close_and_use'" },
     @{ File = "tests/err_borrow_same_call_param.ce";       Expect = "cannot pass borrowed 'b' and consume its owner 'b' in the same call to 'borrow_and_consume'" },
     @{ File = "tests/err_compact_pragma_pack.ce";          Expect = "compact struct 'BadPacked' cannot be declared under active '#pragma pack'" },
-    @{ File = "tests/err_compact_plain_addr.ce";           Expect = "cannot take plain address '&' of compact type 'Item' (use '&compact expr')" }
+    @{ File = "tests/err_compact_plain_addr.ce";           Expect = "cannot take plain address '&' of compact type 'Item' (use '&compact expr')" },
+    @{ File = "tests/err_borrow_member_escape.ce";         Expect = "borrowed value from 'b' must be bound with 'borrow(b)'" },
+    @{ File = "tests/err_borrow_ret_unannotated.ce";       Expect = "cannot return borrowed variable 'b'" },
+    @{ File = "tests/err_borrow_call_missing_local.ce";    Expect = "borrowed value from 'owner' must be bound with 'borrow(owner)'" },
+    @{ File = "tests/err_borrow_call_wrong_owner.ce";      Expect = "borrow(owner1) on 'p' does not match borrowed owner 'owner2'" },
+    @{ File = "tests/err_clone_borrowed.ce";               Expect = "cannot clone() from borrowed 'b'" },
+    @{ File = "tests/err_clone_non_linear.ce";             Expect = "cloned value can only initialize a field of a linear struct or choice" },
+    @{ File = "tests/err_borrow_after_owner_rebind.ce";    Expect = "use of borrowed variable 'p' after owner 'b' was rebound" },
+    @{ File = "tests/err_borrow_branch_mismatch.ce";       Expect = "inconsistent borrow owner for 'p' at if/else merge" },
+    @{ File = "tests/err_borrow_rebind_missing.ce";        Expect = "borrowed value from 'b' must be bound with 'borrow(b)'" },
+    @{ File = "tests/err_borrow_loop_rebind.ce";           Expect = "use of borrowed variable 'p' after owner 'b' was rebound" },
+    @{ File = "tests/err_clone_no_forget.ce";              Expect = "clone() requires sacrificing 'a' with forget()" },
+    @{ File = "tests/err_clone_loop_no_forget.ce";         Expect = "linear variable 'a' cloned inside loop without forget()" },
+    @{ File = "tests/err_field_use_after_move.ce";         Expect = "use of consumed linear field 'p.a'" },
+    @{ File = "tests/err_field_borrow_after_move.ce";      Expect = "cannot borrow consumed linear field 'p.a'" }
 )
 
 $ErrorActionPreference = "Continue"
