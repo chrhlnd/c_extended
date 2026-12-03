@@ -392,6 +392,7 @@ struct Stmt {
         } switch_s;
         struct {
             Expr *rhs;
+            char *borrow_owner;    /* non-NULL for: Ok(x) = borrow(owner) expr else { ... }; */
             char *resolved_choice; /* resolved by checker */
             SwitchCase bind_case;  /* happy-path variant + bindings */
             SwitchCase *cases;     /* else { case ... } diverging arms */
@@ -445,6 +446,7 @@ typedef struct {
     char *name; /* may be NULL in extern prototypes */
     bool is_borrow;
     bool is_restrict;
+    char *borrow_owner; /* non-NULL for: borrow(owner_param) LinearType x */
     int line;
 } ParamDecl;
 

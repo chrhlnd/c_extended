@@ -9,8 +9,8 @@ Emits clean, dependency-free C99 (`-Wall -Wextra -Werror`) with `#line` directiv
 ## Contents
 - `bin/ce.exe` — Self-hosted `ce` compiler binary (Windows x64)
 - `examples/` — Runnable `.ce` examples (sockets, arenas, Winsock2, spans, `defer`/`cancel`, containers, modules)
-- `tests/` — 67 negative static-checker tests demonstrating every compile-time error check
-- `run_tests.ps1` — Full 80-test verification suite (`powershell -ExecutionPolicy Bypass -File .\run_tests.ps1 -CeExe .\bin\ce.exe`)
+- `tests/` — 71 negative static-checker tests demonstrating every compile-time error check
+- `run_tests.ps1` — Full 84-test verification suite (`powershell -ExecutionPolicy Bypass -File .\run_tests.ps1 -CeExe .\bin\ce.exe`)
 - `README.md` — This SDK reference
 - `LICENSE` — zlib License
 
@@ -139,7 +139,7 @@ FILE *fp = borrow(fh) file_fp(fh);
 fprintf(fp, "hello\n"); // OK: downward calls & dereference; cannot escape via =, &, or return
 ```
 
-When splitting an owned linear struct into new linear handles (e.g., ref-counted read/write socket halves), `clone(owner.field)` strips borrow taint only into a `linear struct` or `linear choice` field and requires sacrificing `owner` via `forget(owner)` on every path.
+When splitting an owned linear struct into new linear handles (e.g., ref-counted read/write socket halves), `clone(owner.field)` strips borrow taint only into a `linear struct` or `linear choice` field and requires sacrificing `owner` via `forget(owner)` on every path. For parent-child linear lifetimes (`GpuDevice` → `GpuPipeline`, `Arena` → `Block`), return `borrow(owner) Child` (or `borrow(owner) linear choice { ... }`) and bind with `linear Child c = borrow(owner) ...;` / `Ok(c) = borrow(owner) ...` — the owner cannot be consumed while `c` is still live.
 
 ### 5. Spans (`[]T` / `const []T`) & Static Slice-Aliasing Check
 Fat `{ T *ptr; size_t len; }` views with runtime bounds checking:

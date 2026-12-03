@@ -307,6 +307,7 @@ compact struct ParamDecl {
     char *name;
     bool is_borrow;
     bool is_restrict;
+    char *borrow_owner;
     int line;
 };
 

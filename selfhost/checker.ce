@@ -666,6 +666,12 @@ static void verify_states_match(Checker *c, FlowState *a, const FlowState *b,
                     c->filename, line, v->name, context, v->tsym->name, ba, v->tsym->name, bb);
             err_done(c, line);
         }
+        if (sa.status == VSTATE_LIVE && sb.status == VSTATE_LIVE &&
+            sa.borrow_owner_slot != sb.borrow_owner_slot) {
+            fprintf(stderr, "%s:%d: error: inconsistent borrow owner for '%s' at %s\n",
+                    c->filename, line, v->name, context);
+            err_done(c, line);
+        }
         if (sb.version > a->slots[i].version) {
             a->slots[i].version = sb.version;
         }
@@ -798,11 +804,7 @@ static int validate_borrow_binding(Checker *c, const FlowState *fs, const char *
         err_done(c, line);
         owner_slot = -1;
     }
-    if (var_is_linear) {
-        fprintf(stderr, "%s:%d: error: borrow(%s) variable '%s' cannot have a linear type\n",
-                c->filename, line, borrow_owner, var_name);
-        err_done(c, line);
-    }
+    (void)var_is_linear;
     if (has_init && init_val->is_borrow_alias && owner_slot >= 0 &&
         init_val->borrow_owner_slot != owner_slot) {
         fprintf(stderr, "%s:%d: error: borrow(%s) on '%s' does not match borrowed owner '%s'\n",
@@ -973,8 +975,20 @@ static void consume_val(Checker *c, const ExprVal *val, FlowState *fs,
             }
             st->clone_pending_line = 0;
         }
+        for (size_t j = 0; j < c->var_count && j < fs->count; j = j + 1) {
+            if ((int)j == val->var_idx) continue;
+            if (c->vars[j].scope_depth < 0 || !c->vars[j].is_linear) continue;
+            if (fs->slots[j].status == VSTATE_LIVE &&
+                fs->slots[j].borrow_owner_slot == val->var_idx) {
+                fprintf(stderr, "%s:%d: error: cannot consume '%s' while dependent linear variable '%s' is still live\n",
+                        c->filename, line, v->name, c->vars[j].name);
+                err_done(c, line);
+            }
+        }
         st->status = VSTATE_CONSUMED;
         st->field_live_mask = 0;
+        st->borrow_owner_slot = -1;
+        st->borrow_owner_version = 0;
         st->consumed_line = line;
     } else if (expected_mask != 0 && (val->state_mask & ~expected_mask) != 0) {
         char got[128], exp[128];
@@ -1398,6 +1412,10 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                 fs->slots[lhs_idx].state_mask = rv.state_mask ? rv.state_mask : v->declared_mask;
                 fs->slots[lhs_idx].field_live_mask = struct_linear_fields_mask(c, v->tsym);
                 fs->slots[lhs_idx].clone_pending_line = 0;
+                if (!e->borrow_owner) {
+                    fs->slots[lhs_idx].borrow_owner_slot = -1;
+                    fs->slots[lhs_idx].borrow_owner_version = 0;
+                }
             }
             return res;
         }
@@ -1566,6 +1584,8 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
             const char *borrowed_names[64];
             size_t borrowed_count = 0;
             int borrow_ret_arg_slot = -1;
+            int call_arg_slots[64];
+            int consumed_dep_owner = -1;
             SliceProv slice_args[64];
             bool slice_is_mut[64];
             bool slice_is_restrict[64];
@@ -1587,6 +1607,7 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                 if (fd->borrow_param_idx >= 0 && i == (size_t)fd->borrow_param_idx) {
                     borrow_ret_arg_slot = av.var_idx;
                 }
+                if (i < 64) call_arg_slots[i] = av.var_idx;
                 if (av.is_borrow_alias && av.borrow_owner_slot >= 0 &&
                     (size_t)av.borrow_owner_slot < fs->count &&
                     fs->slots[av.borrow_owner_slot].status == VSTATE_LIVE &&
@@ -1639,6 +1660,32 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                                 borrowed_count = borrowed_count + 1;
                             }
                         } else {
+                            if (pd->borrow_owner) {
+                                int expected_owner_slot = -1;
+                                for (size_t pk = 0; pk < pcount && pk < 64; pk = pk + 1) {
+                                    if (fd->params[pk].name &&
+                                        strcmp(fd->params[pk].name, pd->borrow_owner) == 0) {
+                                        if (pk <= i) expected_owner_slot = call_arg_slots[pk];
+                                        break;
+                                    }
+                                }
+                                if (expected_owner_slot >= 0 &&
+                                    (!av.is_borrow_alias || av.borrow_owner_slot != expected_owner_slot)) {
+                                    fprintf(stderr, "%s:%d: error: argument %zu in call to '%s' must be borrowed from '%s'\n",
+                                            c->filename, e->line, i + 1, fname, c->vars[expected_owner_slot].name);
+                                    err_done(c, e->line);
+                                }
+                            }
+                            if (av.is_borrow_alias && av.borrow_owner_slot >= 0) {
+                                if (consumed_dep_owner < 0) {
+                                    consumed_dep_owner = av.borrow_owner_slot;
+                                } else if (consumed_dep_owner != av.borrow_owner_slot) {
+                                    fprintf(stderr, "%s:%d: error: cannot mix dependent linear arguments from different owners ('%s' and '%s') in call to '%s'\n",
+                                            c->filename, e->line, c->vars[consumed_dep_owner].name,
+                                            c->vars[av.borrow_owner_slot].name, fname);
+                                    err_done(c, e->line);
+                                }
+                            }
                             consume_val(c, &av, fs, pmask, pts, e->line, what);
                         }
                     }
@@ -1681,6 +1728,11 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                 res.borrow_from_borrow = true;
                 res.borrow_owner_slot = borrow_ret_arg_slot;
                 res.borrow_var_name = c->vars[borrow_ret_arg_slot].name;
+            } else if (consumed_dep_owner >= 0 && res.is_linear) {
+                res.is_borrow_alias = true;
+                res.borrow_from_borrow = true;
+                res.borrow_owner_slot = consumed_dep_owner;
+                res.borrow_var_name = c->vars[consumed_dep_owner].name;
             }
             return res;
         }
@@ -1814,6 +1866,9 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
             TypeSym *ts = type ? find_type(c, type->base_name) : NULL;
             bool struct_is_lin = type ? is_type_linear(c, type, false) : false;
             bool has_cloned = false;
+            int lit_borrow_owner = -1;
+            bool lit_borrow_from_borrow = false;
+            const char *lit_borrow_name = NULL;
             expand_compact_struct_inits(ts, inits, init_count);
             if (is_encapsulated_external(ts)) {
                 fprintf(stderr, "%s:%d: error: cannot construct linear struct '%s' outside its defining module '%s'\n",
@@ -1834,9 +1889,21 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                     }
                 }
                 if (fv.is_borrow_alias) {
-                    fprintf(stderr, "%s:%d: error: cannot store borrowed variable '%s' in struct literal (borrowed aliases cannot escape)\n",
-                            c->filename, e->line, fv.borrow_var_name ? fv.borrow_var_name : "?");
-                    err_done(c, e->line);
+                    if ((!type || struct_is_lin) && fv.borrow_owner_slot >= 0) {
+                        if (lit_borrow_owner < 0) {
+                            lit_borrow_owner = fv.borrow_owner_slot;
+                            lit_borrow_from_borrow = fv.borrow_from_borrow;
+                            lit_borrow_name = fv.borrow_var_name;
+                        } else if (lit_borrow_owner != fv.borrow_owner_slot) {
+                            fprintf(stderr, "%s:%d: error: cannot mix borrows from different owners ('%s' and '%s') in struct literal\n",
+                                    c->filename, e->line, c->vars[lit_borrow_owner].name, c->vars[fv.borrow_owner_slot].name);
+                            err_done(c, e->line);
+                        }
+                    } else {
+                        fprintf(stderr, "%s:%d: error: cannot store borrowed variable '%s' in struct literal (borrowed aliases cannot escape)\n",
+                                c->filename, e->line, fv.borrow_var_name ? fv.borrow_var_name : "?");
+                        err_done(c, e->line);
+                    }
                 }
                 if (fv.is_linear) consume_val(c, &fv, fs, 0, NULL, e->line, "struct initializer");
             }
@@ -1847,6 +1914,12 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                 res.state_mask = resolve_state_mask(c, type, ts, e->line);
             } else {
                 res.is_cloned = has_cloned;
+            }
+            if (lit_borrow_owner >= 0) {
+                res.is_borrow_alias = true;
+                res.borrow_from_borrow = lit_borrow_from_borrow;
+                res.borrow_owner_slot = lit_borrow_owner;
+                res.borrow_var_name = lit_borrow_name ? lit_borrow_name : c->vars[lit_borrow_owner].name;
             }
             return res;
         }
@@ -1876,6 +1949,9 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                 err_done(c, e->line);
                 return res;
             }
+            int lit_borrow_owner = -1;
+            bool lit_borrow_from_borrow = false;
+            const char *lit_borrow_name = NULL;
             for (size_t i = 0; i < init_count; i = i + 1) {
                 FieldInit *fi = &inits[i];
                 FieldDecl *target_fd = NULL;
@@ -1909,9 +1985,21 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                     err_done(c, e->line);
                 }
                 if (fv.is_borrow_alias) {
-                    fprintf(stderr, "%s:%d: error: cannot store borrowed variable '%s' in choice literal (borrowed aliases cannot escape)\n",
-                            c->filename, e->line, fv.borrow_var_name ? fv.borrow_var_name : "?");
-                    err_done(c, e->line);
+                    if (cs->is_linear && fv.borrow_owner_slot >= 0) {
+                        if (lit_borrow_owner < 0) {
+                            lit_borrow_owner = fv.borrow_owner_slot;
+                            lit_borrow_from_borrow = fv.borrow_from_borrow;
+                            lit_borrow_name = fv.borrow_var_name;
+                        } else if (lit_borrow_owner != fv.borrow_owner_slot) {
+                            fprintf(stderr, "%s:%d: error: cannot mix borrows from different owners ('%s' and '%s') in choice literal\n",
+                                    c->filename, e->line, c->vars[lit_borrow_owner].name, c->vars[fv.borrow_owner_slot].name);
+                            err_done(c, e->line);
+                        }
+                    } else {
+                        fprintf(stderr, "%s:%d: error: cannot store borrowed variable '%s' in choice literal (borrowed aliases cannot escape)\n",
+                                c->filename, e->line, fv.borrow_var_name ? fv.borrow_var_name : "?");
+                        err_done(c, e->line);
+                    }
                 }
                 if (target_fd) {
                     TypeSym *fts = find_type(c, target_fd->type->base_name);
@@ -1925,6 +2013,12 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
             }
             res.tsym = cs;
             res.is_linear = cs->is_linear;
+            if (lit_borrow_owner >= 0) {
+                res.is_borrow_alias = true;
+                res.borrow_from_borrow = lit_borrow_from_borrow;
+                res.borrow_owner_slot = lit_borrow_owner;
+                res.borrow_var_name = lit_borrow_name ? lit_borrow_name : c->vars[lit_borrow_owner].name;
+            }
             return res;
         }
 
@@ -1944,6 +2038,9 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
             uint64_t new_mask = resolve_state_mask(c, new_type, new_ts, e->line);
             const char *tv_ident = expr_ident_name(target);
             ExprVal tv = tv_ident ? ident_val_no_err(c, tv_ident, fs) : check_expr(c, target, fs);
+            if (tv_ident && tv.var_idx >= 0 && fs->slots[tv.var_idx].borrow_owner_slot >= 0) {
+                check_borrow_alias_liveness(c, tv.var_idx, fs, e->line);
+            }
             if (tv.tsym != new_ts) {
                 fprintf(stderr, "%s:%d: error: transition() target type mismatch (expected '%s')\n",
                         c->filename, e->line, new_ts->name);
@@ -1954,6 +2051,12 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
             res.tsym = new_ts;
             res.is_linear = new_ts->is_linear;
             res.state_mask = new_mask;
+            if (tv.is_borrow_alias) {
+                res.is_borrow_alias = true;
+                res.borrow_from_borrow = tv.borrow_from_borrow;
+                res.borrow_owner_slot = tv.borrow_owner_slot;
+                res.borrow_var_name = tv.borrow_var_name;
+            }
             return res;
         }
     }
@@ -2050,7 +2153,12 @@ static void check_choice_switch(Checker *c, Stmt *s, ExprVal *sv, FlowState *fs)
                         TypeSym *fts = find_type(c, fd->type->base_name);
                         uint64_t fmask = subst_state_mask(resolve_state_mask(c, fd->type, fts, fd->line), &sv->subst);
                         bool flin = is_type_linear(c, fd->type, false);
-                        add_var_slot(c, &cstate, sc->bindings[b], fd->type, flin, fmask, VSTATE_LIVE, fmask, sc->line);
+                        int bidx = add_var_slot(c, &cstate, sc->bindings[b], fd->type, flin, fmask, VSTATE_LIVE, fmask, sc->line);
+                        if (sv->is_borrow_alias && sv->borrow_owner_slot >= 0 &&
+                            (flin || fd->type->pointer_depth > 0 || fd->type->is_slice)) {
+                            cstate.slots[bidx].borrow_owner_slot = sv->borrow_owner_slot;
+                            cstate.slots[bidx].borrow_owner_version = cstate.slots[sv->borrow_owner_slot].version;
+                        }
                     }
                 }
             }
@@ -2116,12 +2224,13 @@ static bool types_same_c_type(const TypeRef *a, const TypeRef *b) {
 }
 
 static bool bind_or_reassign_choice_var(Checker *c, FlowState *fs, const char *name,
-                                        FieldDecl *fd, const StateSubst *subst, int line) {
+                                        FieldDecl *fd, const StateSubst *subst, int borrow_owner_slot, int line) {
     TypeSym *fts = find_type(c, fd->type->base_name);
     uint64_t fmask = subst_state_mask(
         resolve_state_mask(c, fd->type, fts, fd->line),
         subst);
     bool flin = is_type_linear(c, fd->type, false);
+    bool apply_borrow = (borrow_owner_slot >= 0) && (flin || fd->type->pointer_depth > 0 || fd->type->is_slice);
 
     int existing = find_var_slot(c, name);
     if (existing >= 0 && types_same_c_type(c->vars[existing].type, fd->type)) {
@@ -2138,24 +2247,50 @@ static bool bind_or_reassign_choice_var(Checker *c, FlowState *fs, const char *n
             fs->slots[existing].field_live_mask = struct_linear_fields_mask(c, v->tsym);
             fs->slots[existing].clone_pending_line = 0;
             fs->slots[existing].consumed_line = 0;
+            fs->slots[existing].borrow_owner_slot = apply_borrow ? borrow_owner_slot : -1;
+            fs->slots[existing].borrow_owner_version = apply_borrow ? fs->slots[borrow_owner_slot].version : 0;
             return true;
         }
         if (v->scope_depth == c->scope_depth) {
+            fs->slots[existing].borrow_owner_slot = apply_borrow ? borrow_owner_slot : -1;
+            fs->slots[existing].borrow_owner_version = apply_borrow ? fs->slots[borrow_owner_slot].version : 0;
             return true;
         }
     }
 
-    add_var_slot(c, fs, name, fd->type, flin, fmask, VSTATE_LIVE, fmask, line);
+    int slot = add_var_slot(c, fs, name, fd->type, flin, fmask, VSTATE_LIVE, fmask, line);
+    if (apply_borrow) {
+        fs->slots[slot].borrow_owner_slot = borrow_owner_slot;
+        fs->slots[slot].borrow_owner_version = fs->slots[borrow_owner_slot].version;
+    }
     return false;
 }
 
 static void check_choice_bind(Checker *c, Stmt *s, FlowState *fs) {
     const char *rhs_ident = expr_ident_name(s->expr1);
     ExprVal sv = rhs_ident ? ident_val_no_err(c, rhs_ident, fs) : check_expr(c, s->expr1, fs);
+    if (rhs_ident && sv.var_idx >= 0 && fs->slots[sv.var_idx].borrow_owner_slot >= 0) {
+        check_borrow_alias_liveness(c, sv.var_idx, fs, s->line);
+    }
     if (!sv.tsym || sv.tsym->kind != TSYM_CHOICE) {
         fprintf(stderr, "%s:%d: error: choice destructuring requires a choice expression\n", c->filename, s->line);
         err_done(c, s->line);
         return;
+    }
+
+    int bind_owner_slot = -1;
+    if (s->borrow_owner) {
+        bind_owner_slot = validate_borrow_binding(c, fs,
+                                                  s->bind_case.variant_name ? s->bind_case.variant_name : "choice",
+                                                  s->borrow_owner, true, true, &sv, s->line);
+    } else if (sv.is_borrow_alias) {
+        const char *oname = (sv.borrow_owner_slot >= 0 && (size_t)sv.borrow_owner_slot < c->var_count)
+                            ? c->vars[sv.borrow_owner_slot].name
+                            : (sv.borrow_var_name ? sv.borrow_var_name : "?");
+        fprintf(stderr, "%s:%d: error: borrowed choice from '%s' must be bound with 'borrow(%s)'\n",
+                c->filename, s->line, oname, oname);
+        err_done(c, s->line);
+        bind_owner_slot = sv.borrow_owner_slot;
     }
 
     TypeSym *cs = sv.tsym;
@@ -2253,7 +2388,7 @@ static void check_choice_bind(Checker *c, Stmt *s, FlowState *fs) {
                         FieldDecl *fd = &vd->fields[b];
                         sc->binding_field_names[b] = arena_strdup(c->arena, fd->name);
                         sc->binding_types[b] = typeref_clone(c->arena, fd->type);
-                        sc->binding_is_reassign[b] = bind_or_reassign_choice_var(c, &cstate, sc->bindings[b], fd, &sv.subst, sc->line);
+                        sc->binding_is_reassign[b] = bind_or_reassign_choice_var(c, &cstate, sc->bindings[b], fd, &sv.subst, bind_owner_slot, sc->line);
                     }
                 }
             }
@@ -2295,7 +2430,7 @@ static void check_choice_bind(Checker *c, Stmt *s, FlowState *fs) {
     if (happy_vd && bc->binding_count == happy_vd->field_count) {
         for (size_t b = 0; b < happy_vd->field_count; b = b + 1) {
             FieldDecl *fd = &happy_vd->fields[b];
-            bc->binding_is_reassign[b] = bind_or_reassign_choice_var(c, fs, bc->bindings[b], fd, &sv.subst, bc->line);
+            bc->binding_is_reassign[b] = bind_or_reassign_choice_var(c, fs, bc->bindings[b], fd, &sv.subst, bind_owner_slot, bc->line);
         }
     }
     flow_grow(c, fs, c->var_count);
@@ -2845,6 +2980,17 @@ static void check_function(Checker *c, Decl *fd) {
         bool lin = is_type_linear(c, pd->type, false);
         int pidx = add_var_slot(c, &fs, pd->name, pd->type, lin, mask, VSTATE_LIVE, mask, pd->line);
         c->vars[pidx].is_borrowed = pd->is_borrow;
+        if (pd->borrow_owner) {
+            int ow = find_var_slot(c, pd->borrow_owner);
+            if (ow < 0 || !c->vars[ow].is_linear) {
+                fprintf(stderr, "%s:%d: error: unknown or non-linear owner parameter '%s' in borrow(%s)\n",
+                        c->filename, pd->line, pd->borrow_owner, pd->borrow_owner);
+                err_done(c, pd->line);
+            } else {
+                fs.slots[pidx].borrow_owner_slot = ow;
+                fs.slots[pidx].borrow_owner_version = fs.slots[ow].version;
+            }
+        }
         if (fd->borrow_param_idx >= 0 && i == (size_t)fd->borrow_param_idx) {
             c->cur_func_borrow_slot = pidx;
         }
@@ -2992,8 +3138,9 @@ static int ce_check_with_scratch(CeArena *arena, CeArena *scratch, Program *prog
                         fprintf(stderr, "%s:%d: error: return annotation 'borrow(%s)' in '%s' requires parameter '%s' to be declared 'borrow'\n",
                                 c.filename, d->line, bp, d->name, bp);
                         err_done(&c, d->line);
-                    } else if (d->type->pointer_depth == 0 && !d->type->is_slice) {
-                        fprintf(stderr, "%s:%d: error: 'borrow(%s)' return annotation in '%s' requires a pointer or slice return type\n",
+                    } else if (d->type->pointer_depth == 0 && !d->type->is_slice &&
+                               !is_type_linear(&c, d->type, d->returns_linear)) {
+                        fprintf(stderr, "%s:%d: error: 'borrow(%s)' return annotation in '%s' requires a pointer, slice, or linear return type\n",
                                 c.filename, d->line, bp, d->name);
                         err_done(&c, d->line);
                     } else {

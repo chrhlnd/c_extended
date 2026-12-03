@@ -888,6 +888,7 @@ static Stmt *parse_choice_bind(Parser *p) {
     }
     expect(p, TOK_RPAREN, "')' after variant bindings");
     expect(p, TOK_ASSIGN, "'=' after variant destructuring");
+    s->u.choice_bind.borrow_owner = parse_optional_borrow_owner(p);
     s->u.choice_bind.rhs = parse_expr(p);
     if (match(p, TOK_KW_ELSE)) {
         expect(p, TOK_LBRACE, "'{' after 'else'");
@@ -1193,8 +1194,19 @@ static Decl *parse_func_tail(Parser *p, const Token *start, bool is_extern, bool
                 ParamDecl pd = {0};
                 pd.line = peek(p)->line;
                 while (check(p, TOK_KW_BORROW) || check(p, TOK_KW_RESTRICT)) {
-                    if (match(p, TOK_KW_BORROW)) pd.is_borrow = true;
-                    else if (match(p, TOK_KW_RESTRICT)) pd.is_restrict = true;
+                    if (match(p, TOK_KW_BORROW)) {
+                        if (match(p, TOK_LPAREN)) {
+                            const Token *ow = peek(p);
+                            if (expect(p, TOK_IDENT, "owner parameter name in borrow(...)")) {
+                                pd.borrow_owner = ce_strdup(ow->text);
+                            }
+                            expect(p, TOK_RPAREN, "')' after borrow owner");
+                        } else {
+                            pd.is_borrow = true;
+                        }
+                    } else if (match(p, TOK_KW_RESTRICT)) {
+                        pd.is_restrict = true;
+                    }
                 }
                 pd.type = parse_type(p);
                 if (!parse_optional_fn_ptr(p, pd.type, &pd.name)) {
@@ -1218,11 +1230,11 @@ static Decl *parse_func_tail(Parser *p, const Token *start, bool is_extern, bool
 }
 
 static void parse_choice_or_fn_result(Parser *p, Program *prog, bool is_linear, bool is_compact,
-                                      bool is_extern, bool is_static, const Token *start) {
+                                      bool is_extern, bool is_static, char *borrow_ret_param, const Token *start) {
     expect(p, TOK_KW_CHOICE, "'choice'");
 
     /* Inline function-scoped result:
-     *   [extern|static] [compact] [linear] choice { ... } fn_name(params...) { ... }
+     *   [extern|static] [borrow(param)] [compact] [linear] choice { ... } fn_name(params...) { ... }
      */
     if (check(p, TOK_LBRACE)) {
         Decl *cd = new_decl(p, DECL_CHOICE, start);
@@ -1244,7 +1256,7 @@ static void parse_choice_or_fn_result(Parser *p, Program *prog, bool is_linear, 
         ret_ty->base_name = ce_strdup(cname);
 
         expect(p, TOK_LPAREN, "'(' after function name");
-        Decl *fd = parse_func_tail(p, fn_tok, is_extern, is_static, is_linear, NULL, ret_ty, fn_tok->text);
+        Decl *fd = parse_func_tail(p, fn_tok, is_extern, is_static, is_linear, borrow_ret_param, ret_ty, fn_tok->text);
         DA_PUSH(prog->decls, prog->count, prog->cap, fd);
         return;
     }
@@ -1522,7 +1534,7 @@ static void parse_decl(Parser *p, Program *prog) {
             return;
         }
         if (check(p, TOK_KW_CHOICE)) {
-            parse_choice_or_fn_result(p, prog, is_linear, is_compact, false, false, t);
+            parse_choice_or_fn_result(p, prog, is_linear, is_compact, false, false, NULL, t);
             return;
         }
         parse_error(p, peek(p), "'struct' or 'choice' after 'linear'/'compact'");
@@ -1537,7 +1549,7 @@ static void parse_decl(Parser *p, Program *prog) {
     }
 
     if (check(p, TOK_KW_CHOICE)) {
-        parse_choice_or_fn_result(p, prog, false, false, false, false, t);
+        parse_choice_or_fn_result(p, prog, false, false, false, false, NULL, t);
         return;
     }
 
@@ -1582,7 +1594,7 @@ static void parse_decl(Parser *p, Program *prog) {
             return;
         }
         if (check(p, TOK_KW_CHOICE)) {
-            parse_choice_or_fn_result(p, prog, ext_linear, ext_compact, true, false, t);
+            parse_choice_or_fn_result(p, prog, ext_linear, ext_compact, true, false, NULL, t);
             return;
         }
         returns_linear = ext_linear;
@@ -1596,7 +1608,7 @@ static void parse_decl(Parser *p, Program *prog) {
             if (match(p, TOK_KW_COMPACT)) st_compact = true;
         }
         if (check(p, TOK_KW_CHOICE)) {
-            parse_choice_or_fn_result(p, prog, st_linear, st_compact, false, true, t);
+            parse_choice_or_fn_result(p, prog, st_linear, st_compact, false, true, NULL, t);
             return;
         }
         returns_linear = st_linear;
@@ -1609,6 +1621,17 @@ static void parse_decl(Parser *p, Program *prog) {
             borrow_ret_param = ce_strdup(bp->text);
         }
         expect(p, TOK_RPAREN, "')' after borrow parameter name");
+        bool br_linear = false;
+        bool br_compact = false;
+        while (check(p, TOK_KW_LINEAR) || check(p, TOK_KW_COMPACT)) {
+            if (match(p, TOK_KW_LINEAR)) br_linear = true;
+            if (match(p, TOK_KW_COMPACT)) br_compact = true;
+        }
+        if (check(p, TOK_KW_CHOICE)) {
+            parse_choice_or_fn_result(p, prog, br_linear, br_compact, is_extern, is_static, borrow_ret_param, t);
+            return;
+        }
+        if (br_linear) returns_linear = true;
     }
 
     /* Function or global variable */

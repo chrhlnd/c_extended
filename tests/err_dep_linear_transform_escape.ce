@@ -1,0 +1,31 @@
+#include <stddef.h>
+
+linear struct Arena {
+    char *base;
+    size_t cap;
+};
+
+linear struct Block<Raw, Ready> {
+    char *ptr;
+    size_t len;
+};
+
+borrow(a) Block<Raw> alloc_blk(borrow Arena a, size_t n) {
+    return Block<Raw> { .ptr = a.base, .len = n };
+}
+
+Block<Ready> upgrade_blk(Block<Raw> b) {
+    return transition(b, Block<Ready>);
+}
+
+void free_blk(Block<Ready> b) { forget(b); }
+void destroy_arena(Arena a) { forget(a); }
+
+int main(void) {
+    linear Arena a = Arena { .base = (char *)0, .cap = 64 };
+    defer destroy_arena(a);
+    linear Block<Raw> b = borrow(a) alloc_blk(a, 16);
+    linear Block<Ready> b2 = upgrade_blk(b);
+    free_blk(b2);
+    return 0;
+}
