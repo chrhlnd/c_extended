@@ -1700,6 +1700,13 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                             res.state_mask = resolve_state_mask(c, fd->type, fts, fd->line);
                             res.var_idx = idx;
                             res.field_idx = fidx;
+                            if (fs->slots[idx].borrow_owner_slot >= 0) {
+                                check_borrow_alias_liveness(c, idx, fs, e->line);
+                                res.is_borrow_alias = true;
+                                res.borrow_from_borrow = true;
+                                res.borrow_owner_slot = fs->slots[idx].borrow_owner_slot;
+                                res.borrow_var_name = v->name;
+                            }
                             return res;
                         }
                     }
@@ -1940,7 +1947,9 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                     check_error(c, e->line, "cloned value can only initialize a field of a linear struct or choice");
                 }
                 if (fv.is_borrow_alias) {
-                    if (cs->is_linear && fv.borrow_owner_slot >= 0) {
+                    bool field_accepts_borrow = cs->is_linear && target_fd &&
+                                                (is_type_linear(c, target_fd->type, false) || target_fd->is_borrow);
+                    if (field_accepts_borrow && fv.borrow_owner_slot >= 0) {
                         if (lit_borrow_owner < 0) {
                             lit_borrow_owner = fv.borrow_owner_slot;
                             lit_borrow_from_borrow = fv.borrow_from_borrow;
@@ -2143,7 +2152,7 @@ static void check_choice_switch(Checker *c, Stmt *s, ExprVal *sv, FlowState *fs)
                         int bidx = add_var_slot(c, &cstate, sc->bindings[b], fd->type, flin, false,
                                                 fmask, VSTATE_LIVE, fmask, sc->line);
                         if (sv->is_borrow_alias && sv->borrow_owner_slot >= 0 &&
-                            (flin || fd->type->pointer_depth > 0 || fd->type->is_slice)) {
+                            (flin || fd->is_borrow)) {
                             cstate.slots[bidx].borrow_owner_slot = sv->borrow_owner_slot;
                             cstate.slots[bidx].borrow_owner_version = cstate.slots[sv->borrow_owner_slot].version;
                         }
@@ -2229,7 +2238,7 @@ static bool bind_or_reassign_choice_var(Checker *c, FlowState *fs, const char *n
         resolve_state_mask(c, fd->type, fts, fd->line),
         subst);
     bool flin = is_type_linear(c, fd->type, false);
-    bool apply_borrow = (borrow_owner_slot >= 0) && (flin || fd->type->pointer_depth > 0 || fd->type->is_slice);
+    bool apply_borrow = (borrow_owner_slot >= 0) && (flin || fd->is_borrow);
 
     int existing = find_var_slot(c, name);
     if (existing >= 0 && types_same_c_type(c->vars[existing].type, fd->type)) {

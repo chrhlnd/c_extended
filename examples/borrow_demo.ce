@@ -45,20 +45,26 @@ static void print_slice(const char *s) {
     printf("Buffer says: '%s'\n", s);
 }
 
-/* Dependent linear resource tied to Buf<Open> (Issue #13) */
+/* Dependent linear resource tied to Buf<Open> (Issue #13, #15, #16) */
 linear struct Block {
     char *ptr;
     size_t len;
 };
 
+struct BlockPair {
+    linear Block a;
+    linear Block b;
+};
+
 borrow(b) linear choice {
-    Ok  { Block blk; };
-    Oom {};
+    Ok    { Block blk; borrow []char view; };
+    Error { const char *msg; };
 }
 block_slice(borrow Buf<Open> b, size_t n) {
-    if (n > b.cap) return Oom {};
+    if (n > b.cap) return Error { .msg = "block_slice: out of bounds" };
+    char *p = borrow(b) b.data;
     linear Block blk = borrow(b) Block { .ptr = b.data, .len = n };
-    return Ok { .blk = blk };
+    return Ok { .blk = blk, .view = span_from(p, n) };
 }
 
 size_t block_len(borrow Block blk) {
@@ -68,6 +74,26 @@ size_t block_len(borrow Block blk) {
 void block_free(borrow Buf<Open> b, borrow(b) Block blk) {
     (void)b.cap;
     forget(blk);
+}
+
+/* Issue #15: linear fields of a borrow(b) composite struct inherit borrow(b) */
+void block_pair_free(borrow Buf<Open> b, borrow(b) BlockPair pair) {
+    block_free(b, pair.a);
+    block_free(b, pair.b);
+}
+
+/* Issue #16: Error { const char *msg } is untainted and can be forwarded out */
+choice {
+    Ok    { size_t len; };
+    Error { const char *msg; };
+}
+try_measure_block(borrow Buf<Open> b, size_t n) {
+    Ok(blk, view) = borrow(b) block_slice(b, n) else {
+        case Error(msg): return Error { .msg = msg };
+    };
+    size_t len = view.len;
+    block_free(b, blk);
+    return Ok { .len = len };
 }
 
 boundary int main(void) {
@@ -110,12 +136,33 @@ boundary int main(void) {
     }
 
     /* Dependent linear resource: Block owned by BufOwner (must die before owner) */
-    Ok(blk) = borrow(owner) block_slice(owner, 8) else {
-        case Oom:
+    Ok(blk, view) = borrow(owner) block_slice(owner, 8) else {
+        case Error(msg):
+            printf("slice error: %s\n", msg);
             return 1;
     };
     defer block_free(owner, blk);
-    printf("dependent block len=%zu\n", block_len(blk));
+    printf("dependent block len=%zu view=%zu\n", block_len(blk), view.len);
+
+    /* Issue #15: composite struct of dependent linear fields */
+    Ok(b1, v1) = borrow(owner) block_slice(owner, 4) else {
+        case Error(msg): (void)msg; return 1;
+    };
+    (void)v1;
+    Ok(b2, v2) = borrow(owner) block_slice(owner, 4) else {
+        case Error(msg): (void)msg; block_free(owner, b1); return 1;
+    };
+    (void)v2;
+    linear BlockPair pair = borrow(owner) BlockPair { .a = b1, .b = b2 };
+    block_pair_free(owner, pair);
+
+    /* Issue #16: forwarding untainted Error(msg) from borrow(owner) linear choice */
+    Ok(mlen) = try_measure_block(owner, 8) else {
+        case Error(msg):
+            printf("measure error: %s\n", msg);
+            return 1;
+    };
+    printf("measured block len=%zu\n", mlen);
 
     return 0;
 }

@@ -1,0 +1,32 @@
+#include <stddef.h>
+
+linear struct Arena {
+    char *base;
+    size_t cap;
+};
+
+linear struct Block {
+    char *ptr;
+    size_t len;
+};
+
+borrow(a) linear choice {
+    Ok    { Block blk; };
+    Error { const char *msg; };
+}
+bad_choice(borrow Arena a) {
+    return Error { .msg = a.base };
+}
+
+void free_blk(Block b) { forget(b); }
+void destroy_arena(Arena a) { forget(a); }
+
+boundary int main(void) {
+    linear Arena a = Arena { .base = (char *)0, .cap = 64 };
+    defer destroy_arena(a);
+    Ok(blk) = borrow(a) bad_choice(a) else {
+        case Error(msg): (void)msg; return 1;
+    };
+    free_blk(blk);
+    return 0;
+}

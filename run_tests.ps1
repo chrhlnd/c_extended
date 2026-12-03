@@ -246,7 +246,10 @@ $negTests = @(
     @{ File = "tests/err_dep_linear_owner_dies_first.ce";  Expect = "cannot consume 'a' while dependent linear variable 'blk' is still live" },
     @{ File = "tests/err_dep_linear_missing_borrow.ce";    Expect = "borrowed choice from 'a' must be bound with 'borrow(a)'" },
     @{ File = "tests/err_dep_linear_wrong_owner.ce";       Expect = "argument 2 in call to 'free_blk' must be borrowed from 'a2'" },
-    @{ File = "tests/err_dep_linear_transform_escape.ce";  Expect = "borrowed value from 'a' must be bound with 'borrow(a)'" }
+    @{ File = "tests/err_dep_linear_transform_escape.ce";  Expect = "borrowed value from 'a' must be bound with 'borrow(a)'" },
+    @{ File = "tests/err_dep_linear_field_wrong_owner.ce"; Expect = "argument 2 in call to 'free_blk' must be borrowed from 'a2'" },
+    @{ File = "tests/err_borrow_choice_field_escape.ce";   Expect = "cannot store borrowed variable 'a' in choice literal" },
+    @{ File = "tests/err_borrow_choice_borrow_field_escape.ce"; Expect = "cannot return borrowed variable 'view'" }
 )
 
 $ErrorActionPreference = "Continue"

@@ -1084,7 +1084,10 @@ static void parse_choice_variants(Parser *p, Decl *d) {
         if (expect(p, TOK_IDENT, "variant name")) vd.name = arena_strdup(p->arena, vn->text);
         if (match(p, TOK_LBRACE)) {
             while (!check(p, TOK_RBRACE) && !check(p, TOK_EOF)) {
-                FieldDecl fd = { .type = NULL, .name = NULL, .line = peek(p)->line };
+                FieldDecl fd = { .type = NULL, .name = NULL, .is_linear_decl = false, .is_borrow = false, .line = peek(p)->line };
+                if (match(p, TOK_KW_BORROW)) {
+                    fd.is_borrow = true;
+                }
                 fd.type = parse_type(p);
                 const Token *fn = peek(p);
                 if (expect(p, TOK_IDENT, "variant field name")) fd.name = arena_strdup(p->arena, fn->text);

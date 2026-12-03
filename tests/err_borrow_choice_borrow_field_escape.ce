@@ -1,0 +1,41 @@
+#include <stddef.h>
+
+linear struct Arena {
+    char *base;
+    size_t cap;
+};
+
+linear struct Block {
+    char *ptr;
+    size_t len;
+};
+
+borrow(a) linear choice {
+    Ok    { Block blk; borrow []char view; };
+    Error { const char *msg; };
+}
+map_blk(borrow Arena a, size_t n) {
+    if (n > a.cap) return Error { .msg = "oom" };
+    char *p = borrow(a) a.base;
+    linear Block blk = borrow(a) Block { .ptr = a.base, .len = n };
+    return Ok { .blk = blk, .view = span_from(p, n) };
+}
+
+void free_blk(borrow Arena a, borrow(a) Block b) { (void)a.cap; forget(b); }
+void destroy_arena(Arena a) { forget(a); }
+
+boundary []char leak_view(borrow Arena a) {
+    Ok(blk, view) = borrow(a) map_blk(a, 8) else {
+        case Error(msg): (void)msg; return span_from((char *)0, 0);
+    };
+    free_blk(a, blk);
+    return view;
+}
+
+int main(void) {
+    linear Arena a = Arena { .base = (char *)0, .cap = 64 };
+    defer destroy_arena(a);
+    []char v = leak_view(a);
+    (void)v;
+    return 0;
+}

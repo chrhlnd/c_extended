@@ -430,6 +430,7 @@ typedef struct {
     TypeRef *type;
     char *name;
     bool is_linear_decl; /* true for: linear T field; in struct */
+    bool is_borrow;      /* true for: borrow T field; in choice variant */
     int line;
 } FieldDecl;
 

@@ -1153,6 +1153,9 @@ static void parse_choice_variants(Parser *p, Decl *d) {
             while (!check(p, TOK_RBRACE) && !check(p, TOK_EOF)) {
                 FieldDecl fd = {0};
                 fd.line = peek(p)->line;
+                if (match(p, TOK_KW_BORROW)) {
+                    fd.is_borrow = true;
+                }
                 fd.type = parse_type(p);
                 const Token *fn = peek(p);
                 if (expect(p, TOK_IDENT, "variant field name")) {
