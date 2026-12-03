@@ -288,5 +288,6 @@ powershell -ExecutionPolicy Bypass -File .\profile_bench.ps1
 - `profile_bench.ps1` & `profile_report.md` — C11 vs self-hosted CE benchmark harness and latest performance/memory/binary-size report
 - `editors/vscode/` — VS Code TextMate syntax highlighting extension for `.ce`/`.ceh` + `build_vsix.ps1`
 - `COMMANDS.md` — Agent & contributor procedures (`feature`, `verify`, `sync`, `release`)
+- `SANITIZE.md` — Guide for running `-fanalyzer`, ASan/UBSan/TSan, CBMC, Frama-C, and `libFuzzer` on emitted C99
 - `Tasks.md` — Roadmap and design notes
 - `LICENSE` — zlib License

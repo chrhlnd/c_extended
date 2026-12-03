@@ -12,6 +12,7 @@ Emits clean, dependency-free C99 (`-Wall -Wextra -Werror`) with `#line` directiv
 - `tests/` — 71 negative static-checker tests demonstrating every compile-time error check
 - `run_tests.ps1` — Full 85-test verification suite (`powershell -ExecutionPolicy Bypass -File .\run_tests.ps1 -CeExe .\bin\ce.exe`)
 - `README.md` — This SDK reference
+- `SANITIZE.md` — Guide for running `-fanalyzer`, ASan/UBSan/TSan, CBMC, Frama-C, and `libFuzzer` on emitted C99
 - `LICENSE` — zlib License
 
 ## Quick Start
