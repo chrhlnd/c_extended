@@ -4,6 +4,29 @@ Short procedures for recurring workflows in `c_extended`.
 
 ---
 
+## `feature` / `implement feature`
+
+Standard workflow for adding or changing a language/checker feature:
+
+1. **Track in an issue (optional/when requested):** Open a GitHub issue (`gh issue create`) capturing the syntax, rules, and edge cases before editing code.
+2. **Implement in Stage-0 (`src/`) first:**
+   - Update `src/ce.h`, `src/lexer.c`, `src/parser.c`, `src/checker.c`, and/or `src/codegen.c`.
+   - Build Stage-0 directly to verify clean C11 compilation (`-Wall -Wextra -Werror`):
+     ```powershell
+     gcc -std=c11 -Wall -Wextra -Werror -O2 -o build/ce_stage0.exe src/lexer.c src/parser.c src/checker.c src/codegen.c src/main.c
+     ```
+3. **Mirror in Stage-2 (`selfhost/`):**
+   - Apply the exact same changes to `selfhost/ast.ce`, `selfhost/lexer.ce`, `selfhost/parser.ce`, `selfhost/checker.ce`, and/or `selfhost/codegen.ce`.
+   - *Bootstrap note:* `selfhost/` is compiled by `build/ce_stage0.exe` (Stage-1) and then by `build/ce_stage1.exe` (Stage-2), so Stage-0 must support any new syntax **before** using that syntax inside `selfhost/` itself.
+4. **Update syntax highlighting (if adding keywords/built-ins):**
+   - Add new keywords/built-ins to `editors/vscode/syntaxes/ce.tmLanguage.json`.
+5. **Add tests:**
+   - Add positive coverage to an appropriate demo in `examples/`.
+   - Add negative static-checker tests (`tests/err_*.ce`) and register them in `run_tests.ps1`.
+6. **Verify full 3-stage bootstrap & test parity:** Run the `verify` procedure below (`mingw32-make clean; mingw32-make`, then `run_tests.ps1` on both `.\build\ce_stage0.exe` and `.\ce.exe`).
+
+---
+
 ## `verify` / `bootstrap`
 
 Whenever compiler code in `src/` or `selfhost/` changes, mirror the change in **both** compilers and verify fixed-point parity:
