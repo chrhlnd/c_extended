@@ -51,6 +51,8 @@ typedef enum {
     TOK_KW_EXTERN,
     TOK_KW_STATIC,
     TOK_KW_CONST,
+    TOK_KW_VOLATILE,
+    TOK_KW_ASM,
     TOK_KW_VOID,
     TOK_KW_IF,
     TOK_KW_ELSE,
@@ -159,14 +161,16 @@ TokenList ce_lex(const char *src, const char *filename, int *err_count);
 typedef struct {
     char *base_name;       /* e.g. "int", "size_t", "Socket", "FILE" */
     bool is_const;
+    bool is_volatile;
     bool is_struct_kw;     /* written with 'struct Foo' */
     bool is_slice;         /* written as []T or const []T */
     int pointer_depth;     /* number of '*' */
     bool is_array;
     char *array_size_expr; /* optional raw text for fixed array size */
 
-    /* Function pointer type: Ret (*name)(params) */
+    /* Function pointer type: Ret ([call_conv] *name)(params) */
     bool is_fn_ptr;
+    char *fn_ptr_call_conv;/* optional calling convention e.g. WINAPI / __stdcall */
     char *fn_ptr_params;   /* raw C parameter list text */
 
     /* Typestate arguments: e.g. Socket<Connected | WriteClosed> or Socket<_> */
@@ -197,6 +201,7 @@ typedef enum {
     EXPR_SLICE_OP,    /* a[start..end] or a[start..] */
     EXPR_CAST,        /* (Type)expr */
     EXPR_SIZEOF,      /* sizeof(Type) or sizeof(expr) */
+    EXPR_VA_ARG,      /* va_arg(ap, Type) */
     EXPR_STRUCT_LIT,  /* (Type){ .f = v, ... } or { .f = v, ... } */
     EXPR_CHOICE_LIT,  /* Choice::Variant { .f = v, ... } */
     EXPR_TRANSITION,  /* transition(expr, Type<State>) */
@@ -266,6 +271,10 @@ struct Expr {
             Expr *operand;
         } sizeof_e;
         struct {
+            Expr *ap;
+            TypeRef *type;
+        } va_arg_e;
+        struct {
             TypeRef *type; /* NULL for bare initializer list { ... } */
             FieldInit *inits;
             size_t init_count;
@@ -312,6 +321,7 @@ typedef enum {
     STMT_DEFER,
     STMT_CANCEL,
     STMT_FORGET,
+    STMT_ASM,
     STMT_EMPTY
 } StmtKind;
 
@@ -358,6 +368,8 @@ struct Stmt {
             Expr *init; /* may be NULL */
             char *borrow_owner; /* non-NULL for: T x = borrow(owner) expr; */
             bool is_linear_decl; /* true for: linear T x = ...; */
+            char *prefix_attrs; /* optional __attribute__((...)) / __declspec(...) */
+            char *suffix_attrs; /* optional trailing attributes */
         } var_decl;
         struct {
             Stmt **decls;
@@ -420,6 +432,9 @@ struct Stmt {
         struct {
             Expr *target;
         } forget_s;
+        struct {
+            char *code;
+        } asm_s;
     } u;
 };
 
@@ -431,6 +446,7 @@ typedef struct {
     char *name;
     bool is_linear_decl; /* true for: linear T field; in struct */
     bool is_borrow;      /* true for: borrow T field; in choice variant */
+    char *attrs;         /* optional __attribute__((...)) / __declspec(...) */
     int line;
 } FieldDecl;
 
@@ -449,12 +465,14 @@ typedef struct {
     bool is_restrict;
     bool is_linear_decl; /* true for: linear T param (consuming linear param) */
     char *borrow_owner; /* non-NULL for: borrow(owner_param) LinearType x */
+    char *attrs;        /* optional __attribute__((...)) */
     int line;
 } ParamDecl;
 
 typedef enum {
     DECL_PREPROC,
     DECL_IMPORT,
+    DECL_ASM,
     DECL_EXTERN_TYPE,
     DECL_STRUCT,
     DECL_CHOICE,
@@ -473,6 +491,7 @@ typedef struct {
     union {
         char *preproc;     /* DECL_PREPROC */
         char *import_path; /* DECL_IMPORT */
+        char *asm_code;    /* DECL_ASM */
         struct {
             char *name;
             bool is_linear;
@@ -485,6 +504,8 @@ typedef struct {
             bool is_linear;
             bool is_compact;
             bool is_typedef;
+            char *pre_attrs;  /* e.g. struct __attribute__((packed)) Foo */
+            char *post_attrs; /* e.g. struct Foo { ... } __attribute__((aligned(16))) */
             char **states;
             size_t state_count;
             size_t state_cap;
@@ -514,8 +535,12 @@ typedef struct {
         struct {
             bool is_extern;
             bool is_static;
+            bool is_inline;
             bool is_boundary;
             bool returns_linear; /* e.g. extern linear FILE* fopen(...) */
+            char *prefix_attrs;  /* e.g. __declspec(dllexport) __attribute__((noinline)) */
+            char *call_conv;     /* e.g. WINAPI / CALLBACK / __stdcall / __attribute__((ms_abi)) */
+            char *suffix_attrs;  /* e.g. __attribute__((noreturn)) after ')' */
             TypeRef *ret_type;
             char *name;
             char *borrow_ret_param; /* non-NULL for: borrow(param) T fn(...) */
@@ -529,6 +554,8 @@ typedef struct {
         struct {
             bool is_extern;
             bool is_static;
+            char *prefix_attrs;
+            char *suffix_attrs;
             TypeRef *type;
             char *name;
             Expr *init;

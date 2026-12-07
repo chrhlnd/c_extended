@@ -1,0 +1,145 @@
+/*
+ * c99_passthrough_demo.ce
+ * Demonstrates C99/GCC/Win32 passthrough constructs (Issue #18):
+ *   1. Wide string & character literals (L"...", L'x')
+ *   2. volatile type qualifier (structs, globals, params, locals, casts)
+ *   3. GCC/Clang __attribute__((...)), __declspec(...), calling conventions (WINAPI/CALLBACK/__stdcall)
+ *   4. Inline assembly (__asm__ / __asm__ volatile (...))
+ *   5. Scientific-notation float literals (1e9, 1e-3, 1.5e+2f, .5e2)
+ *   6. Variadic function definitions (... / va_list / va_start / va_arg / va_end)
+ */
+
+#include <stdarg.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <wchar.h>
+
+#ifndef WINAPI
+#define WINAPI __stdcall
+#endif
+
+extern int printf(const char *fmt, ...);
+extern int vsnprintf(char *buf, size_t n, const char *fmt, va_list ap);
+extern int strcmp(const char *a, const char *b);
+extern size_t wcslen(const wchar_t *s);
+
+/* 2. volatile in struct fields and globals */
+struct RingBuf {
+    volatile int32_t head;
+    volatile int64_t *tail_ptr;
+};
+
+static volatile int32_t g_counter = 0;
+
+/* 3. __attribute__((packed)), __attribute__((aligned(...))), calling conventions */
+struct __attribute__((packed)) PackedHdr {
+    uint8_t tag;
+    uint32_t len;
+};
+
+struct AlignedSlot {
+    uint64_t a;
+    uint64_t b;
+} __attribute__((aligned(16)));
+
+typedef int (WINAPI *MathCb)(int, int);
+
+static __attribute__((noinline)) int add_noinline(int a, int b) {
+    return a + b;
+}
+
+static int __attribute__((ms_abi)) sub_ms_abi(int a, int b) {
+    return a - b;
+}
+
+static int WINAPI mul_cb(int a, int b) {
+    return a * b;
+}
+
+static int trailing_attr_fn(int x, int unused_param) __attribute__((noinline));
+
+static int trailing_attr_fn(int x, int unused_param __attribute__((unused))) {
+    return x * 2;
+}
+
+static inline int32_t load_volatile(const volatile int32_t *p) {
+    return *p;
+}
+
+static void store_volatile(volatile int32_t *p, int32_t v) {
+    *p = v;
+}
+
+/* 6. Variadic CE function definitions */
+static int sum_ints(int count, ...) {
+    va_list ap;
+    va_start(ap, count);
+    int total = 0;
+    for (int i = 0; i < count; i++) {
+        total += va_arg(ap, int);
+    }
+    va_end(ap);
+    return total;
+}
+
+static int fmt_buf(char *dst, size_t n, const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    int written = vsnprintf(dst, n, fmt, ap);
+    va_end(ap);
+    return written;
+}
+
+int main(void) {
+    /* 1. Wide string & char literals (+ adjacent literal concatenation) */
+    const wchar_t *ws = L"Hello, " L"Win32!";
+    wchar_t wc = L'W';
+    if (wcslen(ws) != 13 || ws[0] != L'H' || ws[7] != wc) return 1;
+
+    /* 2. volatile qualifier in locals, structs, globals, params, casts */
+    volatile int64_t tail_val = 99;
+    struct RingBuf rb = { .head = 1, .tail_ptr = &tail_val };
+    store_volatile((volatile int32_t *)&g_counter, 7);
+    if (load_volatile(&g_counter) != 7 || rb.head != 1 || *rb.tail_ptr != 99) return 2;
+
+    /* 3. __attribute__, packed/aligned, calling conventions, fn ptr */
+    if (sizeof(struct PackedHdr) != 5) return 3;
+    __attribute__((aligned(16))) uint8_t aligned_buf[16];
+    aligned_buf[0] = 42;
+    MathCb cb = mul_cb;
+    if (add_noinline(3, 4) != 7) return 4;
+    if (sub_ms_abi(10, 3) != 7) return 5;
+    if (cb(6, 7) != 42) return 6;
+    if (trailing_attr_fn(21, 0) != 42) return 7;
+    if (aligned_buf[0] != 42) return 8;
+
+    /* 4. Inline assembly (__asm__ volatile) */
+    uint64_t asm_out = 0;
+    uint64_t asm_in = 10;
+    __asm__ volatile ("" ::: "memory");
+    __asm__ volatile ("movq $32, %0; addq %1, %0" : "=&r"(asm_out) : "r"(asm_in) : "cc", "memory");
+    if (asm_out != 42) return 9;
+
+    /* 5. Scientific-notation float literals */
+    double ns = 1e9;
+    double ms = 1e-3;
+    float f = 1.5e+2f;
+    double half = .5e2;
+    if (ns != 1000000000.0) return 10;
+    if (ms < 0.0009 || ms > 0.0011) return 11;
+    if (f != 150.0f || half != 50.0) return 12;
+
+    /* 6. Variadic functions */
+    int s = sum_ints(4, 10, 20, 30, 40);
+    if (s != 100) return 13;
+    char msg[64];
+    int n = fmt_buf(msg, sizeof(msg), "sum=%d asm=%llu", s, (unsigned long long)asm_out);
+    if (n <= 0 || strcmp(msg, "sum=100 asm=42") != 0) return 14;
+
+    printf("c99_passthrough_demo OK: %s wlen=%zu packed=%zu\n",
+           msg, wcslen(ws), sizeof(struct PackedHdr));
+    return 0;
+}

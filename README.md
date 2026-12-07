@@ -218,7 +218,7 @@ Distilled from wrapping real C APIs (such as SDL3 GPU/audio/windowing in `ce_sdl
 - **Keywords:** `linear`, `choice`, `boundary`, `import`, `defer`, `cancel`, `forget`, `transition`, `borrow`, `compact`, `restrict` (plus contextual `extern [linear] type Name[<S1, S2>];`)
 - **Built-ins:** `span_str(lit)`, `span_array(arr)`, `span_from(ptr, len)`, `clone(owner.field)` (requires `forget(owner)`), types `[]T` / `const []T`, sub-slice `s[a..b]` / `s[a..]` / `s[..b]`
 - **Typestate Syntax:** `<S1, S2>` on decls, `<S1 | S2>` union states, `<?var>` state-preserving polymorphism, `<_>` wildcard sink, `<fn>.Result` for inline function-scoped choices
-- **C99 Interop:** `#include` / `#define` / `#ifdef` passthrough, `extern` prototypes for C stdlib/OS APIs, `do/while`, bitwise/modulo assignments, multi-variable declarations, function pointers, forward `typedef struct Foo Foo;`
+- **C99 Interop:** `#include` / `#define` / `#ifdef` passthrough, `extern` prototypes for C stdlib/OS APIs, `volatile`, `inline`, wide/UTF string & char literals (`L"..."`, `L'x'`), scientific-notation float literals (`1e9`, `1e-3`), GCC/Clang/MSVC attributes & calling conventions (`__attribute__((...))`, `__declspec(...)`, `WINAPI`/`CALLBACK`/`__stdcall`), inline assembly (`__asm__ [volatile] (...)`), variadic CE definitions (`...`, `va_list`, `va_start`/`va_arg`/`va_copy`/`va_end`), `do/while`, bitwise/modulo assignments, multi-variable declarations, function pointers, forward `typedef struct Foo Foo;`
 
 ---
 
@@ -253,7 +253,7 @@ mingw32-make stage0
 # Transpile-only to inspect generated C99 (+ sibling .h header, write-if-changed)
 .\ce.exe examples/winsock_demo.ce -o build/winsock_demo.c
 
-# Run the full 93-test suite (14 end-to-end runnable/build tests + 79 negative checker tests)
+# Run the full 94-test suite (15 end-to-end runnable/build tests + 79 negative checker tests)
 powershell -ExecutionPolicy Bypass -File .\run_tests.ps1
 # (Optional: test a specific binary via -CeExe .\build\ce_stage0.exe)
 

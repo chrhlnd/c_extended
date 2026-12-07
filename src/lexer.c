@@ -65,6 +65,11 @@ static TokenKind lookup_keyword(const char *s, size_t len) {
         {"extern",     TOK_KW_EXTERN},
         {"static",     TOK_KW_STATIC},
         {"const",      TOK_KW_CONST},
+        {"volatile",   TOK_KW_VOLATILE},
+        {"__volatile__", TOK_KW_VOLATILE},
+        {"__asm__",    TOK_KW_ASM},
+        {"__asm",      TOK_KW_ASM},
+        {"asm",        TOK_KW_ASM},
         {"void",       TOK_KW_VOID},
         {"if",         TOK_KW_IF},
         {"else",       TOK_KW_ELSE},
@@ -205,6 +210,38 @@ TokenList ce_lex(const char *src, const char *filename, int *err_count) {
         int start_line = line;
         int start_col = col;
 
+        /* Wide / UTF string & char literals: L"...", L'...', u"...", U"...", u8"..." */
+        if (((c == 'L' || c == 'u' || c == 'U') && i + 1 < len && (src[i + 1] == '"' || src[i + 1] == '\'')) ||
+            (c == 'u' && i + 2 < len && src[i + 1] == '8' && src[i + 2] == '"')) {
+            size_t start = i;
+            size_t prefix_len = (c == 'u' && i + 2 < len && src[i + 1] == '8' && src[i + 2] == '"') ? 2 : 1;
+            char quote = src[i + prefix_len];
+            i += prefix_len + 1;
+            col += (int)(prefix_len + 1);
+            while (i < len && src[i] != quote) {
+                if (src[i] == '\\' && i + 1 < len) {
+                    i += 2;
+                    col += 2;
+                    continue;
+                }
+                if (src[i] == '\n') {
+                    fprintf(stderr, "%s:%d:%d: error: unterminated %s literal\n",
+                            filename, start_line, start_col, quote == '"' ? "string" : "char");
+                    (*err_count)++;
+                    break;
+                }
+                i++;
+                col++;
+            }
+            if (i < len && src[i] == quote) {
+                i++;
+                col++;
+            }
+            push_tok(&list, quote == '"' ? TOK_STR_LIT : TOK_CHAR_LIT,
+                     src + start, i - start, start_line, start_col);
+            continue;
+        }
+
         /* Identifiers & keywords */
         if (isalpha((unsigned char)c) || c == '_') {
             size_t start = i;
@@ -217,8 +254,9 @@ TokenList ce_lex(const char *src, const char *filename, int *err_count) {
             continue;
         }
 
-        /* Numbers */
-        if (isdigit((unsigned char)c)) {
+        /* Numbers (decimal, hex, float with optional scientific exponent) */
+        if (isdigit((unsigned char)c) ||
+            (c == '.' && i + 1 < len && isdigit((unsigned char)src[i + 1]))) {
             size_t start = i;
             bool is_float = false;
             if (c == '0' && i + 1 < len && (src[i + 1] == 'x' || src[i + 1] == 'X')) {
@@ -228,18 +266,63 @@ TokenList ce_lex(const char *src, const char *filename, int *err_count) {
                     i++;
                     col++;
                 }
-            } else {
-                while (i < len && isdigit((unsigned char)src[i])) {
+                if (i < len && src[i] == '.' && i + 1 < len && isxdigit((unsigned char)src[i + 1])) {
+                    is_float = true;
                     i++;
                     col++;
+                    while (i < len && isxdigit((unsigned char)src[i])) {
+                        i++;
+                        col++;
+                    }
                 }
-                if (i < len && src[i] == '.' && i + 1 < len && isdigit((unsigned char)src[i + 1])) {
+                if (i < len && (src[i] == 'p' || src[i] == 'P')) {
+                    size_t ep = i + 1;
+                    if (ep < len && (src[ep] == '+' || src[ep] == '-')) ep++;
+                    if (ep < len && isdigit((unsigned char)src[ep])) {
+                        is_float = true;
+                        col += (int)(ep - i);
+                        i = ep;
+                        while (i < len && isdigit((unsigned char)src[i])) {
+                            i++;
+                            col++;
+                        }
+                    }
+                }
+            } else {
+                if (c == '.') {
                     is_float = true;
                     i++;
                     col++;
                     while (i < len && isdigit((unsigned char)src[i])) {
                         i++;
                         col++;
+                    }
+                } else {
+                    while (i < len && isdigit((unsigned char)src[i])) {
+                        i++;
+                        col++;
+                    }
+                    if (i < len && src[i] == '.' && i + 1 < len && isdigit((unsigned char)src[i + 1])) {
+                        is_float = true;
+                        i++;
+                        col++;
+                        while (i < len && isdigit((unsigned char)src[i])) {
+                            i++;
+                            col++;
+                        }
+                    }
+                }
+                if (i < len && (src[i] == 'e' || src[i] == 'E')) {
+                    size_t ep = i + 1;
+                    if (ep < len && (src[ep] == '+' || src[ep] == '-')) ep++;
+                    if (ep < len && isdigit((unsigned char)src[ep])) {
+                        is_float = true;
+                        col += (int)(ep - i);
+                        i = ep;
+                        while (i < len && isdigit((unsigned char)src[i])) {
+                            i++;
+                            col++;
+                        }
                     }
                 }
             }

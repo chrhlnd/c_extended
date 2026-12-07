@@ -51,7 +51,7 @@
     },
     "strings": {
       "name": "string.quoted.double.ce",
-      "begin": "\"",
+      "begin": "(?:L|u8|u|U)?\"",
       "end": "\"",
       "patterns": [
         {
@@ -62,7 +62,7 @@
     },
     "chars": {
       "name": "string.quoted.single.ce",
-      "begin": "'",
+      "begin": "(?:L|u|U)?'",
       "end": "'",
       "patterns": [
         {
@@ -157,17 +157,21 @@
         },
         {
           "name": "storage.modifier.ce",
-          "match": "\\b(extern|static|const|volatile|inline|restrict)\\b"
+          "match": "\\b(extern|static|const|volatile|__volatile__|inline|__inline|__inline__|restrict|__attribute__|__attribute|__declspec|WINAPI|CALLBACK|APIENTRY|NTAPI|__stdcall|__cdecl|__fastcall|__vectorcall)\\b"
+        },
+        {
+          "name": "keyword.control.asm.ce",
+          "match": "\\b(__asm__|__asm|asm)\\b"
         },
         {
           "name": "keyword.operator.sizeof.ce",
-          "match": "\\b(sizeof)\\b"
+          "match": "\\b(sizeof|va_start|va_arg|va_end|va_copy)\\b"
         }
       ]
     },
     "c-types": {
       "name": "storage.type.primitive.ce",
-      "match": "\\b(void|char|short|int|long|float|double|signed|unsigned|bool|_Bool|size_t|ssize_t|ptrdiff_t|intptr_t|uintptr_t|int8_t|int16_t|int32_t|int64_t|uint8_t|uint16_t|uint32_t|uint64_t)\\b"
+      "match": "\\b(void|char|short|int|long|float|double|signed|unsigned|bool|_Bool|wchar_t|va_list|size_t|ssize_t|ptrdiff_t|intptr_t|uintptr_t|int8_t|int16_t|int32_t|int64_t|uint8_t|uint16_t|uint32_t|uint64_t)\\b"
     },
     "constants": {
       "name": "constant.language.ce",
@@ -177,11 +181,11 @@
       "patterns": [
         {
           "name": "constant.numeric.hex.ce",
-          "match": "\\b0[xX][0-9a-fA-F]+[uUlL]*\\b"
+          "match": "\\b0[xX][0-9a-fA-F]+(\\.[0-9a-fA-F]+)?([pP][+-]?[0-9]+)?[uUlLfF]*\\b"
         },
         {
           "name": "constant.numeric.float.ce",
-          "match": "\\b[0-9]+\\.[0-9]+([eE][+-]?[0-9]+)?[fFlL]?\\b"
+          "match": "(\\b[0-9]+\\.[0-9]+([eE][+-]?[0-9]+)?|\\b[0-9]+[eE][+-]?[0-9]+|\\.[0-9]+([eE][+-]?[0-9]+)?)[fFlL]?\\b"
         },
         {
           "name": "constant.numeric.integer.ce",

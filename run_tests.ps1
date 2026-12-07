@@ -20,7 +20,8 @@ $examples = @(
     @{ File = "examples/cfg_stress_demo.ce";  Libs = @() },
     @{ File = "examples/choice_bind_demo.ce"; Libs = @() },
     @{ File = "examples/borrow_demo.ce";      Libs = @() },
-    @{ File = "examples/compact_demo.ce";     Libs = @() }
+    @{ File = "examples/compact_demo.ce";     Libs = @() },
+    @{ File = "examples/c99_passthrough_demo.ce"; Libs = @() }
 )
 foreach ($ex in $examples) {
     $path = $ex.File

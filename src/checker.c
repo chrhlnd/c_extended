@@ -1428,6 +1428,16 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                 }
                 return res;
             }
+            if (strcmp(fname, "va_start") == 0 || strcmp(fname, "va_end") == 0 || strcmp(fname, "va_copy") == 0) {
+                for (size_t i = 0; i < e->u.call.arg_count; i++) {
+                    ExprVal av = check_expr(c, e->u.call.args[i], fs);
+                    if (av.is_cloned) {
+                        check_error(c, e->line, "cloned value can only initialize a field of a linear struct or choice");
+                    }
+                }
+                return res;
+            }
+
             if (strcmp(fname, "clone") == 0) {
                 if (e->u.call.arg_count != 1) {
                     check_error(c, e->line, "clone() expects 1 argument");
@@ -1805,6 +1815,13 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
             if (!e->u.sizeof_e.is_type) {
                 check_expr(c, e->u.sizeof_e.operand, fs);
             }
+            return res;
+        }
+
+        case EXPR_VA_ARG: {
+            check_expr(c, e->u.va_arg_e.ap, fs);
+            res.type = e->u.va_arg_e.type;
+            res.tsym = e->u.va_arg_e.type ? find_type(c, e->u.va_arg_e.type->base_name) : NULL;
             return res;
         }
 
@@ -2224,7 +2241,8 @@ static void check_choice_switch(Checker *c, Stmt *s, ExprVal *sv, FlowState *fs)
 
 static bool types_same_c_type(const TypeRef *a, const TypeRef *b) {
     if (!a || !b) return false;
-    if (a->is_const != b->is_const || a->is_struct_kw != b->is_struct_kw ||
+    if (a->is_const != b->is_const || a->is_volatile != b->is_volatile ||
+        a->is_struct_kw != b->is_struct_kw ||
         a->is_slice != b->is_slice || a->pointer_depth != b->pointer_depth ||
         a->is_array != b->is_array || a->is_fn_ptr != b->is_fn_ptr) return false;
     if (!a->base_name || !b->base_name) return false;
@@ -2462,6 +2480,7 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
 
     switch (s->kind) {
         case STMT_EMPTY:
+        case STMT_ASM:
             return;
 
         case STMT_BLOCK: {
@@ -3296,6 +3315,7 @@ int ce_check(Program *prog) {
                 break;
             }
             case DECL_IMPORT:
+            case DECL_ASM:
                 break;
         }
     }

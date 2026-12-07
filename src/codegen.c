@@ -60,11 +60,10 @@ void ce_slice_mangle(const TypeRef *tr, char *buf, size_t bufsz) {
         clean[k++] = (*p == ' ') ? '_' : *p;
     }
     clean[k] = '\0';
-    if (tr->is_const) {
-        snprintf(buf, bufsz, "ce_slice_const_%s", clean);
-    } else {
-        snprintf(buf, bufsz, "ce_slice_%s", clean);
-    }
+    snprintf(buf, bufsz, "ce_slice_%s%s%s",
+             tr->is_const ? "const_" : "",
+             tr->is_volatile ? "volatile_" : "",
+             clean);
 }
 
 static void emit_type(Codegen *cg, const TypeRef *tr) {
@@ -79,6 +78,7 @@ static void emit_type(Codegen *cg, const TypeRef *tr) {
         return;
     }
     if (tr->is_const) fputs("const ", cg->out);
+    if (tr->is_volatile) fputs("volatile ", cg->out);
     if (tr->is_struct_kw) fputs("struct ", cg->out);
     fputs(tr->base_name, cg->out);
     if (tr->pointer_depth > 0) {
@@ -90,7 +90,12 @@ static void emit_type(Codegen *cg, const TypeRef *tr) {
 static void emit_type_and_name(Codegen *cg, const TypeRef *tr, const char *name) {
     if (tr->is_fn_ptr) {
         emit_type(cg, tr);
-        fprintf(cg->out, " (*%s)(%s)", name ? name : "", tr->fn_ptr_params ? tr->fn_ptr_params : "");
+        if (tr->fn_ptr_call_conv && tr->fn_ptr_call_conv[0]) {
+            fprintf(cg->out, " (%s *%s)(%s)", tr->fn_ptr_call_conv, name ? name : "",
+                    tr->fn_ptr_params ? tr->fn_ptr_params : "");
+        } else {
+            fprintf(cg->out, " (*%s)(%s)", name ? name : "", tr->fn_ptr_params ? tr->fn_ptr_params : "");
+        }
         return;
     }
     emit_type(cg, tr);
@@ -310,6 +315,14 @@ static void emit_expr(Codegen *cg, const Expr *e) {
             fputc(')', cg->out);
             break;
 
+        case EXPR_VA_ARG:
+            fputs("va_arg(", cg->out);
+            emit_expr(cg, e->u.va_arg_e.ap);
+            fputs(", ", cg->out);
+            emit_type(cg, e->u.va_arg_e.type);
+            fputc(')', cg->out);
+            break;
+
         case EXPR_STRUCT_LIT:
             if (e->u.struct_lit.type) {
                 fputc('(', cg->out);
@@ -439,7 +452,13 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
 
         case STMT_VAR_DECL:
             emit_indent(cg);
+            if (s->u.var_decl.prefix_attrs) {
+                fprintf(cg->out, "%s ", s->u.var_decl.prefix_attrs);
+            }
             emit_type_and_name(cg, s->u.var_decl.type, s->u.var_decl.name);
+            if (s->u.var_decl.suffix_attrs) {
+                fprintf(cg->out, " %s", s->u.var_decl.suffix_attrs);
+            }
             if (s->u.var_decl.init) {
                 fputs(" = ", cg->out);
                 emit_expr(cg, s->u.var_decl.init);
@@ -476,6 +495,11 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
             fputs("(void)(", cg->out);
             emit_expr(cg, s->u.forget_s.target);
             fputs(");\n", cg->out);
+            break;
+
+        case STMT_ASM:
+            emit_indent(cg);
+            fprintf(cg->out, "%s;\n", s->u.asm_s.code);
             break;
 
         case STMT_IF: {
@@ -901,6 +925,7 @@ static void emit_fields_ordered(Codegen *cg, const FieldDecl *fields, size_t cou
         for (size_t i = 0; i < count; i++) {
             emit_indent(cg);
             emit_type_and_name(cg, fields[i].type, fields[i].name);
+            if (fields[i].attrs) fprintf(cg->out, " %s", fields[i].attrs);
             fputs(";\n", cg->out);
         }
         return;
@@ -922,6 +947,7 @@ static void emit_fields_ordered(Codegen *cg, const FieldDecl *fields, size_t cou
     for (size_t i = 0; i < count; i++) {
         emit_indent(cg);
         emit_type_and_name(cg, fields[ord[i]].type, fields[ord[i]].name);
+        if (fields[ord[i]].attrs) fprintf(cg->out, " %s", fields[ord[i]].attrs);
         fputs(";\n", cg->out);
     }
     if (ord != stack_ord) free(ord);
@@ -936,6 +962,11 @@ static void emit_decl(Codegen *cg, const Decl *d) {
 
         case DECL_IMPORT:
             emit_import_include(cg, d->u.import_path);
+            break;
+
+        case DECL_ASM:
+            emit_line_directive(cg, d->line);
+            fprintf(cg->out, "%s;\n\n", d->u.asm_code);
             break;
 
         case DECL_EXTERN_TYPE:
@@ -954,17 +985,21 @@ static void emit_decl(Codegen *cg, const Decl *d) {
             }
             emit_line_directive(cg, d->line);
             if (already_td) {
-                fprintf(cg->out, "struct %s {\n", d->u.struct_d.name);
+                fputs("struct ", cg->out);
             } else {
-                fprintf(cg->out, "typedef struct %s {\n", d->u.struct_d.name ? d->u.struct_d.name : "");
+                fputs("typedef struct ", cg->out);
             }
+            if (d->u.struct_d.pre_attrs) fprintf(cg->out, "%s ", d->u.struct_d.pre_attrs);
+            fprintf(cg->out, "%s {\n", d->u.struct_d.name ? d->u.struct_d.name : "");
             cg->indent = 1;
             emit_fields_ordered(cg, d->u.struct_d.fields, d->u.struct_d.field_count, d->u.struct_d.is_compact);
             cg->indent = 0;
+            fputc('}', cg->out);
+            if (d->u.struct_d.post_attrs) fprintf(cg->out, " %s", d->u.struct_d.post_attrs);
             if (already_td) {
-                fputs("};\n\n", cg->out);
+                fputs(";\n\n", cg->out);
             } else {
-                fprintf(cg->out, "} %s;\n\n", d->u.struct_d.name ? d->u.struct_d.name : "");
+                fprintf(cg->out, " %s;\n\n", d->u.struct_d.name ? d->u.struct_d.name : "");
             }
             break;
         }
@@ -1061,9 +1096,12 @@ static void emit_decl(Codegen *cg, const Decl *d) {
                 break;
             }
             emit_line_directive(cg, d->line);
+            if (d->u.func_d.prefix_attrs) fprintf(cg->out, "%s ", d->u.func_d.prefix_attrs);
             if (d->u.func_d.is_static) fputs("static ", cg->out);
+            if (d->u.func_d.is_inline) fputs("inline ", cg->out);
             emit_type(cg, d->u.func_d.ret_type);
             if (d->u.func_d.ret_type->pointer_depth == 0) fputc(' ', cg->out);
+            if (d->u.func_d.call_conv) fprintf(cg->out, "%s ", d->u.func_d.call_conv);
             fprintf(cg->out, "%s(", d->u.func_d.name);
             if (d->u.func_d.param_count == 0 && !d->u.func_d.is_variadic) {
                 fputs("void", cg->out);
@@ -1071,6 +1109,7 @@ static void emit_decl(Codegen *cg, const Decl *d) {
                 for (size_t i = 0; i < d->u.func_d.param_count; i++) {
                     if (i > 0) fputs(", ", cg->out);
                     emit_type_and_name(cg, d->u.func_d.params[i].type, d->u.func_d.params[i].name);
+                    if (d->u.func_d.params[i].attrs) fprintf(cg->out, " %s", d->u.func_d.params[i].attrs);
                 }
                 if (d->u.func_d.is_variadic) {
                     if (d->u.func_d.param_count > 0) fputs(", ", cg->out);
@@ -1078,6 +1117,7 @@ static void emit_decl(Codegen *cg, const Decl *d) {
                 }
             }
             fputc(')', cg->out);
+            if (d->u.func_d.suffix_attrs) fprintf(cg->out, " %s", d->u.func_d.suffix_attrs);
             if (d->u.func_d.body) {
                 fputc('\n', cg->out);
                 cg->indent = 0;
@@ -1097,8 +1137,10 @@ static void emit_decl(Codegen *cg, const Decl *d) {
         case DECL_GLOBAL_VAR:
             if (d->u.var_d.is_extern) break;
             emit_line_directive(cg, d->line);
+            if (d->u.var_d.prefix_attrs) fprintf(cg->out, "%s ", d->u.var_d.prefix_attrs);
             if (d->u.var_d.is_static) fputs("static ", cg->out);
             emit_type_and_name(cg, d->u.var_d.type, d->u.var_d.name);
+            if (d->u.var_d.suffix_attrs) fprintf(cg->out, " %s", d->u.var_d.suffix_attrs);
             if (d->u.var_d.init) {
                 fputs(" = ", cg->out);
                 emit_expr(cg, d->u.var_d.init);
@@ -1252,9 +1294,10 @@ static void emit_slice_preamble(const Program *prog, FILE *out, bool include_che
         char mbuf[128];
         ce_slice_mangle(tr, mbuf, sizeof(mbuf));
         fprintf(out, "#ifndef %s_DEFINED\n#define %s_DEFINED\n", mbuf, mbuf);
-        fprintf(out, "typedef struct %s { %s%s%s *ptr; size_t len; } %s;\n",
+        fprintf(out, "typedef struct %s { %s%s%s%s *ptr; size_t len; } %s;\n",
                 mbuf,
                 tr->is_const ? "const " : "",
+                tr->is_volatile ? "volatile " : "",
                 tr->is_struct_kw ? "struct " : "",
                 tr->base_name,
                 mbuf);
@@ -1328,8 +1371,11 @@ int ce_codegen_header(const Program *prog, FILE *out) {
             case DECL_FUNC:
                 if (d->u.func_d.is_static || d->u.func_d.is_extern) break;
                 if (strcmp(d->u.func_d.name, "main") == 0) break;
+                if (d->u.func_d.prefix_attrs) fprintf(out, "%s ", d->u.func_d.prefix_attrs);
+                if (d->u.func_d.is_inline) fputs("inline ", out);
                 emit_type(&cg, d->u.func_d.ret_type);
                 if (d->u.func_d.ret_type->pointer_depth == 0) fputc(' ', out);
+                if (d->u.func_d.call_conv) fprintf(out, "%s ", d->u.func_d.call_conv);
                 fprintf(out, "%s(", d->u.func_d.name);
                 if (d->u.func_d.param_count == 0 && !d->u.func_d.is_variadic) {
                     fputs("void", out);
@@ -1337,13 +1383,16 @@ int ce_codegen_header(const Program *prog, FILE *out) {
                     for (size_t p = 0; p < d->u.func_d.param_count; p++) {
                         if (p > 0) fputs(", ", out);
                         emit_type_and_name(&cg, d->u.func_d.params[p].type, d->u.func_d.params[p].name);
+                        if (d->u.func_d.params[p].attrs) fprintf(out, " %s", d->u.func_d.params[p].attrs);
                     }
                     if (d->u.func_d.is_variadic) {
                         if (d->u.func_d.param_count > 0) fputs(", ", out);
                         fputs("...", out);
                     }
                 }
-                fputs(");\n", out);
+                fputc(')', out);
+                if (d->u.func_d.suffix_attrs) fprintf(out, " %s", d->u.func_d.suffix_attrs);
+                fputs(";\n", out);
                 break;
             default:
                 break;

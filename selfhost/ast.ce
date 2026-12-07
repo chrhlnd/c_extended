@@ -26,6 +26,8 @@ typedef enum TokenKind {
     TOK_KW_EXTERN,
     TOK_KW_STATIC,
     TOK_KW_CONST,
+    TOK_KW_VOLATILE,
+    TOK_KW_ASM,
     TOK_KW_VOID,
     TOK_KW_IF,
     TOK_KW_ELSE,
@@ -127,12 +129,14 @@ struct TokenList {
 compact struct TypeRef {
     char *base_name;
     bool is_const;
+    bool is_volatile;
     bool is_struct_kw;
     bool is_slice;
     int pointer_depth;
     bool is_array;
     char *array_size_expr;
     bool is_fn_ptr;
+    char *fn_ptr_call_conv;
     char *fn_ptr_params;
 
     bool has_state_args;
@@ -169,6 +173,7 @@ compact choice ExprData {
     SliceOp    { Expr *obj; Expr *start; Expr *end; };
     Cast       { TypeRef *type; Expr *operand; };
     Sizeof     { bool is_type; TypeRef *type; Expr *operand; };
+    VaArg      { Expr *ap; TypeRef *type; };
     StructLit  { TypeRef *type; FieldInit *inits; size_t init_count; size_t init_cap; };
     ChoiceLit  { char *choice_name; char *variant_name; FieldInit *inits; size_t init_count; size_t init_cap; };
     Transition { Expr *target; TypeRef *new_type; };
@@ -231,6 +236,7 @@ typedef enum StmtKind {
     STMT_DEFER,
     STMT_CANCEL,
     STMT_FORGET,
+    STMT_ASM,
     STMT_EMPTY
 } StmtKind;
 
@@ -277,6 +283,8 @@ compact struct Stmt {
     bool defer_first;
     bool is_linear_decl;
     char *borrow_owner;
+    char *prefix_attrs;
+    char *suffix_attrs;
     char *resolved_choice;
     SwitchCase bind_case;
     SwitchCase *cases;
@@ -292,6 +300,7 @@ struct FieldDecl {
     char *name;
     bool is_linear_decl;
     bool is_borrow;
+    char *attrs;
     int line;
 };
 
@@ -310,12 +319,14 @@ compact struct ParamDecl {
     bool is_restrict;
     bool is_linear_decl;
     char *borrow_owner;
+    char *attrs;
     int line;
 };
 
 typedef enum DeclKind {
     DECL_PREPROC = 0,
     DECL_IMPORT,
+    DECL_ASM,
     DECL_EXTERN_TYPE,
     DECL_STRUCT,
     DECL_CHOICE,
@@ -338,9 +349,14 @@ compact struct Decl {
     bool is_typedef;
     bool is_extern;
     bool is_static;
+    bool is_inline;
     bool is_boundary;
     bool returns_linear;
     bool is_variadic;
+
+    char *prefix_attrs;
+    char *call_conv;
+    char *suffix_attrs;
 
     TypeRef *type;
     Expr *init;
@@ -409,12 +425,14 @@ TypeRef *typeref_clone(CeArena *a, const TypeRef *t) {
     TypeRef *c = (TypeRef *)arena_alloc(a, sizeof(TypeRef));
     c->base_name = t->base_name ? arena_strdup(a, t->base_name) : NULL;
     c->is_const = t->is_const;
+    c->is_volatile = t->is_volatile;
     c->is_struct_kw = t->is_struct_kw;
     c->is_slice = t->is_slice;
     c->pointer_depth = t->pointer_depth;
     c->is_array = t->is_array;
     c->array_size_expr = t->array_size_expr ? arena_strdup(a, t->array_size_expr) : NULL;
     c->is_fn_ptr = t->is_fn_ptr;
+    c->fn_ptr_call_conv = t->fn_ptr_call_conv ? arena_strdup(a, t->fn_ptr_call_conv) : NULL;
     c->fn_ptr_params = t->fn_ptr_params ? arena_strdup(a, t->fn_ptr_params) : NULL;
     c->has_state_args = t->has_state_args;
     c->state_wildcard = t->state_wildcard;
@@ -436,9 +454,8 @@ void ce_slice_mangle(const TypeRef *tr, char *buf, size_t bufsz) {
         p = p + 1;
     }
     clean[k] = '\0';
-    if (tr->is_const) {
-        snprintf(buf, bufsz, "ce_slice_const_%s", clean);
-    } else {
-        snprintf(buf, bufsz, "ce_slice_%s", clean);
-    }
+    snprintf(buf, bufsz, "ce_slice_%s%s%s",
+             tr->is_const ? "const_" : "",
+             tr->is_volatile ? "volatile_" : "",
+             clean);
 }

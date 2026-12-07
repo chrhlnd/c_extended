@@ -80,6 +80,7 @@ static bool is_builtin_type_ident(const char *s) {
     static const char *builtins[] = {
         "char", "short", "int", "long", "float", "double",
         "signed", "unsigned", "bool", "_Bool",
+        "wchar_t", "va_list",
         "size_t", "ssize_t", "ptrdiff_t", "intptr_t", "uintptr_t",
         "int8_t", "int16_t", "int32_t", "int64_t",
         "uint8_t", "uint16_t", "uint32_t", "uint64_t",
@@ -89,6 +90,107 @@ static bool is_builtin_type_ident(const char *s) {
         if (strcmp(s, builtins[i]) == 0) return true;
     }
     return false;
+}
+
+static bool is_call_conv_ident(const char *s) {
+    static const char *ccs[] = {
+        "WINAPI", "CALLBACK", "APIENTRY", "NTAPI",
+        "__stdcall", "__cdecl", "__fastcall", "__vectorcall", "__thiscall",
+        NULL
+    };
+    for (int i = 0; ccs[i]; i++) {
+        if (strcmp(s, ccs[i]) == 0) return true;
+    }
+    return false;
+}
+
+static bool is_inline_ident(const char *s) {
+    return strcmp(s, "inline") == 0 || strcmp(s, "__inline") == 0 || strcmp(s, "__inline__") == 0;
+}
+
+static bool is_attr_start(Parser *p) {
+    const Token *t = peek(p);
+    if (t->kind != TOK_IDENT) return false;
+    if (strcmp(t->text, "__attribute__") == 0 || strcmp(t->text, "__attribute") == 0 ||
+        strcmp(t->text, "__declspec") == 0) {
+        return true;
+    }
+    return is_call_conv_ident(t->text);
+}
+
+static char *join_attrs(const char *a, const char *b) {
+    if (!a || !a[0]) return b ? ce_strdup(b) : NULL;
+    if (!b || !b[0]) return ce_strdup(a);
+    size_t la = strlen(a), lb = strlen(b);
+    char *out = (char *)ce_alloc(la + 1 + lb + 1);
+    memcpy(out, a, la);
+    out[la] = ' ';
+    memcpy(out + la + 1, b, lb + 1);
+    return out;
+}
+
+static char *parse_attr_text(Parser *p) {
+    if (!is_attr_start(p)) return NULL;
+    char buf[1024] = {0};
+    while (is_attr_start(p)) {
+        const Token *kw = advance(p);
+        if (buf[0]) strncat(buf, " ", sizeof(buf) - strlen(buf) - 1);
+        strncat(buf, kw->text, sizeof(buf) - strlen(buf) - 1);
+        if ((strcmp(kw->text, "__attribute__") == 0 || strcmp(kw->text, "__attribute") == 0 ||
+             strcmp(kw->text, "__declspec") == 0) && check(p, TOK_LPAREN)) {
+            int depth = 0;
+            TokenKind prev_kind = TOK_LPAREN;
+            do {
+                const Token *tk = advance(p);
+                if (tk->kind == TOK_LPAREN) depth++;
+                else if (tk->kind == TOK_RPAREN) depth--;
+                bool need_space = false;
+                if (prev_kind == TOK_COMMA) {
+                    need_space = true;
+                } else if (prev_kind != TOK_LPAREN && tk->kind != TOK_LPAREN &&
+                           tk->kind != TOK_RPAREN && tk->kind != TOK_COMMA) {
+                    need_space = true;
+                }
+                if (need_space) strncat(buf, " ", sizeof(buf) - strlen(buf) - 1);
+                strncat(buf, tk->text, sizeof(buf) - strlen(buf) - 1);
+                prev_kind = tk->kind;
+            } while (depth > 0 && !check(p, TOK_EOF));
+        }
+    }
+    return buf[0] ? ce_strdup(buf) : NULL;
+}
+
+static char *parse_asm_text(Parser *p) {
+    const Token *kw = advance(p); /* __asm__ / __asm / asm */
+    char buf[2048] = {0};
+    strncat(buf, kw->text, sizeof(buf) - strlen(buf) - 1);
+    while (check(p, TOK_KW_VOLATILE) || check(p, TOK_KW_GOTO) ||
+           (check(p, TOK_IDENT) && is_inline_ident(peek(p)->text))) {
+        const Token *q = advance(p);
+        strncat(buf, " ", sizeof(buf) - strlen(buf) - 1);
+        strncat(buf, q->text, sizeof(buf) - strlen(buf) - 1);
+    }
+    if (!check(p, TOK_LPAREN)) {
+        parse_error(p, peek(p), "'(' after inline assembly keyword");
+        return ce_strdup(buf);
+    }
+    strncat(buf, " ", sizeof(buf) - strlen(buf) - 1);
+    int depth = 0;
+    do {
+        const Token *tk = advance(p);
+        if (tk->kind == TOK_LPAREN) depth++;
+        else if (tk->kind == TOK_RPAREN) depth--;
+        if (depth > 0 || tk->kind == TOK_RPAREN) {
+            if (tk->kind == TOK_COLONCOLON) {
+                strncat(buf, ": :", sizeof(buf) - strlen(buf) - 1);
+            } else {
+                strncat(buf, tk->text, sizeof(buf) - strlen(buf) - 1);
+            }
+            if (depth > 0) strncat(buf, " ", sizeof(buf) - strlen(buf) - 1);
+        }
+    } while (depth > 0 && !check(p, TOK_EOF));
+    expect(p, TOK_SEMI, "';' after inline assembly");
+    return ce_strdup(buf);
 }
 
 static bool is_known_type(Parser *p, const char *s) {
@@ -108,7 +210,8 @@ static bool is_fn_result_type(Parser *p) {
 
 static bool starts_type(Parser *p) {
     const Token *t = peek(p);
-    if (t->kind == TOK_KW_CONST || t->kind == TOK_KW_VOID || t->kind == TOK_KW_STRUCT) {
+    if (t->kind == TOK_KW_CONST || t->kind == TOK_KW_VOLATILE ||
+        t->kind == TOK_KW_VOID || t->kind == TOK_KW_STRUCT) {
         return true;
     }
     /* Slice type: []T */
@@ -136,12 +239,14 @@ TypeRef *typeref_clone(const TypeRef *t) {
     TypeRef *c = new_typeref();
     c->base_name = t->base_name ? ce_strdup(t->base_name) : NULL;
     c->is_const = t->is_const;
+    c->is_volatile = t->is_volatile;
     c->is_struct_kw = t->is_struct_kw;
     c->is_slice = t->is_slice;
     c->pointer_depth = t->pointer_depth;
     c->is_array = t->is_array;
     c->array_size_expr = t->array_size_expr ? ce_strdup(t->array_size_expr) : NULL;
     c->is_fn_ptr = t->is_fn_ptr;
+    c->fn_ptr_call_conv = t->fn_ptr_call_conv ? ce_strdup(t->fn_ptr_call_conv) : NULL;
     c->fn_ptr_params = t->fn_ptr_params ? ce_strdup(t->fn_ptr_params) : NULL;
     c->has_state_args = t->has_state_args;
     c->state_wildcard = t->state_wildcard;
@@ -189,16 +294,18 @@ static Stmt *parse_block(Parser *p);
 static TypeRef *parse_type(Parser *p) {
     TypeRef *tr = new_typeref();
 
-    if (match(p, TOK_KW_CONST)) {
-        tr->is_const = true;
+    while (check(p, TOK_KW_CONST) || check(p, TOK_KW_VOLATILE)) {
+        if (match(p, TOK_KW_CONST)) tr->is_const = true;
+        if (match(p, TOK_KW_VOLATILE)) tr->is_volatile = true;
     }
 
     if (check(p, TOK_LBRACKET) && peek_n(p, 1)->kind == TOK_RBRACKET) {
         advance(p); /* [ */
         advance(p); /* ] */
         tr->is_slice = true;
-        if (match(p, TOK_KW_CONST)) {
-            tr->is_const = true;
+        while (check(p, TOK_KW_CONST) || check(p, TOK_KW_VOLATILE)) {
+            if (match(p, TOK_KW_CONST)) tr->is_const = true;
+            if (match(p, TOK_KW_VOLATILE)) tr->is_volatile = true;
         }
     }
 
@@ -268,12 +375,14 @@ static TypeRef *parse_type(Parser *p) {
         expect(p, TOK_GT, "'>' after typestate arguments");
     }
 
-    /* Optional trailing const or pointer stars */
-    while (check(p, TOK_STAR) || check(p, TOK_KW_CONST)) {
+    /* Optional trailing const/volatile or pointer stars */
+    while (check(p, TOK_STAR) || check(p, TOK_KW_CONST) || check(p, TOK_KW_VOLATILE)) {
         if (match(p, TOK_STAR)) {
             tr->pointer_depth++;
         } else if (match(p, TOK_KW_CONST)) {
             tr->is_const = true;
+        } else if (match(p, TOK_KW_VOLATILE)) {
+            tr->is_volatile = true;
         }
     }
 
@@ -281,9 +390,15 @@ static TypeRef *parse_type(Parser *p) {
 }
 
 static bool parse_optional_fn_ptr(Parser *p, TypeRef *tr, char **out_name) {
-    /* Matches: (*name)(params...) */
-    if (!check(p, TOK_LPAREN) || peek_n(p, 1)->kind != TOK_STAR) return false;
+    /* Matches: (*name)(params...) or (WINAPI *name)(params...) */
+    if (!check(p, TOK_LPAREN)) return false;
+    bool has_cc = (peek_n(p, 1)->kind == TOK_IDENT && is_call_conv_ident(peek_n(p, 1)->text) &&
+                   peek_n(p, 2)->kind == TOK_STAR);
+    if (!has_cc && peek_n(p, 1)->kind != TOK_STAR) return false;
     advance(p); /* ( */
+    if (has_cc) {
+        tr->fn_ptr_call_conv = ce_strdup(advance(p)->text);
+    }
     advance(p); /* * */
     if (check(p, TOK_IDENT)) {
         *out_name = ce_strdup(advance(p)->text);
@@ -359,12 +474,32 @@ static Expr *parse_primary(Parser *p) {
     }
     if (match(p, TOK_STR_LIT)) {
         Expr *e = new_expr(EXPR_STR, t);
-        e->u.lit = ce_strdup(t->text);
+        if (check(p, TOK_STR_LIT)) {
+            char *acc = ce_strdup(t->text);
+            while (check(p, TOK_STR_LIT)) {
+                acc = join_attrs(acc, advance(p)->text);
+            }
+            e->u.lit = acc;
+        } else {
+            e->u.lit = ce_strdup(t->text);
+        }
         return e;
     }
     if (match(p, TOK_CHAR_LIT)) {
         Expr *e = new_expr(EXPR_CHAR, t);
         e->u.lit = ce_strdup(t->text);
+        return e;
+    }
+
+    /* va_arg(ap, Type) */
+    if (check(p, TOK_IDENT) && strcmp(t->text, "va_arg") == 0 && peek_n(p, 1)->kind == TOK_LPAREN) {
+        advance(p); /* va_arg */
+        advance(p); /* ( */
+        Expr *e = new_expr(EXPR_VA_ARG, t);
+        e->u.va_arg_e.ap = parse_assign_expr(p);
+        expect(p, TOK_COMMA, "',' in va_arg");
+        e->u.va_arg_e.type = parse_type(p);
+        expect(p, TOK_RPAREN, "')' after va_arg");
         return e;
     }
 
@@ -666,7 +801,9 @@ static Expr *parse_expr(Parser *p) {
  * ========================================================================= */
 static Stmt *parse_var_decl(Parser *p, bool consume_semi) {
     const Token *start = peek(p);
+    char *prefix_attrs = parse_attr_text(p);
     bool is_linear_decl = match(p, TOK_KW_LINEAR);
+    if (!prefix_attrs) prefix_attrs = parse_attr_text(p);
     TypeRef *base_ty = parse_type(p);
 
     TypeRef *ty = typeref_clone(base_ty);
@@ -677,11 +814,14 @@ static Stmt *parse_var_decl(Parser *p, bool consume_semi) {
         vname = ce_strdup(nm->text);
         parse_optional_array_suffix(p, ty);
     }
+    char *suffix_attrs = parse_attr_text(p);
 
     Stmt *first = new_stmt(STMT_VAR_DECL, start);
     first->u.var_decl.type = ty;
     first->u.var_decl.name = vname;
     first->u.var_decl.is_linear_decl = is_linear_decl;
+    first->u.var_decl.prefix_attrs = prefix_attrs;
+    first->u.var_decl.suffix_attrs = suffix_attrs;
     if (match(p, TOK_ASSIGN)) {
         first->u.var_decl.borrow_owner = parse_optional_borrow_owner(p);
         first->u.var_decl.init = parse_expr(p);
@@ -1031,6 +1171,11 @@ static Stmt *parse_stmt(Parser *p) {
         expect(p, TOK_SEMI, "';' after forget");
         return s;
     }
+    if (check(p, TOK_KW_ASM)) {
+        Stmt *s = new_stmt(STMT_ASM, t);
+        s->u.asm_s.code = parse_asm_text(p);
+        return s;
+    }
     if (match(p, TOK_KW_BORROW)) {
         parse_error(p, t, "'borrow(owner)' goes after '=': write 'Type name = borrow(owner) expr;'");
         if (match(p, TOK_LPAREN)) {
@@ -1060,7 +1205,7 @@ static Stmt *parse_stmt(Parser *p) {
     }
 
     /* Local variable declaration */
-    if (check(p, TOK_KW_LINEAR) || starts_type(p)) {
+    if (check(p, TOK_KW_LINEAR) || starts_type(p) || is_attr_start(p)) {
         return parse_var_decl(p, true);
     }
 
@@ -1103,6 +1248,7 @@ static Decl *parse_struct_decl(Parser *p, bool is_linear, bool is_typedef, const
     Decl *d = new_decl(p, DECL_STRUCT, start);
     d->u.struct_d.is_linear = is_linear;
     d->u.struct_d.is_typedef = is_typedef;
+    d->u.struct_d.pre_attrs = parse_attr_text(p);
 
     if (check(p, TOK_IDENT)) {
         d->u.struct_d.name = ce_strdup(advance(p)->text);
@@ -1115,20 +1261,26 @@ static Decl *parse_struct_decl(Parser *p, bool is_linear, bool is_typedef, const
     while (!check(p, TOK_RBRACE) && !check(p, TOK_EOF)) {
         FieldDecl fd = {0};
         fd.line = peek(p)->line;
+        char *fpre = parse_attr_text(p);
         if (match(p, TOK_KW_LINEAR)) {
             fd.is_linear_decl = true;
         }
         fd.type = parse_type(p);
-        const Token *fn = peek(p);
-        if (expect(p, TOK_IDENT, "field name")) {
-            fd.name = ce_strdup(fn->text);
+        if (!parse_optional_fn_ptr(p, fd.type, &fd.name)) {
+            const Token *fn = peek(p);
+            if (expect(p, TOK_IDENT, "field name")) {
+                fd.name = ce_strdup(fn->text);
+            }
+            parse_optional_array_suffix(p, fd.type);
         }
-        parse_optional_array_suffix(p, fd.type);
+        char *fpost = parse_attr_text(p);
+        fd.attrs = join_attrs(fpre, fpost);
         expect(p, TOK_SEMI, "';' after struct field");
         DA_PUSH(d->u.struct_d.fields, d->u.struct_d.field_count, d->u.struct_d.field_cap, fd);
     }
     expect(p, TOK_RBRACE, "'}' after struct");
 
+    char *post1 = parse_attr_text(p);
     if (is_typedef && check(p, TOK_IDENT)) {
         const Token *alias = advance(p);
         if (!d->u.struct_d.name) {
@@ -1136,6 +1288,8 @@ static Decl *parse_struct_decl(Parser *p, bool is_linear, bool is_typedef, const
         }
         register_type(p, alias->text);
     }
+    char *post2 = parse_attr_text(p);
+    d->u.struct_d.post_attrs = join_attrs(post1, post2);
     expect(p, TOK_SEMI, "';' after struct declaration");
     return d;
 }
@@ -1196,6 +1350,7 @@ static Decl *parse_func_tail(Parser *p, const Token *start, bool is_extern, bool
                 }
                 ParamDecl pd = {0};
                 pd.line = peek(p)->line;
+                char *ppre = parse_attr_text(p);
                 while (check(p, TOK_KW_BORROW) || check(p, TOK_KW_RESTRICT) || check(p, TOK_KW_LINEAR)) {
                     if (match(p, TOK_KW_BORROW)) {
                         if (match(p, TOK_LPAREN)) {
@@ -1215,16 +1370,19 @@ static Decl *parse_func_tail(Parser *p, const Token *start, bool is_extern, bool
                 }
                 pd.type = parse_type(p);
                 if (!parse_optional_fn_ptr(p, pd.type, &pd.name)) {
-                    if (check(p, TOK_IDENT)) {
+                    if (check(p, TOK_IDENT) && !is_attr_start(p)) {
                         pd.name = ce_strdup(advance(p)->text);
                     }
                     parse_optional_array_suffix(p, pd.type);
                 }
+                char *ppost = parse_attr_text(p);
+                pd.attrs = join_attrs(ppre, ppost);
                 DA_PUSH(d->u.func_d.params, d->u.func_d.param_count, d->u.func_d.param_cap, pd);
             } while (match(p, TOK_COMMA));
         }
     }
     expect(p, TOK_RPAREN, "')' after parameter list");
+    d->u.func_d.suffix_attrs = parse_attr_text(p);
 
     if (check(p, TOK_LBRACE)) {
         d->u.func_d.body = parse_block(p);
@@ -1494,10 +1652,20 @@ static void parse_decl(Parser *p, Program *prog) {
         return;
     }
 
+    if (check(p, TOK_KW_ASM)) {
+        Decl *d = new_decl(p, DECL_ASM, t);
+        d->u.asm_code = parse_asm_text(p);
+        DA_PUSH(prog->decls, prog->count, prog->cap, d);
+        return;
+    }
+
     /* typedef struct / typedef enum / typedef T Alias; */
     if (match(p, TOK_KW_TYPEDEF)) {
         if (check(p, TOK_KW_STRUCT) &&
-            (peek_n(p, 1)->kind == TOK_LBRACE || peek_n(p, 2)->kind == TOK_LBRACE || peek_n(p, 2)->kind == TOK_LT)) {
+            (peek_n(p, 1)->kind == TOK_LBRACE || peek_n(p, 2)->kind == TOK_LBRACE || peek_n(p, 2)->kind == TOK_LT ||
+             (peek_n(p, 1)->kind == TOK_IDENT &&
+              (strcmp(peek_n(p, 1)->text, "__attribute__") == 0 || strcmp(peek_n(p, 1)->text, "__attribute") == 0 ||
+               strcmp(peek_n(p, 1)->text, "__declspec") == 0)))) {
             Decl *d = parse_struct_decl(p, false, true, t);
             DA_PUSH(prog->decls, prog->count, prog->cap, d);
             return;
@@ -1524,6 +1692,9 @@ static void parse_decl(Parser *p, Program *prog) {
         return;
     }
 
+    /* Leading GCC/MSVC attributes before decl */
+    char *prefix_attrs = parse_attr_text(p);
+
     /* compact / linear struct / choice (in either modifier order) */
     bool returns_linear = false;
 
@@ -1537,6 +1708,7 @@ static void parse_decl(Parser *p, Program *prog) {
         if (check(p, TOK_KW_STRUCT)) {
             Decl *d = parse_struct_decl(p, is_linear, false, t);
             d->u.struct_d.is_compact = is_compact;
+            d->u.struct_d.pre_attrs = join_attrs(prefix_attrs, d->u.struct_d.pre_attrs);
             DA_PUSH(prog->decls, prog->count, prog->cap, d);
             return;
         }
@@ -1553,8 +1725,12 @@ static void parse_decl(Parser *p, Program *prog) {
     }
 
     if (!returns_linear && check(p, TOK_KW_STRUCT) &&
-        (peek_n(p, 2)->kind == TOK_LBRACE || peek_n(p, 2)->kind == TOK_LT || peek_n(p, 1)->kind == TOK_LBRACE)) {
+        (peek_n(p, 2)->kind == TOK_LBRACE || peek_n(p, 2)->kind == TOK_LT || peek_n(p, 1)->kind == TOK_LBRACE ||
+         (peek_n(p, 1)->kind == TOK_IDENT &&
+          (strcmp(peek_n(p, 1)->text, "__attribute__") == 0 || strcmp(peek_n(p, 1)->text, "__attribute") == 0 ||
+           strcmp(peek_n(p, 1)->text, "__declspec") == 0)))) {
         Decl *d = parse_struct_decl(p, false, false, t);
+        d->u.struct_d.pre_attrs = join_attrs(prefix_attrs, d->u.struct_d.pre_attrs);
         DA_PUSH(prog->decls, prog->count, prog->cap, d);
         return;
     }
@@ -1573,16 +1749,24 @@ static void parse_decl(Parser *p, Program *prog) {
     /* Storage qualifiers */
     bool is_extern = false;
     bool is_static = false;
+    bool is_inline = false;
     bool is_boundary = false;
     char *borrow_ret_param = NULL;
 
     if (!returns_linear && match(p, TOK_KW_BOUNDARY)) {
         is_boundary = true;
+        prefix_attrs = join_attrs(prefix_attrs, parse_attr_text(p));
         if (match(p, TOK_KW_LINEAR)) returns_linear = true;
     }
 
     if (match(p, TOK_KW_EXTERN)) {
         is_extern = true;
+        prefix_attrs = join_attrs(prefix_attrs, parse_attr_text(p));
+        if (check(p, TOK_IDENT) && is_inline_ident(peek(p)->text)) {
+            advance(p);
+            is_inline = true;
+            prefix_attrs = join_attrs(prefix_attrs, parse_attr_text(p));
+        }
         bool ext_linear = false;
         bool ext_compact = false;
         while (check(p, TOK_KW_LINEAR) || check(p, TOK_KW_COMPACT)) {
@@ -1611,6 +1795,12 @@ static void parse_decl(Parser *p, Program *prog) {
         returns_linear = ext_linear;
     } else if (match(p, TOK_KW_STATIC)) {
         is_static = true;
+        prefix_attrs = join_attrs(prefix_attrs, parse_attr_text(p));
+        if (check(p, TOK_IDENT) && is_inline_ident(peek(p)->text)) {
+            advance(p);
+            is_inline = true;
+            prefix_attrs = join_attrs(prefix_attrs, parse_attr_text(p));
+        }
         if (match(p, TOK_KW_BOUNDARY)) is_boundary = true;
         bool st_linear = false;
         bool st_compact = false;
@@ -1623,7 +1813,13 @@ static void parse_decl(Parser *p, Program *prog) {
             return;
         }
         returns_linear = st_linear;
+    } else if (check(p, TOK_IDENT) && is_inline_ident(peek(p)->text)) {
+        advance(p);
+        is_inline = true;
+        prefix_attrs = join_attrs(prefix_attrs, parse_attr_text(p));
     }
+
+    prefix_attrs = join_attrs(prefix_attrs, parse_attr_text(p));
 
     if (match(p, TOK_KW_BORROW)) {
         expect(p, TOK_LPAREN, "'(' after borrow in return annotation");
@@ -1647,6 +1843,7 @@ static void parse_decl(Parser *p, Program *prog) {
 
     /* Function or global variable */
     TypeRef *ty = parse_type(p);
+    char *call_conv = parse_attr_text(p);
     const Token *nm = peek(p);
     if (!expect(p, TOK_IDENT, "declaration name")) {
         while (!check(p, TOK_SEMI) && !check(p, TOK_RBRACE) && !check(p, TOK_EOF)) advance(p);
@@ -1657,6 +1854,9 @@ static void parse_decl(Parser *p, Program *prog) {
     if (match(p, TOK_LPAREN)) {
         Decl *d = parse_func_tail(p, t, is_extern, is_static, returns_linear, borrow_ret_param, ty, nm->text);
         d->u.func_d.is_boundary = is_boundary;
+        d->u.func_d.is_inline = is_inline;
+        d->u.func_d.prefix_attrs = prefix_attrs;
+        d->u.func_d.call_conv = call_conv;
         DA_PUSH(prog->decls, prog->count, prog->cap, d);
         return;
     }
@@ -1667,9 +1867,12 @@ static void parse_decl(Parser *p, Program *prog) {
 
     /* Global variable */
     parse_optional_array_suffix(p, ty);
+    char *suffix_attrs = parse_attr_text(p);
     Decl *d = new_decl(p, DECL_GLOBAL_VAR, t);
     d->u.var_d.is_extern = is_extern;
     d->u.var_d.is_static = is_static;
+    d->u.var_d.prefix_attrs = join_attrs(prefix_attrs, call_conv);
+    d->u.var_d.suffix_attrs = suffix_attrs;
     d->u.var_d.type = ty;
     d->u.var_d.name = ce_strdup(nm->text);
     if (match(p, TOK_ASSIGN)) {
