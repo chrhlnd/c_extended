@@ -1476,6 +1476,21 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                               (c->vars[vidx].type->is_fn_ptr ||
                                (c->vars[vidx].tsym && c->vars[vidx].tsym->kind == TSYM_TYPEDEF &&
                                 c->vars[vidx].tsym->decl && c->vars[vidx].tsym->decl->u.typedef_d.target->is_fn_ptr)));
+                if (!is_fp && vidx < 0) {
+                    int gidx = find_global_idx(c, fname);
+                    if (gidx >= 0 && c->globals[gidx].type) {
+                        const TypeRef *gt = c->globals[gidx].type;
+                        if (gt->is_fn_ptr) {
+                            is_fp = true;
+                        } else {
+                            TypeSym *gts = find_type(c, gt->base_name);
+                            if (gts && gts->kind == TSYM_TYPEDEF && gts->decl &&
+                                gts->decl->u.typedef_d.target->is_fn_ptr) {
+                                is_fp = true;
+                            }
+                        }
+                    }
+                }
                 if (is_fp) {
                     for (size_t i = 0; i < e->u.call.arg_count; i++) {
                         check_expr(c, e->u.call.args[i], fs);

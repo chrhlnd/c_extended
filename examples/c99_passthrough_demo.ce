@@ -59,6 +59,9 @@ static int WINAPI mul_cb(int a, int b) {
     return a * b;
 }
 
+/* Issue #19: direct & explicit-deref calls through a global fn-ptr variable */
+static MathCb g_cb = mul_cb;
+
 static int trailing_attr_fn(int x, int unused_param) __attribute__((noinline));
 
 static int trailing_attr_fn(int x, int unused_param __attribute__((unused))) {
@@ -113,6 +116,9 @@ int main(void) {
     if (add_noinline(3, 4) != 7) return 4;
     if (sub_ms_abi(10, 3) != 7) return 5;
     if (cb(6, 7) != 42) return 6;
+    if ((*cb)(6, 7) != 42) return 15;      /* Issue #19: (*fp)(args) deref call */
+    if (g_cb(5, 8) != 40) return 16;       /* Issue #19: direct global fn-ptr call */
+    if ((*g_cb)(4, 4) != 16) return 17;    /* Issue #19: deref global fn-ptr call */
     if (trailing_attr_fn(21, 0) != 42) return 7;
     if (aligned_buf[0] != 42) return 8;
 

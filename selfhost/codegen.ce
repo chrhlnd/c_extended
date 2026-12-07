@@ -246,7 +246,14 @@ static void emit_expr(Codegen *cg, const Expr *e) {
                     break;
                 }
             }
-            emit_expr(cg, callee);
+            /* Parenthesize deref/unary callees: (*fp)(args), not *fp(args) */
+            if (expr_is_unary(callee)) {
+                fputc('(', cg->out);
+                emit_expr(cg, callee);
+                fputc(')', cg->out);
+            } else {
+                emit_expr(cg, callee);
+            }
             fputc('(', cg->out);
             for (size_t i = 0; i < arg_count; i = i + 1) {
                 if (i > 0) fputs(", ", cg->out);

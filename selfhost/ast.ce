@@ -214,6 +214,14 @@ bool expr_is_str(const Expr *e) {
     }
 }
 
+bool expr_is_unary(const Expr *e) {
+    if (!e) return false;
+    switch (e->data) {
+        case Unary(op, is_postfix, operand): return true;
+        default: return false;
+    }
+}
+
 /* =========================================================================
  * Statements
  * ========================================================================= */
