@@ -168,6 +168,13 @@ Standalone tagged unions (`choice ExprData { Int { char *lit; }; Binary { ... };
 ### 8. Modules (`import`) & Encapsulation
 `import "arena.ce";` imports declarations and auto-emits sibling `.h` headers. Primitive `linear struct` fields, construction, `transition()`, and `forget()` are private to their defining `.ce` file; composite structs remain public with per-field linear move-out/put-back.
 
+**Interop guidance — `#include` vs `import` vs local `extern`:**
+
+- **`#include <foo.h>` / `#include "foo.h"` is the passthrough for C declarations.** Preprocessor lines are forwarded verbatim to the emitted C (and into the module's sibling `.h`), so anything a system or vendored header declares reaches the C compiler through the include — never through `ce`.
+- **`import "mod.ce"` is for other CE code only.** It pulls in a `.ce` module's public surface (types, functions, `enum` constants) and emits `#include "mod.h"` in the generated C.
+- **Local code should be CE.** When you vendor third-party C and want to keep it exactly as it is, `#include` its header as usual and **redeclare its exports locally** in the calling `.ce` module (`extern int foo(void);`, `extern type HANDLE;`, ...). Those local prototypes are the checker's contract — they let `ce` typecheck calls and document what the module uses — and they are deliberately **not** emitted into the generated C, because the forwarded `#include` already supplies the authoritative declaration (emitting a second one can clash with platform headers, e.g. MinGW/UCRT's `__declspec(dllimport)` marks).
+- See `examples/winsock_demo.ce` and `examples/socket_demo.ce` for the pattern in practice: `#include <winsock2.h>` plus local `extern` prototypes for every Winsock/CRT function the module calls.
+
 ---
 
 ## Real-World Architectural Patterns
