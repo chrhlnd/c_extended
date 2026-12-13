@@ -1,0 +1,6 @@
+// Issue #23: an inline 'linear choice' local variable type is not valid
+// syntax; recovery must terminate with a finite set of errors.
+boundary int main(void) {
+    linear choice { Ok { int x; }; Err {}; } r = Ok { .x = 1 };
+    return 0;
+}

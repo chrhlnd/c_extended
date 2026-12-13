@@ -175,7 +175,7 @@ if ($cacheOk) {
     $failed++
 }
 
-# Import cycle test: `import` is a visibility directive, so a cycle is legal —
+# Import cycle test: `import` is a visibility directive, so a cycle is legal -
 # the parser stops re-entering the ancestor chain and the build/run must succeed
 $cycleDir = "build/cycle_test"
 New-Item -ItemType Directory -Force -Path $cycleDir | Out-Null
@@ -366,13 +366,34 @@ $negTests = @(
     @{ File = "tests/err_param_spurious_linear.ce";        Expect = "parameter 'x' in 'bad_fn' is marked 'linear' but type 'int' is not linear" },
     @{ File = "tests/err_param_borrow_linear.ce";          Expect = "borrow parameter 'b' in 'bad_borrow' does not need 'linear'" },
     @{ File = "tests/err_ret_missing_linear.ce";           Expect = "linear return type 'Buf' of function 'buf_new' must be declared with 'linear'" },
-    @{ File = "tests/err_ret_spurious_linear.ce";          Expect = "function 'bad_ret' is marked 'linear' but return type 'int' is not linear" }
+    @{ File = "tests/err_ret_spurious_linear.ce";          Expect = "function 'bad_ret' is marked 'linear' but return type 'int' is not linear" },
+    @{ File = "tests/err_parse_stall_struct_field.ce";     Expect = "type name (got 'borrow')" },
+    @{ File = "tests/err_parse_stall_choice_local.ce";     Expect = "type name (got 'choice')" }
 )
 
 $ErrorActionPreference = "Continue"
+$ceExeFull = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($CeExe)
 foreach ($t in $negTests) {
-    $output = (& $CeExe $t.File --check-only 2>&1 | Out-String -Width 4096)
-    $code = $LASTEXITCODE
+    # Run with a hard timeout: a parser/checker regression that hangs
+    # (issue #23) must fail the suite, not wedge it.
+    $proc = New-Object System.Diagnostics.Process
+    $proc.StartInfo.FileName = $ceExeFull
+    $proc.StartInfo.Arguments = '"{0}" --check-only' -f $t.File
+    $proc.StartInfo.UseShellExecute = $false
+    $proc.StartInfo.RedirectStandardOutput = $true
+    $proc.StartInfo.RedirectStandardError = $true
+    $proc.StartInfo.WorkingDirectory = (Get-Location).Path
+    [void]$proc.Start()
+    $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
+    $stderrTask = $proc.StandardError.ReadToEndAsync()
+    if (-not $proc.WaitForExit(60000)) {
+        $proc.Kill()
+        Write-Host "[FAIL] $($t.File) (timed out after 60s - error recovery did not terminate)" -ForegroundColor Red
+        $failed++
+        continue
+    }
+    $output = $stdoutTask.Result + $stderrTask.Result
+    $code = $proc.ExitCode
     if ($code -ne 0 -and $output -match [regex]::Escape($t.Expect)) {
         Write-Host "[PASS] $($t.File) -> $($output.Trim().Split("`n")[0])" -ForegroundColor Green
         $passed++

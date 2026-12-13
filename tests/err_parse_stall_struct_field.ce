@@ -1,0 +1,10 @@
+// Issue #23: keywords where a type name is expected must not wedge the
+// parser's error recovery (it used to re-report the same errors forever).
+struct json_parser {
+    borrow Arena<?own> arena;
+    const char *s;
+};
+
+boundary int main(void) {
+    return 0;
+}

@@ -69,6 +69,21 @@ static bool expect(Parser *p, TokenKind k, const char *what) {
     return false;
 }
 
+/* Issue #23: error recovery must always make forward progress. When a
+ * production fails without consuming the current token (e.g. a keyword in
+ * type-name position), the enclosing recovery loop — which only stops at
+ * ';', '}' or EOF — would spin forever, re-printing the same errors and
+ * burning CPU indefinitely. Skip the offending token and resync to the
+ * next statement boundary. The underlying production already reported its
+ * own diagnostic, so this stays silent. */
+static void recover_and_skip(Parser *p) {
+    advance(p);
+    while (!check(p, TOK_SEMI) && !check(p, TOK_RBRACE) && !check(p, TOK_EOF)) {
+        advance(p);
+    }
+    if (check(p, TOK_SEMI)) advance(p);
+}
+
 static void register_type(Parser *p, const char *name) {
     for (size_t i = 0; i < p->type_count; i++) {
         if (strcmp(p->type_names[i], name) == 0) return;
@@ -948,7 +963,9 @@ static void parse_switch_cases(Parser *p, SwitchCase **out_cases, size_t *out_co
 
         while (!check(p, TOK_KW_CASE) && !check(p, TOK_KW_DEFAULT) &&
                !check(p, TOK_RBRACE) && !check(p, TOK_EOF)) {
+            size_t before = p->pos;
             Stmt *st = parse_stmt(p);
+            if (p->pos == before) recover_and_skip(p);
             DA_PUSH(sc.stmts, sc.stmt_count, sc.stmt_cap, st);
         }
 
@@ -1221,7 +1238,9 @@ static Stmt *parse_block(Parser *p) {
     expect(p, TOK_LBRACE, "'{'");
     Stmt *b = new_stmt(STMT_BLOCK, start);
     while (!check(p, TOK_RBRACE) && !check(p, TOK_EOF)) {
+        size_t before = p->pos;
         Stmt *st = parse_stmt(p);
+        if (p->pos == before) recover_and_skip(p);
         DA_PUSH(b->u.block.stmts, b->u.block.count, b->u.block.cap, st);
     }
     expect(p, TOK_RBRACE, "'}'");
@@ -1259,6 +1278,7 @@ static Decl *parse_struct_decl(Parser *p, bool is_linear, bool is_typedef, const
 
     expect(p, TOK_LBRACE, "'{' in struct");
     while (!check(p, TOK_RBRACE) && !check(p, TOK_EOF)) {
+        size_t before = p->pos;
         FieldDecl fd = {0};
         fd.line = peek(p)->line;
         char *fpre = parse_attr_text(p);
@@ -1277,6 +1297,7 @@ static Decl *parse_struct_decl(Parser *p, bool is_linear, bool is_typedef, const
         fd.attrs = join_attrs(fpre, fpost);
         expect(p, TOK_SEMI, "';' after struct field");
         DA_PUSH(d->u.struct_d.fields, d->u.struct_d.field_count, d->u.struct_d.field_cap, fd);
+        if (p->pos == before) recover_and_skip(p);
     }
     expect(p, TOK_RBRACE, "'}' after struct");
 
@@ -1297,6 +1318,7 @@ static Decl *parse_struct_decl(Parser *p, bool is_linear, bool is_typedef, const
 static void parse_choice_variants(Parser *p, Decl *d) {
     expect(p, TOK_LBRACE, "'{' in choice");
     while (!check(p, TOK_RBRACE) && !check(p, TOK_EOF)) {
+        size_t before = p->pos;
         VariantDecl vd = {0};
         const Token *vn = peek(p);
         vd.line = vn->line;
@@ -1305,6 +1327,7 @@ static void parse_choice_variants(Parser *p, Decl *d) {
         }
         if (match(p, TOK_LBRACE)) {
             while (!check(p, TOK_RBRACE) && !check(p, TOK_EOF)) {
+                size_t fbefore = p->pos;
                 FieldDecl fd = {0};
                 fd.line = peek(p)->line;
                 if (match(p, TOK_KW_BORROW)) {
@@ -1318,11 +1341,13 @@ static void parse_choice_variants(Parser *p, Decl *d) {
                 parse_optional_array_suffix(p, fd.type);
                 expect(p, TOK_SEMI, "';' after variant field");
                 DA_PUSH(vd.fields, vd.field_count, vd.field_cap, fd);
+                if (p->pos == fbefore) recover_and_skip(p);
             }
             expect(p, TOK_RBRACE, "'}' after variant fields");
         }
         match(p, TOK_SEMI); /* optional ';' after variant */
         DA_PUSH(d->u.choice_d.variants, d->u.choice_d.variant_count, d->u.choice_d.variant_cap, vd);
+        if (p->pos == before) recover_and_skip(p);
     }
     expect(p, TOK_RBRACE, "'}' after choice");
 }
@@ -1960,7 +1985,12 @@ Program *ce_parse(const TokenList *tokens, const char *filename, int *err_count)
     }
 
     while (!check(&p, TOK_EOF)) {
+        /* Belt-and-braces (issue #23): every declaration production must
+         * consume at least one token or report an error and skip ahead.
+         * If one ever returns without progress, resync instead of spinning. */
+        size_t before = p.pos;
         parse_decl(&p, prog);
+        if (p.pos == before) recover_and_skip(&p);
     }
 
     if (seeded) import_chain_pop();
