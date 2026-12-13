@@ -1493,6 +1493,39 @@ static bool already_imported(Parser *p, const char *path) {
     return false;
 }
 
+/* Ancestor import chain: `import` is a visibility directive, so re-importing
+ * a module already in the chain (a cycle) means "do nothing and move on" —
+ * this guard exists purely to stop infinite parsing (issue #21). Each
+ * recursive ce_parse() call gets a fresh Parser, so per-parser state cannot
+ * see ancestors; track the chain process-wide instead. Push/pop are
+ * stack-disciplined, so a linked list is the stack: no depth cap, no path
+ * length cap. Nodes live on the shared arena (freed wholesale at teardown),
+ * so pop only rewinds the head. */
+typedef struct ImportLink {
+    struct ImportLink *prev;
+    const char *path;
+} ImportLink;
+
+static ImportLink *import_chain_head = NULL;
+
+static void import_chain_push(CeArena *arena, const char *path) {
+    ImportLink *link = (ImportLink *)arena_alloc(arena, sizeof(ImportLink));
+    link->path = arena_strdup(arena, path);
+    link->prev = import_chain_head;
+    import_chain_head = link;
+}
+
+static void import_chain_pop(void) {
+    import_chain_head = import_chain_head->prev;
+}
+
+static bool import_in_chain(const char *path) {
+    for (ImportLink *l = import_chain_head; l; l = l->prev) {
+        if (strcmp(l->path, path) == 0) return true;
+    }
+    return false;
+}
+
 static void add_imported_path(Parser *p, Program *prog, const char *path) {
     for (size_t i = 0; i < prog->imported_count; i = i + 1) {
         if (strcmp(prog->imported_paths[i], path) == 0) return;
@@ -1516,6 +1549,14 @@ static void handle_import(Parser *p, Program *prog, const Token *start) {
 
     char full_path[512];
     resolve_relative_path(p->filename, rel, full_path, 512);
+
+    /* `import` is a visibility directive: if the module is already in the
+     * ancestor chain (a cycle), it is already being parsed and its public
+     * decls will be pulled in when it finishes — do nothing and move on
+     * (issue #21; the C side handles cycles via #pragma once headers and
+     * the cycle-safe build graph) */
+    if (import_in_chain(full_path)) return;
+
     if (already_imported(p, full_path)) return;
     p->imported_files = (char **)arena_da_grow(p->arena, p->imported_files, p->imported_count, &p->imported_cap, sizeof(char *));
     p->imported_files[p->imported_count] = arena_strdup(p->arena, full_path);
@@ -1530,7 +1571,9 @@ static void handle_import(Parser *p, Program *prog, const Token *start) {
     }
 
     TokenList itoks = ce_lex(p->arena, src, full_path, p->err_count);
+    import_chain_push(p->arena, full_path);
     Program *iprog = ce_parse(p->arena, &itoks, arena_strdup(p->arena, full_path), p->err_count);
+    import_chain_pop();
 
     for (size_t i = 0; i < iprog->imported_count; i = i + 1) {
         add_imported_path(p, prog, iprog->imported_paths[i]);

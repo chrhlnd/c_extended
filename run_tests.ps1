@@ -175,6 +175,57 @@ if ($cacheOk) {
     $failed++
 }
 
+# Import cycle test: `import` is a visibility directive, so a cycle is legal —
+# the parser stops re-entering the ancestor chain and the build/run must succeed
+$cycleDir = "build/cycle_test"
+New-Item -ItemType Directory -Force -Path $cycleDir | Out-Null
+$cyA = "$cycleDir/cy_a.ce"
+$cyB = "$cycleDir/cy_b.ce"
+$cyMain = "$cycleDir/cy_main.ce"
+$cyExe = "$cycleDir/cy_main.exe"
+@"
+import "cy_b.ce";
+
+int cy_a(void) {
+    return cy_b() + 1;
+}
+"@ | Set-Content -Path $cyA -Encoding ASCII
+@"
+import "cy_a.ce";
+
+int cy_b(void) {
+    return 41;
+}
+"@ | Set-Content -Path $cyB -Encoding ASCII
+@"
+#include <stdio.h>
+
+import "cy_a.ce";
+
+extern int printf(const char *fmt, ...);
+
+boundary int main(void) {
+    printf("%d\n", cy_a());
+    return 0;
+}
+"@ | Set-Content -Path $cyMain -Encoding ASCII
+
+$cycleOk = $true
+& $CeExe build $cyMain -o $cyExe --no-cache
+if ($LASTEXITCODE -ne 0) { $cycleOk = $false }
+$outCyc = if ($cycleOk) { (& ".\$cyExe" | Out-String).Trim() } else { "" }
+if ($outCyc -ne "42") { $cycleOk = $false }
+
+Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $cycleDir
+Remove-Item -Force -ErrorAction SilentlyContinue ".ce_tmp/cy_a.*", ".ce_tmp/cy_b.*", ".ce_tmp/cy_main.*"
+if ($cycleOk) {
+    Write-Host "[PASS] import cycle (a -> b -> a builds and runs; visibility directive, no error)" -ForegroundColor Green
+    $passed++
+} else {
+    Write-Host "[FAIL] import cycle" -ForegroundColor Red
+    $failed++
+}
+
 Write-Host "`n=== Negative Static Checker Tests (must reject with expected diagnostic) ===" -ForegroundColor Cyan
 $negTests = @(
     @{ File = "tests/err_leak_return.ce";          Expect = "leaked at return" },

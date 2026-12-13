@@ -1558,6 +1558,40 @@ static bool already_imported(Parser *p, const char *path) {
     return false;
 }
 
+/* Ancestor import chain: `import` is a visibility directive, so re-importing
+ * a module already in the chain (a cycle) means "do nothing and move on" —
+ * this guard exists purely to stop infinite parsing (issue #21). Each
+ * recursive ce_parse() call gets a fresh Parser, so per-parser state cannot
+ * see ancestors; track the chain process-wide instead. Push/pop are
+ * stack-disciplined, so a linked list is the stack: no depth cap, no path
+ * length cap. Nodes and paths are bump-allocated (ce_alloc/ce_strdup) and
+ * never freed individually — pop only rewinds the head; the arena is
+ * reclaimed wholesale at teardown. */
+typedef struct ImportLink {
+    struct ImportLink *prev;
+    const char *path;
+} ImportLink;
+
+static ImportLink *import_chain_head = NULL;
+
+static void import_chain_push(const char *path) {
+    ImportLink *link = (ImportLink *)ce_alloc(sizeof(ImportLink));
+    link->path = ce_strdup(path);
+    link->prev = import_chain_head;
+    import_chain_head = link;
+}
+
+static void import_chain_pop(void) {
+    import_chain_head = import_chain_head->prev;
+}
+
+static bool import_in_chain(const char *path) {
+    for (ImportLink *l = import_chain_head; l; l = l->prev) {
+        if (strcmp(l->path, path) == 0) return true;
+    }
+    return false;
+}
+
 static void handle_import(Parser *p, Program *prog, const Token *start) {
     const Token *ptok = peek(p);
     if (!expect(p, TOK_STR_LIT, "string path after 'import'")) return;
@@ -1574,6 +1608,14 @@ static void handle_import(Parser *p, Program *prog, const Token *start) {
 
     char full_path[512];
     resolve_relative_path(p->filename, rel, full_path, sizeof(full_path));
+
+    /* `import` is a visibility directive: if the module is already in the
+     * ancestor chain (a cycle), it is already being parsed and its public
+     * decls will be pulled in when it finishes — do nothing and move on
+     * (issue #21; the C side handles cycles via #pragma once headers and
+     * the cycle-safe build graph) */
+    if (import_in_chain(full_path)) return;
+
     if (already_imported(p, full_path)) return;
     DA_PUSH(p->imported_files, p->imported_count, p->imported_cap, ce_strdup(full_path));
 
@@ -1586,7 +1628,9 @@ static void handle_import(Parser *p, Program *prog, const Token *start) {
     }
 
     TokenList itoks = ce_lex(src, full_path, p->err_count);
+    import_chain_push(full_path);
     Program *iprog = ce_parse(&itoks, ce_strdup(full_path), p->err_count);
+    import_chain_pop();
     free(src);
 
     /* Record transitive imports first, then this module */
