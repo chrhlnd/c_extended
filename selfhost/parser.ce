@@ -1833,9 +1833,28 @@ Program *ce_parse(CeArena *arena, const TokenList *tokens, const char *filename,
     Program *prog = (Program *)arena_alloc(arena, sizeof(Program));
     prog->filename = filename;
 
+    /* Seed the ancestor chain with this file when parsing starts from the
+     * top (chain empty): a module that imports back into the root is then
+     * recognized as a cycle and skipped, instead of re-parsing the root as
+     * a second instance and pulling its own decls back with is_imported
+     * (issue #22). Recursive import parses always run with a non-empty
+     * chain, so they never seed. The seed path is normalized (slashes,
+     * no . / .. segments) so it matches the resolved paths that
+     * handle_import compares against. */
+    bool seeded = (import_chain_head == NULL);
+    if (seeded) {
+        char norm[512];
+        snprintf(norm, 512, "%s", filename);
+        normalize_path(norm);
+        import_chain_push(arena, norm);
+    }
+
     while (!check(&p, TOK_EOF)) {
         parse_decl(&p, prog);
     }
+
+    if (seeded) import_chain_pop();
+
     return prog;
 }
 

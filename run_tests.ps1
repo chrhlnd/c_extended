@@ -226,6 +226,66 @@ if ($cycleOk) {
     $failed++
 }
 
+# Import cycle through the ROOT file (issue #22): a module importing back into
+# the compile root must be recognized as a cycle. If the root is not on the
+# ancestor chain, the back-import re-parses the root and pulls its own decls
+# back with is_imported = true, breaking encapsulation checks on the root's
+# own linear structs ("cannot construct/access ... outside its defining
+# module" reported inside the defining module itself).
+$rootCycleDir = "build/root_cycle_test"
+New-Item -ItemType Directory -Force -Path $rootCycleDir | Out-Null
+$rcA = "$rootCycleDir/rc_a.ce"
+$rcB = "$rootCycleDir/rc_b.ce"
+$rcExe = "$rootCycleDir/rc_a.exe"
+@"
+#include <stdio.h>
+
+import "rc_b.ce";
+
+extern int printf(const char *fmt, ...);
+
+int rc_shared = 0;
+
+linear struct RcBox {
+    int *payload;
+};
+
+linear RcBox rc_box_make(void) {
+    return RcBox { .payload = &rc_shared };
+}
+
+boundary int main(void) {
+    rc_shared = 41;
+    linear RcBox box = rc_box_make();
+    printf("%d\n", *(box.payload) + rc_helper());
+    forget(box);
+    return 0;
+}
+"@ | Set-Content -Path $rcA -Encoding ASCII
+@"
+import "rc_a.ce";
+
+int rc_helper(void) {
+    return 1;
+}
+"@ | Set-Content -Path $rcB -Encoding ASCII
+
+$rootCycleOk = $true
+& $CeExe build $rcA -o $rcExe --no-cache 2>&1 | Out-Null
+if ($LASTEXITCODE -ne 0) { $rootCycleOk = $false }
+$outRoot = if ($rootCycleOk) { (& ".\$rcExe" | Out-String).Trim() } else { "" }
+if ($outRoot -ne "42") { $rootCycleOk = $false }
+
+Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $rootCycleDir
+Remove-Item -Force -ErrorAction SilentlyContinue ".ce_tmp/rc_a.*", ".ce_tmp/rc_b.*"
+if ($rootCycleOk) {
+    Write-Host "[PASS] import cycle through root (root <-> module builds and runs; root's linear struct stays encapsulated)" -ForegroundColor Green
+    $passed++
+} else {
+    Write-Host "[FAIL] import cycle through root" -ForegroundColor Red
+    $failed++
+}
+
 Write-Host "`n=== Negative Static Checker Tests (must reject with expected diagnostic) ===" -ForegroundColor Cyan
 $negTests = @(
     @{ File = "tests/err_leak_return.ce";          Expect = "leaked at return" },

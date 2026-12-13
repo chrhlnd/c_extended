@@ -636,6 +636,19 @@ boundary static int compile_unit(CeArena *arena, const char *in_path, const char
     if (c_out) {
         char tmp_c[560];
         snprintf(tmp_c, 560, "%s.ce_tmp_out", c_out);
+        /* When a sibling header is emitted, the .c includes it (by basename —
+         * it sits next to the .h) and leaves type definitions to it; pragma
+         * once dedupes import cycles. */
+        char self_hdr[128];
+        const char *self_hdr_arg = NULL;
+        if (h_out) {
+            const char *hs1 = strrchr(h_out, '/');
+            const char *hs2 = strrchr(h_out, '\\');
+            const char *hbase = (hs1 > hs2 ? hs1 : hs2);
+            hbase = hbase ? hbase + 1 : h_out;
+            snprintf(self_hdr, 128, "%s", hbase);
+            self_hdr_arg = self_hdr;
+        }
         {
             Ok(fh) = file_open_write(tmp_c) else {
                 case Error:
@@ -644,11 +657,21 @@ boundary static int compile_unit(CeArena *arena, const char *in_path, const char
             };
             defer file_close(fh);
             FILE *fp = borrow(fh) file_fp(fh);
-            checked = ce_codegen_unit(checked, prog, fp);
+            checked = ce_codegen_unit(checked, prog, fp, self_hdr_arg);
         }
         commit_if_changed(arena, tmp_c, c_out);
     } else if (emit_stdout) {
-        checked = ce_codegen_unit(checked, prog, stdout);
+        char self_hdr[128];
+        const char *self_hdr_arg = NULL;
+        if (h_out) {
+            const char *hs1 = strrchr(h_out, '/');
+            const char *hs2 = strrchr(h_out, '\\');
+            const char *hbase = (hs1 > hs2 ? hs1 : hs2);
+            hbase = hbase ? hbase + 1 : h_out;
+            snprintf(self_hdr, 128, "%s", hbase);
+            self_hdr_arg = self_hdr;
+        }
+        checked = ce_codegen_unit(checked, prog, stdout, self_hdr_arg);
     }
 
     if (h_out) {

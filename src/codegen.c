@@ -1314,7 +1314,7 @@ static void emit_slice_preamble(const Program *prog, FILE *out, bool include_che
     free(ss.items);
 }
 
-int ce_codegen(const Program *prog, FILE *out) {
+int ce_codegen(const Program *prog, FILE *out, const char *self_header) {
     Codegen cg = {0};
     cg.out = out;
     cg.prog = prog;
@@ -1329,18 +1329,38 @@ int ce_codegen(const Program *prog, FILE *out) {
                  "#define CE_UNREACHABLE() ((void)0)\n"
                  "#endif\n\n");
 
-    /* Emit #include / import preproc lines first so types like uint8_t exist before slice typedefs */
-    for (size_t i = 0; i < prog->count; i++) {
-        if (!prog->decls[i]->is_imported &&
-            (prog->decls[i]->kind == DECL_PREPROC || prog->decls[i]->kind == DECL_IMPORT)) {
-            emit_decl(&cg, prog->decls[i]);
+    if (self_header) {
+        /* Include this module's own generated header first: type definitions
+         * (struct/choice/typedef/enum) live there, and the header is
+         * #pragma once — so an import cycle that pulls this module's header
+         * back in (via a back-importing module) cannot re-define its types.
+         * The .c then emits only function bodies and globals. */
+        fprintf(out, "#include \"%s\"\n\n", self_header);
+    }
+
+    /* Emit #include / import preproc lines first so types like uint8_t exist before slice typedefs.
+     * With a sibling header these already arrived via the include above (the header
+     * forwards every non-imported preproc line); re-emitting them is harmless but
+     * redundant, so skip when the header covers it. */
+    if (!self_header) {
+        for (size_t i = 0; i < prog->count; i++) {
+            if (!prog->decls[i]->is_imported &&
+                (prog->decls[i]->kind == DECL_PREPROC || prog->decls[i]->kind == DECL_IMPORT)) {
+                emit_decl(&cg, prog->decls[i]);
+            }
         }
     }
     emit_slice_preamble(prog, out, true);
 
     for (size_t i = 0; i < prog->count; i++) {
-        if (prog->decls[i]->kind == DECL_PREPROC || prog->decls[i]->kind == DECL_IMPORT) continue;
-        emit_decl(&cg, prog->decls[i]);
+        const Decl *d = prog->decls[i];
+        if (d->kind == DECL_PREPROC || d->kind == DECL_IMPORT) continue;
+        /* With a sibling header, type definitions come from it (included
+         * above); re-emitting them here would duplicate under a cycle. */
+        if (self_header &&
+            (d->kind == DECL_STRUCT || d->kind == DECL_CHOICE ||
+             d->kind == DECL_TYPEDEF || d->kind == DECL_ENUM)) continue;
+        emit_decl(&cg, d);
     }
     return 0;
 }
@@ -1357,7 +1377,11 @@ int ce_codegen_header(const Program *prog, FILE *out) {
     for (size_t i = 0; i < prog->count; i++) {
         const Decl *d = prog->decls[i];
         if (d->is_imported) continue;
-        if (d->kind == DECL_PREPROC && strstr(d->u.preproc, "#include") != NULL) {
+        if (d->kind == DECL_PREPROC) {
+            /* Forward every non-imported preproc line (includes, defines,
+             * pragma blocks, ...) so the header is self-sufficient for the
+             * type definitions below. #pragma once keeps it from leaking
+             * into other translation units. */
             fprintf(out, "%s\n", d->u.preproc);
         } else if (d->kind == DECL_IMPORT) {
             emit_import_include(&cg, d->u.import_path);

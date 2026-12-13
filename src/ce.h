@@ -582,7 +582,7 @@ char *ce_read_file(const char *path);
 Program *ce_parse(const TokenList *tokens, const char *filename, int *err_count);
 int ce_check(Program *prog);
 void ce_slice_mangle(const TypeRef *tr, char *buf, size_t bufsz);
-int ce_codegen(const Program *prog, FILE *out);
+int ce_codegen(const Program *prog, FILE *out, const char *self_header);
 int ce_codegen_header(const Program *prog, FILE *out);
 
 #endif /* CE_H */

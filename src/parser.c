@@ -1566,7 +1566,13 @@ static bool already_imported(Parser *p, const char *path) {
  * stack-disciplined, so a linked list is the stack: no depth cap, no path
  * length cap. Nodes and paths are bump-allocated (ce_alloc/ce_strdup) and
  * never freed individually — pop only rewinds the head; the arena is
- * reclaimed wholesale at teardown. */
+ * reclaimed wholesale at teardown.
+ *
+ * The chain is seeded with the compile root in ce_parse itself, so a module
+ * that imports back into the root is recognized as a cycle too (issue #22):
+ * without the root in the chain, the back-import re-parsed the root as a
+ * second instance and pulled its own decls back with is_imported = true,
+ * breaking encapsulation checks on the root's linear structs. */
 typedef struct ImportLink {
     struct ImportLink *prev;
     const char *path;
@@ -1937,9 +1943,27 @@ Program *ce_parse(const TokenList *tokens, const char *filename, int *err_count)
     Program *prog = (Program *)ce_alloc(sizeof(Program));
     prog->filename = filename;
 
+    /* Seed the ancestor chain with this file when parsing starts from the
+     * top (chain empty): a module that imports back into the root is then
+     * recognized as a cycle and skipped, instead of re-parsing the root as
+     * a second instance and pulling its own decls back with is_imported
+     * (issue #22). Recursive import parses always run with a non-empty
+     * chain, so they never seed. The seed path is normalized (slashes,
+     * no . / .. segments) so it matches the resolved paths that
+     * handle_import compares against. */
+    bool seeded = (import_chain_head == NULL);
+    if (seeded) {
+        char norm[512];
+        snprintf(norm, sizeof(norm), "%s", filename);
+        normalize_path(norm);
+        import_chain_push(norm);
+    }
+
     while (!check(&p, TOK_EOF)) {
         parse_decl(&p, prog);
     }
+
+    if (seeded) import_chain_pop();
 
     return prog;
 }

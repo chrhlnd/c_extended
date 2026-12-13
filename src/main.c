@@ -611,7 +611,20 @@ static int compile_unit(const char *in_path, const char *c_out, const char *h_ou
             free(src);
             return 1;
         }
-        ce_codegen(prog, out);
+        /* When a sibling header is emitted, the .c includes it (by basename —
+         * it sits next to the .h) and leaves type definitions to it; pragma
+         * once dedupes import cycles. */
+        char self_hdr[128];
+        const char *self_hdr_arg = NULL;
+        if (h_out) {
+            const char *hs1 = strrchr(h_out, '/');
+            const char *hs2 = strrchr(h_out, '\\');
+            const char *hbase = (hs1 > hs2 ? hs1 : hs2);
+            hbase = hbase ? hbase + 1 : h_out;
+            snprintf(self_hdr, sizeof(self_hdr), "%s", hbase);
+            self_hdr_arg = self_hdr;
+        }
+        ce_codegen(prog, out, self_hdr_arg);
         fclose(out);
         commit_if_changed(tmp_c, c_out);
     }
@@ -900,7 +913,17 @@ int main(int argc, char **argv) {
         /* Emit to stdout */
         Program *prog = NULL;
         if (compile_unit(in_path, NULL, hdr_path, &prog) != 0) return 1;
-        ce_codegen(prog, stdout);
+        char self_hdr[128];
+        const char *self_hdr_arg = NULL;
+        if (hdr_path) {
+            const char *hs1 = strrchr(hdr_path, '/');
+            const char *hs2 = strrchr(hdr_path, '\\');
+            const char *hbase = (hs1 > hs2 ? hs1 : hs2);
+            hbase = hbase ? hbase + 1 : hdr_path;
+            snprintf(self_hdr, sizeof(self_hdr), "%s", hbase);
+            self_hdr_arg = self_hdr;
+        }
+        ce_codegen(prog, stdout, self_hdr_arg);
         return 0;
     }
 
