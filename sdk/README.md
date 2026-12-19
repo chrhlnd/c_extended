@@ -248,6 +248,8 @@ Distilled from wrapping real C APIs (such as SDL3 GPU/audio/windowing in `ce_sdl
 | **`list_push(a, &xs, val)`** | `if (!list_push(a, &p->names, s)) return false;` | Non-linear `[..]T` only: mutates `&xs` in place, returns `bool`. |
 | **`list_push(a, xs, val)`** | `Ok(next) = borrow(a) list_push(a, xs, val) else { case Oom(kept): ... };` | By-value push returning `Ok { list }` / `Oom { list }`; on `linear [..]T` consumes `xs` and verifies owner `a`. |
 | **`list_copy(dst, xs)`** | `Ok(cp) = borrow(dst) list_copy(dst, xs) else { case Oom(empty): ... };` | Borrows `xs`; copies elements into a new list owned by `dst`. |
+| **`list_reserve(a, xs, min_cap)`** | `Ok(xs) = borrow(a) list_reserve(a, xs, 64) else { case Oom(kept): ... };` | Pre-allocates capacity for at least `min_cap` elements (`&xs` returns `bool` on non-linear `[..]T`). |
+| **`list_try_compact(a, xs)`** | `xs = borrow(a) list_try_compact(a, xs);` | Best-effort shrink to fit `xs.len` via `a.grow` (or `a.free` if `len == 0`); leaves buffer untouched on `NULL` (`&xs` returns `bool`). |
 | **`list_release(a, xs)`** | `list_release(a, xs);` | Verifies owner `a`, consumes `xs`, calls `a.free` if non-`NULL`. |
 | **`forget(val)`** | `forget(h);` | Statically consumes a linear variable (private to defining module for encapsulated structs). |
 | **`transition(val, Type<S>)`** | `transition(s, Socket<Errored>)` | Zero-cost typestate transition (private to defining module for encapsulated structs). |

@@ -53,6 +53,14 @@ boundary int main(void) {
     linear [..]int nums = borrow(a1) list_new(int);
     defer list_release(a1, nums);
 
+    Ok(reserved) = borrow(a1) list_reserve(a1, nums, 32) else {
+        case Oom(kept):
+            nums = borrow(a1) kept;
+            return 1;
+    };
+    nums = borrow(a1) reserved;
+    if (nums.cap < 32) return 1;
+
     for (int i = 1; i <= 10; i++) {
         Ok(next) = borrow(a1) list_push(a1, nums, i * 10) else {
             case Oom(kept):
@@ -61,6 +69,9 @@ boundary int main(void) {
         };
         nums = borrow(a1) next;
     }
+
+    nums = borrow(a1) list_try_compact(a1, nums);
+    if (nums.cap != nums.len) return 1;
 
     []int mid = borrow(a1) nums[2..5];
     printf("nums len=%zu cap=%zu mid_sum=%d last=%d\n",
@@ -92,7 +103,20 @@ boundary int main(void) {
     printf("names len=%zu [0]=%s [1]=%s\n", names.len, names[0], names[1]);
 
     NameBag bag = { 0 };
+    if (!list_reserve(a1, &bag.names, 16)) {
+        list_release(a1, bag.names);
+        return 1;
+    }
+    if (bag.names.cap < 16) {
+        list_release(a1, bag.names);
+        return 1;
+    }
     if (!bag_add(a1, &bag, "one") || !bag_add(a1, &bag, "two")) {
+        list_release(a1, bag.names);
+        return 1;
+    }
+    list_try_compact(a1, &bag.names);
+    if (bag.names.cap != bag.names.len) {
         list_release(a1, bag.names);
         return 1;
     }

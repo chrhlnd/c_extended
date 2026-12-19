@@ -141,7 +141,7 @@
         },
         {
           "name": "support.function.builtin.ce",
-          "match": "\\b(forget|transition|cancel|clone|span_str|span_array|span_from|list_new|list_push|list_copy|list_release)\\b"
+          "match": "\\b(forget|transition|cancel|clone|span_str|span_array|span_from|list_new|list_push|list_copy|list_reserve|list_try_compact|list_release)\\b"
         }
       ]
     },

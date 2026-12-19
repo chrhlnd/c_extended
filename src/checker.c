@@ -1863,6 +1863,107 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                 e->u.call.resolved_slice_type = ce_strdup(mbuf);
                 return res;
             }
+            if (strcmp(fname, "list_reserve") == 0) {
+                if (e->u.call.arg_count != 3) {
+                    check_error(c, e->line, "list_reserve() expects 3 arguments: (alloc, list, min_cap)");
+                    return res;
+                }
+                ExprVal av = check_expr(c, e->u.call.args[0], fs);
+                check_allocator_arg(c, &av, e->line, "list_reserve()");
+                bool is_ptr_reserve = (e->u.call.args[1]->kind == EXPR_UNARY && e->u.call.args[1]->u.unary.op == TOK_AMP);
+                ExprVal lv = check_expr(c, is_ptr_reserve ? e->u.call.args[1]->u.unary.operand : e->u.call.args[1], fs);
+                check_expr(c, e->u.call.args[2], fs);
+                if (is_ptr_reserve) {
+                    if (!lv.type || !lv.type->is_list) {
+                        check_error(c, e->line, "list_reserve() argument 2 pointer must point to a non-linear '[..]T' list");
+                        return res;
+                    }
+                    if (lv.type->is_linear_list) {
+                        check_error(c, e->line, "cannot use '&list' in-place reserve on a linear '[..]T' list (pass by value)");
+                        return res;
+                    }
+                    char mbuf[128];
+                    ce_list_mangle(lv.type, mbuf, sizeof(mbuf));
+                    e->u.call.resolved_slice_type = ce_strdup(mbuf);
+                    TypeRef *bt = (TypeRef *)calloc(1, sizeof(TypeRef));
+                    bt->base_name = ce_strdup("bool");
+                    res.type = bt;
+                    return res;
+                }
+                if (!lv.type || !lv.type->is_list || lv.type->pointer_depth > 0) {
+                    check_error(c, e->line, "list_reserve() argument 2 must be a '[..]T' list");
+                    return res;
+                }
+                if (lv.type->is_linear_list) {
+                    if (av.var_idx >= 0 && (!lv.is_borrow_alias || !expr_has_borrow_owner(c, &lv, av.var_idx))) {
+                        check_error(c, e->line, "argument 2 in call to 'list_reserve' must be borrowed from '%s'", c->vars[av.var_idx].name);
+                    }
+                    consume_val(c, &lv, fs, 0, NULL, e->line, "list_reserve()");
+                }
+                char mbuf[128];
+                ce_list_mangle(lv.type, mbuf, sizeof(mbuf));
+                e->u.call.resolved_slice_type = ce_strdup(mbuf);
+                TypeSym *rsym = ensure_list_result_type(c, lv.type);
+                res.tsym = rsym;
+                res.is_linear = lv.type->is_linear_list;
+                if (lv.type->is_linear_list && av.var_idx >= 0) {
+                    res.is_borrow_alias = true;
+                    res.borrow_from_borrow = true;
+                    res.borrow_owner_slot = av.var_idx;
+                    res.borrow_var_name = c->vars[av.var_idx].name;
+                }
+                c->called_choice_fn = true;
+                return res;
+            }
+            if (strcmp(fname, "list_try_compact") == 0) {
+                if (e->u.call.arg_count != 2) {
+                    check_error(c, e->line, "list_try_compact() expects 2 arguments: (alloc, list)");
+                    return res;
+                }
+                ExprVal av = check_expr(c, e->u.call.args[0], fs);
+                check_allocator_arg(c, &av, e->line, "list_try_compact()");
+                bool is_ptr_compact = (e->u.call.args[1]->kind == EXPR_UNARY && e->u.call.args[1]->u.unary.op == TOK_AMP);
+                ExprVal lv = check_expr(c, is_ptr_compact ? e->u.call.args[1]->u.unary.operand : e->u.call.args[1], fs);
+                if (is_ptr_compact) {
+                    if (!lv.type || !lv.type->is_list) {
+                        check_error(c, e->line, "list_try_compact() argument 2 pointer must point to a non-linear '[..]T' list");
+                        return res;
+                    }
+                    if (lv.type->is_linear_list) {
+                        check_error(c, e->line, "cannot use '&list' in-place try_compact on a linear '[..]T' list (pass by value)");
+                        return res;
+                    }
+                    char mbuf[128];
+                    ce_list_mangle(lv.type, mbuf, sizeof(mbuf));
+                    e->u.call.resolved_slice_type = ce_strdup(mbuf);
+                    TypeRef *bt = (TypeRef *)calloc(1, sizeof(TypeRef));
+                    bt->base_name = ce_strdup("bool");
+                    res.type = bt;
+                    return res;
+                }
+                if (!lv.type || !lv.type->is_list || lv.type->pointer_depth > 0) {
+                    check_error(c, e->line, "list_try_compact() argument 2 must be a '[..]T' list");
+                    return res;
+                }
+                if (lv.type->is_linear_list) {
+                    if (av.var_idx >= 0 && (!lv.is_borrow_alias || !expr_has_borrow_owner(c, &lv, av.var_idx))) {
+                        check_error(c, e->line, "argument 2 in call to 'list_try_compact' must be borrowed from '%s'", c->vars[av.var_idx].name);
+                    }
+                    consume_val(c, &lv, fs, 0, NULL, e->line, "list_try_compact()");
+                }
+                char mbuf[128];
+                ce_list_mangle(lv.type, mbuf, sizeof(mbuf));
+                e->u.call.resolved_slice_type = ce_strdup(mbuf);
+                res.type = lv.type;
+                res.is_linear = lv.type->is_linear_list;
+                if (lv.type->is_linear_list && av.var_idx >= 0) {
+                    res.is_borrow_alias = true;
+                    res.borrow_from_borrow = true;
+                    res.borrow_owner_slot = av.var_idx;
+                    res.borrow_var_name = c->vars[av.var_idx].name;
+                }
+                return res;
+            }
             /* Built-in span/slice constructors: span_str("..."), span_from(ptr, len), span_array(arr) */
             if (strcmp(fname, "span_str") == 0) {
                 if (e->u.call.arg_count != 1 || e->u.call.args[0]->kind != EXPR_STR) {

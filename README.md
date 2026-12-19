@@ -240,6 +240,8 @@ Distilled from wrapping real C APIs (such as SDL3 GPU/audio/windowing in `ce_sdl
 | **`list_push(a, &xs, val)`** | `if (!list_push(a, &p->names, s)) return false;` | Non-linear `[..]T` only: mutates `&xs` in place and returns `bool` (`true` on ok, `false` on OOM). |
 | **`list_push(a, xs, val)`** | `Ok(next) = borrow(a) list_push(a, xs, val) else { case Oom(kept): ... };` | By-value push returning `Ok { list }` / `Oom { list }`. On `linear [..]T`, consumes `xs` and verifies owner `a`. |
 | **`list_copy(dst, xs)`** | `Ok(cp) = borrow(dst) list_copy(dst, xs) else { case Oom(empty): ... };` | Borrows `xs` without consuming it; allocates a copy in `dst` and returns `Ok { list }` or `Oom { list }`. |
+| **`list_reserve(a, xs, min_cap)`** | `Ok(xs) = borrow(a) list_reserve(a, xs, 64) else { case Oom(kept): ... };` | Pre-allocates capacity for at least `min_cap` elements. Supports `&xs` returning `bool` on non-linear `[..]T`. |
+| **`list_try_compact(a, xs)`** | `xs = borrow(a) list_try_compact(a, xs);` | Best-effort shrink to fit `xs.len` via `a.grow(ctx, ptr, old, new)` (or `a.free` if `len == 0`). Returns list unchanged if allocator returns `NULL` (non-linear `&xs` returns `bool`). |
 | **`list_release(a, xs)`** | `list_release(a, xs);` | Verifies `xs` is borrowed from `a`, consumes `xs`, and calls `a.free` if non-`NULL`. |
 | **`forget(val)`** | `forget(h);` | Statically consumes a linear variable (destructor/sink, private to defining `.ce` module for encapsulated structs). |
 | **`transition(val, Type<S>)`** | `transition(s, Socket<Errored>)` | Zero-cost compile-time typestate transition (private to defining `.ce` module for encapsulated structs). |
