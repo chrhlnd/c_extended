@@ -225,9 +225,27 @@ Distilled from wrapping real C APIs (such as SDL3 GPU/audio/windowing in `ce_sdl
 ## Language Reference (Additions Over C99)
 
 - **Keywords:** `linear`, `choice`, `boundary`, `import`, `defer`, `cancel`, `forget`, `transition`, `borrow`, `compact`, `restrict` (plus contextual `extern [linear] type Name[<S1, S2>];`)
-- **Built-ins:** `span_str(lit)`, `span_array(arr)`, `span_from(ptr, len)`, `clone(owner.field)` (requires `forget(owner)`), types `[]T` / `const []T`, sub-slice `s[a..b]` / `s[a..]` / `s[..b]`
+- **Types:** `[]T` / `const []T` (fat slice `{ ptr, len }`), `[](T)` (slice of pointer/qualified element), `linear [..]T` / `linear [..](T)` (owning growable list `{ ptr, len, cap }`), blessed `linear struct Allocator` (`ctx`, `grow`, `free`)
 - **Typestate Syntax:** `<S1, S2>` on decls, `<S1 | S2>` union states, `<?var>` state-preserving polymorphism, `<_>` wildcard sink, `<fn>.Result` for inline function-scoped choices
 - **C99 Interop:** `#include` / `#define` / `#ifdef` passthrough (the canonical way C declarations reach the compiler — see [interop guidance](#8-c-like-file-modules-import--encapsulation)), checker-only `extern` prototypes for C stdlib/OS APIs (not emitted; the `#include` supplies the real declaration), `volatile`, `inline`, wide/UTF string & char literals (`L"..."`, `L'x'`), scientific-notation float literals (`1e9`, `1e-3`), GCC/Clang/MSVC attributes & calling conventions (`__attribute__((...))`, `__declspec(...)`, `WINAPI`/`CALLBACK`/`__stdcall`), inline assembly (`__asm__ [volatile] (...)`), variadic CE definitions (`...`, `va_list`, `va_start`/`va_arg`/`va_copy`/`va_end`), `do/while`, bitwise/modulo assignments, multi-variable declarations, function pointers, forward `typedef struct Foo Foo;`
+
+### Built-ins Reference
+
+| Built-in | Signature / Usage | Notes |
+| :--- | :--- | :--- |
+| **`span_str(lit)`** | `const []char s = span_str("hello");` | Slice from string literal (`len = sizeof - 1`, strips trailing `\0`). |
+| **`span_array(arr)`** | `[]T s = span_array(buf);` | Slice from a fixed-size C array (`len = sizeof(buf) / sizeof(buf[0])`). |
+| **`span_from(ptr, len)`** | `[]T s = span_from(ptr, len);` | Slice from a raw pointer + length. Inherit `borrow(owner)` if `ptr` is borrowed. |
+| **`list_new([T])`** | `linear [..]T xs = borrow(a) list_new();` | Creates an empty dynamic list tied to `a` (`list_new(T)` also supported for simple `T`). |
+| **`list_push(a, xs, val)`** | `Ok(next) = borrow(a) list_push(a, xs, val) else { case Oom(kept): ... };` | Consumes `xs`, verifies `xs` is borrowed from `a`, appends `val`, returns `Ok { list }` or `Oom { list }` (intact). |
+| **`list_copy(dst, xs)`** | `Ok(cp) = borrow(dst) list_copy(dst, xs) else { case Oom(empty): ... };` | Borrows `xs` without consuming it; allocates a copy in `dst` and returns `Ok { list }` or `Oom { list }`. |
+| **`list_release(a, xs)`** | `list_release(a, xs);` | Verifies `xs` is borrowed from `a`, consumes `xs`, and calls `a.free` if non-`NULL`. |
+| **`forget(val)`** | `forget(h);` | Statically consumes a linear variable (destructor/sink, private to defining `.ce` module for encapsulated structs). |
+| **`transition(val, Type<S>)`** | `transition(s, Socket<Errored>)` | Zero-cost compile-time typestate transition (private to defining `.ce` module for encapsulated structs). |
+| **`clone(owner.field)`** | `clone(s.ctrl)` | Strips borrow taint only into a `linear struct` or `linear choice` field; requires sacrificing `owner` via `forget(owner)` on every path. |
+| **`cancel(name)`** | `cancel(rb);` | Statically deactivates a named `defer(name)` (zero runtime flag). |
+
+> **Dynamic lists (`linear [..]T` / `linear [..](T)`) & `Allocator`:** Use parentheses for pointer/qualified element types (`linear [..](const char *) names;`, `linear [..](char **) list;`) so outer pointers (`linear [..](char *) *out;`) stay unambiguous. Sub-slicing `xs[a..b]` yields a borrowed `[]T` view, and `xs[i]` is bounds-checked (opt out with `-DCE_NO_BOUNDS_CHECK`). See [examples/list_demo.ce](examples/list_demo.ce). Linear element types (`linear [..]Handle`) are tracked in issue #25.
 
 ---
 
@@ -262,7 +280,7 @@ mingw32-make stage0
 # Transpile-only to inspect generated C99 (+ sibling .h header, write-if-changed)
 .\ce.exe examples/winsock_demo.ce -o build/winsock_demo.c
 
-# Run the full 102-test suite (17 end-to-end runnable/build tests + 85 negative checker tests)
+# Run the full 106-test suite (18 end-to-end runnable/build tests + 88 negative checker tests)
 powershell -ExecutionPolicy Bypass -File .\run_tests.ps1
 # (Optional: test a specific binary via -CeExe .\build\ce_stage0.exe)
 
@@ -293,7 +311,7 @@ powershell -ExecutionPolicy Bypass -File .\profile_bench.ps1
   - `compact_demo.ce` — Opt-in `compact struct`/`linear struct`/`choice` layout packing (`sizeof` shrinkage), positional-to-designated init expansion, and `&compact expr`
   - `cfg_stress_demo.ce` — C99 `do/while`, bitwise/modulo assignments, multi-decl, function pointers, nested `switch`-in-loop, `for`/`continue` + `defer`, backward `goto`
   - `mod_demo/` — Multi-file module composition (`arena.ce` + `main.ce` + `app/subdir_main.ce`) with automatic `.h` emission, `ce build`, `borrow(a) []char`, and `linear struct` encapsulation
-- `tests/` — 85 negative static-analysis tests covering leaks, double-consume, use-after-consume, typestates, live overwrites, explicit `linear` local/field/param/return declarations, exhaustive `switch`, `boundary`, per-field moves/reads/borrows, raw arrays/slices, module privacy, short-circuit `&&`/`||`, `defer`/`cancel`/`defer return`, `choice_bind`, `borrow` (escape, rebind, loop/branch mismatch, dependent linear parent-child ordering, composite fields, multi-owner/per-field tracking, explicit `borrow` choice fields), `clone()` sacrifice, opt-in `restrict` slice aliasing, `compact` (`#pragma pack` + `&compact`), and nested loop/switch CFGs
+- `tests/` — 88 negative static-analysis tests covering leaks, double-consume, use-after-consume, typestates, live overwrites, explicit `linear` local/field/param/return declarations, exhaustive `switch`, `boundary`, per-field moves/reads/borrows, raw arrays/slices, dynamic lists (`[..]T` / `Allocator`), module privacy, short-circuit `&&`/`||`, `defer`/`cancel`/`defer return`, `choice_bind`, `borrow` (escape, rebind, loop/branch mismatch, dependent linear parent-child ordering, composite fields, multi-owner/per-field tracking, explicit `borrow` choice fields), `clone()` sacrifice, opt-in `restrict` slice aliasing, `compact` (`#pragma pack` + `&compact`), and nested loop/switch CFGs
 - `profile_bench.ps1` & `profile_report.md` — C11 vs self-hosted CE benchmark harness and latest performance/memory/binary-size report
 - `editors/vscode/` — VS Code TextMate syntax highlighting extension for `.ce`/`.ceh` + `build_vsix.ps1`
 - `COMMANDS.md` — Agent & contributor procedures (`feature`, `verify`, `sync`, `release`)

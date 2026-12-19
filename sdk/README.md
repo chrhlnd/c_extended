@@ -9,8 +9,8 @@ Emits clean, dependency-free C99 (`-Wall -Wextra -Werror`) with `#line` directiv
 ## Contents
 - `bin/ce.exe` — Self-hosted `ce` compiler binary (Windows x64)
 - `examples/` — Runnable `.ce` examples (sockets, arenas, Winsock2, spans, `defer`/`cancel`, containers, modules)
-- `tests/` — 85 negative static-checker tests demonstrating every compile-time error check
-- `run_tests.ps1` — Full 93-test verification suite (`powershell -ExecutionPolicy Bypass -File .\run_tests.ps1 -CeExe .\bin\ce.exe`)
+- `tests/` — 88 negative static-checker tests demonstrating every compile-time error check
+- `run_tests.ps1` — Full 106-test verification suite (`powershell -ExecutionPolicy Bypass -File .\run_tests.ps1 -CeExe .\bin\ce.exe`)
 - `README.md` — This SDK reference
 - `SANITIZE.md` — Guide for running `-fanalyzer`, ASan/UBSan/TSan, CBMC, Frama-C, and `libFuzzer` on emitted C99
 - `LICENSE` — zlib License
@@ -234,8 +234,21 @@ Distilled from wrapping real C APIs (such as SDL3 GPU/audio/windowing in `ce_sdl
 
 ---
 
-### Keywords & Built-ins Summary
+### Keywords & Built-ins Reference
 - **Keywords:** `linear`, `choice`, `boundary`, `import`, `defer`, `cancel`, `forget`, `transition`, `borrow`, `compact`, `restrict`, contextual `extern [linear] type`
-- **Built-ins:** `span_str`, `span_array`, `span_from`, `clone`
-- **Syntax:** `[]T`, `const []T`, `restrict []T`, `s[a..b]`, `<S1 | S2>`, `<?var>`, `<_>`, `<fn>.Result`, `linear Type x = ...;` / `linear Type fn(linear Type x)` (required on linear locals, struct fields, consuming params & linear returns), `Variant(x) = expr [else { case ... }];`, `defer return <expr>;`, `T x = borrow(owner) expr;`, `x = borrow(owner) expr;`, `borrow(param) [linear] RetType fn(...)`, `&compact expr`
+- **Syntax:** `[]T`, `const []T`, `[](T)`, `restrict []T`, `linear [..]T`, `linear [..](T)`, blessed `linear struct Allocator`, `s[a..b]`, `<S1 | S2>`, `<?var>`, `<_>`, `<fn>.Result`, `linear Type x = ...;` / `linear Type fn(linear Type x)` (required on linear locals, struct fields, consuming params & linear returns), `Variant(x) = expr [else { case ... }];`, `defer return <expr>;`, `T x = borrow(owner) expr;`, `x = borrow(owner) expr;`, `borrow(param) [linear] RetType fn(...)`, `&compact expr`
 - **C99/GCC passthrough:** `volatile`, `inline`, wide/UTF literals (`L"..."`, `L'x'`, `u8"..."`), scientific float literals (`1e9`, `1e-3`), `__attribute__((...))` / `__declspec(...)` / calling conventions (`WINAPI`, `CALLBACK`, `__stdcall`, ...), inline assembly (`__asm__ [volatile] (...)`), variadic definitions (`...`, `va_list`, `va_start`/`va_arg`/`va_copy`/`va_end`) — see `examples/c99_passthrough_demo.ce`
+
+| Built-in | Usage | Description |
+| :--- | :--- | :--- |
+| **`span_str(lit)`** | `const []char s = span_str("hello");` | Slice from string literal (`len = sizeof - 1`, strips `\0`). |
+| **`span_array(arr)`** | `[]T s = span_array(buf);` | Slice from a fixed-size C array. |
+| **`span_from(ptr, len)`** | `[]T s = span_from(ptr, len);` | Slice from raw pointer + length (inherits `borrow(owner)` if `ptr` is borrowed). |
+| **`list_new([T])`** | `linear [..]T xs = borrow(a) list_new();` | Empty dynamic list tied to `a` (`list_new(T)` also allowed for simple `T`). |
+| **`list_push(a, xs, val)`** | `Ok(next) = borrow(a) list_push(a, xs, val) else { case Oom(kept): ... };` | Consumes `xs`, verifies owner `a`, appends `val`, returns `Ok { list }` / `Oom { list }`. |
+| **`list_copy(dst, xs)`** | `Ok(cp) = borrow(dst) list_copy(dst, xs) else { case Oom(empty): ... };` | Borrows `xs`; copies elements into a new list owned by `dst`. |
+| **`list_release(a, xs)`** | `list_release(a, xs);` | Verifies owner `a`, consumes `xs`, calls `a.free` if non-`NULL`. |
+| **`forget(val)`** | `forget(h);` | Statically consumes a linear variable (private to defining module for encapsulated structs). |
+| **`transition(val, Type<S>)`** | `transition(s, Socket<Errored>)` | Zero-cost typestate transition (private to defining module for encapsulated structs). |
+| **`clone(owner.field)`** | `clone(s.ctrl)` | Strips borrow taint into a `linear struct`/`choice` field; requires `forget(owner)` on every path. |
+| **`cancel(name)`** | `cancel(rb);` | Statically deactivates a named `defer(name)` (zero runtime flag). |

@@ -164,6 +164,8 @@ typedef struct {
     bool is_volatile;
     bool is_struct_kw;     /* written with 'struct Foo' */
     bool is_slice;         /* written as []T or const []T */
+    bool is_list;          /* written as [..]T (linear dynamic list) */
+    int elem_ptr_depth;    /* pointer depth inside [](T) / [..](T) */
     int pointer_depth;     /* number of '*' */
     bool is_array;
     char *array_size_expr; /* optional raw text for fixed array size */
@@ -582,6 +584,7 @@ char *ce_read_file(const char *path);
 Program *ce_parse(const TokenList *tokens, const char *filename, int *err_count);
 int ce_check(Program *prog);
 void ce_slice_mangle(const TypeRef *tr, char *buf, size_t bufsz);
+void ce_list_mangle(const TypeRef *tr, char *buf, size_t bufsz);
 int ce_codegen(const Program *prog, FILE *out, const char *self_header);
 int ce_codegen_header(const Program *prog, FILE *out);
 

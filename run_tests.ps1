@@ -21,7 +21,8 @@ $examples = @(
     @{ File = "examples/choice_bind_demo.ce"; Libs = @() },
     @{ File = "examples/borrow_demo.ce";      Libs = @() },
     @{ File = "examples/compact_demo.ce";     Libs = @() },
-    @{ File = "examples/c99_passthrough_demo.ce"; Libs = @() }
+    @{ File = "examples/c99_passthrough_demo.ce"; Libs = @() },
+    @{ File = "examples/list_demo.ce"; Libs = @() }
 )
 foreach ($ex in $examples) {
     $path = $ex.File
@@ -372,7 +373,10 @@ $negTests = @(
     @{ File = "tests/err_ret_missing_linear.ce";           Expect = "linear return type 'Buf' of function 'buf_new' must be declared with 'linear'" },
     @{ File = "tests/err_ret_spurious_linear.ce";          Expect = "function 'bad_ret' is marked 'linear' but return type 'int' is not linear" },
     @{ File = "tests/err_parse_stall_struct_field.ce";     Expect = "type name (got 'borrow')" },
-    @{ File = "tests/err_parse_stall_choice_local.ce";     Expect = "type name (got 'choice')" }
+    @{ File = "tests/err_parse_stall_choice_local.ce";     Expect = "type name (got 'choice')" },
+    @{ File = "tests/err_list_wrong_alloc.ce";             Expect = "argument 2 in call to 'list_push' must be borrowed from 'a2'" },
+    @{ File = "tests/err_list_alloc_dies_first.ce";        Expect = "cannot consume 'a1' while dependent linear variable 'xs' is still live" },
+    @{ File = "tests/err_list_linear_elem.ce";             Expect = "list of linear type 'Handle' is not yet supported" }
 )
 
 $ErrorActionPreference = "Continue"

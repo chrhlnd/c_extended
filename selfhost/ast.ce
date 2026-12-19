@@ -132,6 +132,8 @@ compact struct TypeRef {
     bool is_volatile;
     bool is_struct_kw;
     bool is_slice;
+    bool is_list;
+    int elem_ptr_depth;
     int pointer_depth;
     bool is_array;
     char *array_size_expr;
@@ -436,6 +438,8 @@ TypeRef *typeref_clone(CeArena *a, const TypeRef *t) {
     c->is_volatile = t->is_volatile;
     c->is_struct_kw = t->is_struct_kw;
     c->is_slice = t->is_slice;
+    c->is_list = t->is_list;
+    c->elem_ptr_depth = t->elem_ptr_depth;
     c->pointer_depth = t->pointer_depth;
     c->is_array = t->is_array;
     c->array_size_expr = t->array_size_expr ? arena_strdup(a, t->array_size_expr) : NULL;
@@ -462,7 +466,33 @@ void ce_slice_mangle(const TypeRef *tr, char *buf, size_t bufsz) {
         p = p + 1;
     }
     clean[k] = '\0';
+    for (int i = 0; i < tr->elem_ptr_depth && k + 4 < 128; i = i + 1) {
+        memcpy(clean + k, "_ptr", 4);
+        k = k + 4;
+    }
+    clean[k] = '\0';
     snprintf(buf, bufsz, "ce_slice_%s%s%s",
+             tr->is_const ? "const_" : "",
+             tr->is_volatile ? "volatile_" : "",
+             clean);
+}
+
+void ce_list_mangle(const TypeRef *tr, char *buf, size_t bufsz) {
+    char clean[128];
+    size_t k = 0;
+    const char *p = tr->base_name;
+    while (*p && k + 1 < 128) {
+        clean[k] = (*p == ' ') ? '_' : *p;
+        k = k + 1;
+        p = p + 1;
+    }
+    clean[k] = '\0';
+    for (int i = 0; i < tr->elem_ptr_depth && k + 4 < 128; i = i + 1) {
+        memcpy(clean + k, "_ptr", 4);
+        k = k + 4;
+    }
+    clean[k] = '\0';
+    snprintf(buf, bufsz, "ce_list_%s%s%s",
              tr->is_const ? "const_" : "",
              tr->is_volatile ? "volatile_" : "",
              clean);

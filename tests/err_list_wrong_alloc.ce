@@ -1,0 +1,22 @@
+#include <stddef.h>
+
+static void *stub_grow(void *ctx, void *ptr, size_t o, size_t n) {
+    (void)ctx; (void)ptr; (void)o; (void)n; return (void *)0;
+}
+
+void drop_alloc(linear Allocator a) { forget(a); }
+
+boundary int main(void) {
+    linear Allocator a1 = Allocator { .ctx = (void *)0, .grow = stub_grow, .free = NULL };
+    linear Allocator a2 = Allocator { .ctx = (void *)0, .grow = stub_grow, .free = NULL };
+    defer drop_alloc(a1);
+    defer drop_alloc(a2);
+    linear [..]int xs = borrow(a1) list_new(int);
+    Ok(xs2) = borrow(a2) list_push(a2, xs, 1) else {
+        case Oom(kept):
+            list_release(a1, kept);
+            return 1;
+    };
+    list_release(a2, xs2);
+    return 0;
+}

@@ -1,0 +1,9 @@
+linear struct Handle {
+    int fd;
+};
+
+int main(void) {
+    linear [..]Handle xs;
+    (void)xs;
+    return 0;
+}

@@ -257,6 +257,8 @@ TypeRef *typeref_clone(const TypeRef *t) {
     c->is_volatile = t->is_volatile;
     c->is_struct_kw = t->is_struct_kw;
     c->is_slice = t->is_slice;
+    c->is_list = t->is_list;
+    c->elem_ptr_depth = t->elem_ptr_depth;
     c->pointer_depth = t->pointer_depth;
     c->is_array = t->is_array;
     c->array_size_expr = t->array_size_expr ? ce_strdup(t->array_size_expr) : NULL;
@@ -314,10 +316,22 @@ static TypeRef *parse_type(Parser *p) {
         if (match(p, TOK_KW_VOLATILE)) tr->is_volatile = true;
     }
 
+    bool has_paren_elem = false;
     if (check(p, TOK_LBRACKET) && peek_n(p, 1)->kind == TOK_RBRACKET) {
         advance(p); /* [ */
         advance(p); /* ] */
         tr->is_slice = true;
+        if (match(p, TOK_LPAREN)) has_paren_elem = true;
+        while (check(p, TOK_KW_CONST) || check(p, TOK_KW_VOLATILE)) {
+            if (match(p, TOK_KW_CONST)) tr->is_const = true;
+            if (match(p, TOK_KW_VOLATILE)) tr->is_volatile = true;
+        }
+    } else if (check(p, TOK_LBRACKET) && peek_n(p, 1)->kind == TOK_DOTDOT && peek_n(p, 2)->kind == TOK_RBRACKET) {
+        advance(p); /* [ */
+        advance(p); /* .. */
+        advance(p); /* ] */
+        tr->is_list = true;
+        if (match(p, TOK_LPAREN)) has_paren_elem = true;
         while (check(p, TOK_KW_CONST) || check(p, TOK_KW_VOLATILE)) {
             if (match(p, TOK_KW_CONST)) tr->is_const = true;
             if (match(p, TOK_KW_VOLATILE)) tr->is_volatile = true;
@@ -388,6 +402,13 @@ static TypeRef *parse_type(Parser *p) {
             } while (match(p, TOK_PIPE));
         }
         expect(p, TOK_GT, "'>' after typestate arguments");
+    }
+
+    if (has_paren_elem) {
+        while (match(p, TOK_STAR)) {
+            tr->elem_ptr_depth++;
+        }
+        expect(p, TOK_RPAREN, "')' after element type");
     }
 
     /* Optional trailing const/volatile or pointer stars */
@@ -1964,6 +1985,7 @@ Program *ce_parse(const TokenList *tokens, const char *filename, int *err_count)
     p.pos = 0;
     p.filename = filename;
     p.err_count = err_count;
+    register_type(&p, "Allocator");
 
     Program *prog = (Program *)ce_alloc(sizeof(Program));
     prog->filename = filename;

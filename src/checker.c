@@ -389,6 +389,7 @@ static void format_state_mask(const Checker *c, const TypeSym *ts, uint64_t mask
 static bool is_type_linear(Checker *c, const TypeRef *tr, bool explicit_linear_return) {
     if (explicit_linear_return) return true;
     if (!tr || tr->is_slice) return false;
+    if (tr->is_list) return tr->pointer_depth == 0;
     TypeSym *ts = find_type(c, tr->base_name);
     if (!ts || !ts->is_linear) return false;
     /* Extern linear types (like FILE*) are linear even as pointers;
@@ -398,7 +399,13 @@ static bool is_type_linear(Checker *c, const TypeRef *tr, bool explicit_linear_r
 }
 
 static bool is_slice_of_linear(Checker *c, const TypeRef *tr) {
-    if (!tr || !tr->is_slice) return false;
+    if (!tr || !tr->is_slice || tr->elem_ptr_depth > 0) return false;
+    TypeSym *ts = find_type(c, tr->base_name);
+    return ts && ts->is_linear && tr->pointer_depth == 0;
+}
+
+static bool is_list_of_linear(Checker *c, const TypeRef *tr) {
+    if (!tr || !tr->is_list || tr->elem_ptr_depth > 0) return false;
     TypeSym *ts = find_type(c, tr->base_name);
     return ts && ts->is_linear && tr->pointer_depth == 0;
 }
@@ -764,7 +771,7 @@ static void check_loop_rebind_borrows(Checker *c, const FlowState *entry, const 
  * ========================================================================= */
 static bool is_compact_value_expr(const ExprVal *ev) {
     if (!ev || !ev->tsym) return false;
-    if (ev->type && (ev->type->pointer_depth > 0 || ev->type->is_slice || ev->type->is_array)) {
+    if (ev->type && (ev->type->pointer_depth > 0 || ev->type->is_slice || ev->type->is_list || ev->type->is_array)) {
         return false;
     }
     if (ev->tsym->kind == TSYM_STRUCT && ev->tsym->decl->u.struct_d.is_compact) return true;
@@ -1361,6 +1368,55 @@ static const char *slice_root_name(Checker *c, int root_id) {
     return "?";
 }
 
+static TypeSym *ensure_list_result_type(Checker *c, const TypeRef *list_ty) {
+    char mbuf[128], rname[160];
+    ce_list_mangle(list_ty, mbuf, sizeof(mbuf));
+    snprintf(rname, sizeof(rname), "%s_Result", mbuf);
+    TypeSym *existing = find_type(c, rname);
+    if (existing) return existing;
+
+    Decl *cd = (Decl *)calloc(1, sizeof(Decl));
+    cd->kind = DECL_CHOICE;
+    cd->u.choice_d.name = ce_strdup(rname);
+    cd->u.choice_d.is_linear = true;
+    cd->u.choice_d.variant_count = 2;
+    cd->u.choice_d.variants = (VariantDecl *)calloc(2, sizeof(VariantDecl));
+
+    const char *vnames[2] = { "Ok", "Oom" };
+    for (int i = 0; i < 2; i++) {
+        VariantDecl *vd = &cd->u.choice_d.variants[i];
+        vd->name = ce_strdup(vnames[i]);
+        vd->field_count = 1;
+        vd->fields = (FieldDecl *)calloc(1, sizeof(FieldDecl));
+        vd->fields[0].name = ce_strdup("list");
+        vd->fields[0].type = (TypeRef *)calloc(1, sizeof(TypeRef));
+        *vd->fields[0].type = *list_ty;
+        vd->fields[0].type->base_name = ce_strdup(list_ty->base_name);
+        vd->fields[0].type->pointer_depth = 0;
+        vd->fields[0].type->is_list = true;
+    }
+
+    TypeSym ts = {0};
+    ts.name = cd->u.choice_d.name;
+    ts.kind = TSYM_CHOICE;
+    ts.is_linear = true;
+    ts.decl = cd;
+    DA_PUSH(c->types, c->type_count, c->type_cap, ts);
+    return &c->types[c->type_count - 1];
+}
+
+static bool check_allocator_arg(Checker *c, const ExprVal *av, int line, const char *what) {
+    if (!av->type || !av->type->base_name || strcmp(av->type->base_name, "Allocator") != 0 || av->type->pointer_depth > 0) {
+        check_error(c, line, "%s expects a linear 'Allocator' as argument 1", what);
+        return false;
+    }
+    if (av->var_idx < 0) {
+        check_error(c, line, "allocator argument in %s must be a live variable", what);
+        return false;
+    }
+    return true;
+}
+
 static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
     ExprVal res = {0};
     res.var_idx = -1;
@@ -1661,6 +1717,113 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
 
             const char *fname = e->u.call.callee->u.lit;
 
+            if (strcmp(fname, "list_new") == 0) {
+                if (e->u.call.arg_count == 0) {
+                    TypeRef *lt = (TypeRef *)calloc(1, sizeof(TypeRef));
+                    lt->base_name = ce_strdup("void");
+                    lt->is_list = true;
+                    res.type = lt;
+                    res.is_linear = true;
+                    return res;
+                }
+                if (e->u.call.arg_count != 1 || e->u.call.args[0]->kind != EXPR_IDENT) {
+                    check_error(c, e->line, "list_new() expects 0 arguments (inferred from LHS) or a single element type name");
+                    return res;
+                }
+                TypeRef *lt = (TypeRef *)calloc(1, sizeof(TypeRef));
+                lt->base_name = ce_strdup(e->u.call.args[0]->u.lit);
+                lt->is_list = true;
+                if (is_list_of_linear(c, lt)) {
+                    check_error(c, e->line, "list of linear type '%s' is not yet supported (see issue #25)", lt->base_name);
+                }
+                char mbuf[128];
+                ce_list_mangle(lt, mbuf, sizeof(mbuf));
+                e->u.call.resolved_slice_type = ce_strdup(mbuf);
+                res.type = lt;
+                res.tsym = find_type(c, lt->base_name);
+                res.is_linear = true;
+                return res;
+            }
+            if (strcmp(fname, "list_push") == 0) {
+                if (e->u.call.arg_count != 3) {
+                    check_error(c, e->line, "list_push() expects 3 arguments: (alloc, list, value)");
+                    return res;
+                }
+                ExprVal av = check_expr(c, e->u.call.args[0], fs);
+                check_allocator_arg(c, &av, e->line, "list_push()");
+                ExprVal lv = check_expr(c, e->u.call.args[1], fs);
+                check_expr(c, e->u.call.args[2], fs);
+                if (!lv.type || !lv.type->is_list || lv.type->pointer_depth > 0) {
+                    check_error(c, e->line, "list_push() argument 2 must be a '[..]T' list");
+                    return res;
+                }
+                if (av.var_idx >= 0 && (!lv.is_borrow_alias || !expr_has_borrow_owner(c, &lv, av.var_idx))) {
+                    check_error(c, e->line, "argument 2 in call to 'list_push' must be borrowed from '%s'", c->vars[av.var_idx].name);
+                }
+                consume_val(c, &lv, fs, 0, NULL, e->line, "list_push()");
+                char mbuf[128];
+                ce_list_mangle(lv.type, mbuf, sizeof(mbuf));
+                e->u.call.resolved_slice_type = ce_strdup(mbuf);
+                TypeSym *rsym = ensure_list_result_type(c, lv.type);
+                res.tsym = rsym;
+                res.is_linear = true;
+                if (av.var_idx >= 0) {
+                    res.is_borrow_alias = true;
+                    res.borrow_from_borrow = true;
+                    res.borrow_owner_slot = av.var_idx;
+                    res.borrow_var_name = c->vars[av.var_idx].name;
+                }
+                c->called_choice_fn = true;
+                return res;
+            }
+            if (strcmp(fname, "list_copy") == 0) {
+                if (e->u.call.arg_count != 2) {
+                    check_error(c, e->line, "list_copy() expects 2 arguments: (dst_alloc, list)");
+                    return res;
+                }
+                ExprVal av = check_expr(c, e->u.call.args[0], fs);
+                check_allocator_arg(c, &av, e->line, "list_copy()");
+                ExprVal lv = check_expr(c, e->u.call.args[1], fs);
+                if (!lv.type || !lv.type->is_list || lv.type->pointer_depth > 0) {
+                    check_error(c, e->line, "list_copy() argument 2 must be a '[..]T' list");
+                    return res;
+                }
+                char mbuf[128];
+                ce_list_mangle(lv.type, mbuf, sizeof(mbuf));
+                e->u.call.resolved_slice_type = ce_strdup(mbuf);
+                TypeSym *rsym = ensure_list_result_type(c, lv.type);
+                res.tsym = rsym;
+                res.is_linear = true;
+                if (av.var_idx >= 0) {
+                    res.is_borrow_alias = true;
+                    res.borrow_from_borrow = true;
+                    res.borrow_owner_slot = av.var_idx;
+                    res.borrow_var_name = c->vars[av.var_idx].name;
+                }
+                c->called_choice_fn = true;
+                return res;
+            }
+            if (strcmp(fname, "list_release") == 0) {
+                if (e->u.call.arg_count != 2) {
+                    check_error(c, e->line, "list_release() expects 2 arguments: (alloc, list)");
+                    return res;
+                }
+                ExprVal av = check_expr(c, e->u.call.args[0], fs);
+                check_allocator_arg(c, &av, e->line, "list_release()");
+                ExprVal lv = check_expr(c, e->u.call.args[1], fs);
+                if (!lv.type || !lv.type->is_list || lv.type->pointer_depth > 0) {
+                    check_error(c, e->line, "list_release() argument 2 must be a '[..]T' list");
+                    return res;
+                }
+                if (av.var_idx >= 0 && (!lv.is_borrow_alias || !expr_has_borrow_owner(c, &lv, av.var_idx))) {
+                    check_error(c, e->line, "argument 2 in call to 'list_release' must be borrowed from '%s'", c->vars[av.var_idx].name);
+                }
+                consume_val(c, &lv, fs, 0, NULL, e->line, "list_release()");
+                char mbuf[128];
+                ce_list_mangle(lv.type, mbuf, sizeof(mbuf));
+                e->u.call.resolved_slice_type = ce_strdup(mbuf);
+                return res;
+            }
             /* Built-in span/slice constructors: span_str("..."), span_from(ptr, len), span_array(arr) */
             if (strcmp(fname, "span_str") == 0) {
                 if (e->u.call.arg_count != 1 || e->u.call.args[0]->kind != EXPR_STR) {
@@ -2082,7 +2245,7 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                         }
                     }
                 }
-            } else if (!e->u.member.is_arrow && ov.type && ov.type->is_slice &&
+            } else if (!e->u.member.is_arrow && ov.type && (ov.type->is_slice || ov.type->is_list) &&
                        strcmp(e->u.member.member, "ptr") == 0 && ov.is_borrow_alias) {
                 res.is_borrow_alias = true;
                 res.borrow_from_borrow = ov.borrow_from_borrow;
@@ -2095,12 +2258,12 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
         case EXPR_INDEX: {
             ExprVal ov = check_expr(c, e->u.index.obj, fs);
             check_expr(c, e->u.index.index, fs);
-            if (ov.type && ov.type->is_slice) {
+            if (ov.type && (ov.type->is_slice || ov.type->is_list)) {
                 e->u.index.is_slice_index = true;
             }
             if (ov.tsym && ov.type &&
-                ((ov.type->pointer_depth == 1 && !ov.type->is_array && !ov.type->is_slice) ||
-                 (ov.type->pointer_depth == 0 && (ov.type->is_array || ov.type->is_slice)))) {
+                ((ov.type->pointer_depth == 1 && !ov.type->is_array && !ov.type->is_slice && !ov.type->is_list) ||
+                 (ov.type->pointer_depth == 0 && (ov.type->is_array || ov.type->is_slice || ov.type->is_list)))) {
                 res.tsym = ov.tsym;
             }
             return res;
@@ -2110,14 +2273,24 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
             ExprVal ov = check_expr(c, e->u.slice_op.obj, fs);
             if (e->u.slice_op.start) check_expr(c, e->u.slice_op.start, fs);
             if (e->u.slice_op.end) check_expr(c, e->u.slice_op.end, fs);
-            if (!ov.type || !ov.type->is_slice) {
-                check_error(c, e->line, "sub-slice '[a..b]' requires a slice operand");
+            if (!ov.type || (!ov.type->is_slice && !ov.type->is_list)) {
+                check_error(c, e->line, "sub-slice '[a..b]' requires a slice or list operand");
                 return res;
             }
+            TypeRef *st = ov.type;
+            if (ov.type->is_list) {
+                st = (TypeRef *)calloc(1, sizeof(TypeRef));
+                st->base_name = ce_strdup(ov.type->base_name);
+                st->is_const = ov.type->is_const;
+                st->is_volatile = ov.type->is_volatile;
+                st->is_struct_kw = ov.type->is_struct_kw;
+                st->elem_ptr_depth = ov.type->elem_ptr_depth;
+                st->is_slice = true;
+            }
             char mbuf[128];
-            ce_slice_mangle(ov.type, mbuf, sizeof(mbuf));
+            ce_slice_mangle(st, mbuf, sizeof(mbuf));
             e->u.slice_op.resolved_slice_type = ce_strdup(mbuf);
-            res.type = ov.type;
+            res.type = st;
             res.tsym = ov.tsym;
             res.is_borrow_alias = ov.is_borrow_alias;
             res.borrow_from_borrow = ov.borrow_from_borrow;
@@ -2579,7 +2752,7 @@ static bool types_same_c_type(const TypeRef *a, const TypeRef *b) {
     if (!a || !b) return false;
     if (a->is_const != b->is_const || a->is_volatile != b->is_volatile ||
         a->is_struct_kw != b->is_struct_kw ||
-        a->is_slice != b->is_slice || a->pointer_depth != b->pointer_depth ||
+        a->is_slice != b->is_slice || a->is_list != b->is_list || a->elem_ptr_depth != b->elem_ptr_depth || a->pointer_depth != b->pointer_depth ||
         a->is_array != b->is_array || a->is_fn_ptr != b->is_fn_ptr) return false;
     if (!a->base_name || !b->base_name) return false;
     return strcmp(a->base_name, b->base_name) == 0;
@@ -2850,6 +3023,11 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
                             "slice of linear type '%s' is not allowed (use a linear container instead)",
                             ty->base_name);
             }
+            if (is_list_of_linear(c, ty)) {
+                check_error(c, s->line,
+                            "list of linear type '%s' is not yet supported (see issue #25)",
+                            ty->base_name);
+            }
 
             VarStatus init_st = lin ? VSTATE_UNINIT : VSTATE_LIVE;
             uint64_t init_mask = dmask;
@@ -2888,6 +3066,13 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
                     }
                 } else {
                     iv = check_expr(c, init, fs);
+                    if (ty->is_list && init->kind == EXPR_CALL && init->u.call.callee->kind == EXPR_IDENT &&
+                        strcmp(init->u.call.callee->u.lit, "list_new") == 0 && init->u.call.arg_count == 0) {
+                        char mbuf[128];
+                        ce_list_mangle(ty, mbuf, sizeof(mbuf));
+                        init->u.call.resolved_slice_type = ce_strdup(mbuf);
+                        iv.type = ty;
+                    }
                     if (ty->is_slice && init->kind == EXPR_CALL && init->u.call.resolved_slice_type) {
                         char mbuf[128];
                         ce_slice_mangle(ty, mbuf, sizeof(mbuf));
@@ -3695,6 +3880,34 @@ int ce_check(Program *prog) {
     }
 
     /* Pass 2b: Reject raw arrays and slices of linear types in structs, functions, and globals */
+    if (!find_type(&c, "Allocator")) {
+        Decl *ad = (Decl *)calloc(1, sizeof(Decl));
+        ad->kind = DECL_STRUCT;
+        ad->u.struct_d.name = ce_strdup("Allocator");
+        ad->u.struct_d.is_linear = true;
+        ad->u.struct_d.field_count = 3;
+        ad->u.struct_d.fields = (FieldDecl *)calloc(3, sizeof(FieldDecl));
+        ad->u.struct_d.fields[0].name = ce_strdup("ctx");
+        ad->u.struct_d.fields[0].type = (TypeRef *)calloc(1, sizeof(TypeRef));
+        ad->u.struct_d.fields[0].type->base_name = ce_strdup("void");
+        ad->u.struct_d.fields[0].type->pointer_depth = 1;
+        ad->u.struct_d.fields[1].name = ce_strdup("grow");
+        ad->u.struct_d.fields[1].type = (TypeRef *)calloc(1, sizeof(TypeRef));
+        ad->u.struct_d.fields[1].type->base_name = ce_strdup("void");
+        ad->u.struct_d.fields[1].type->pointer_depth = 1;
+        ad->u.struct_d.fields[1].type->is_fn_ptr = true;
+        ad->u.struct_d.fields[2].name = ce_strdup("free");
+        ad->u.struct_d.fields[2].type = (TypeRef *)calloc(1, sizeof(TypeRef));
+        ad->u.struct_d.fields[2].type->base_name = ce_strdup("void");
+        ad->u.struct_d.fields[2].type->is_fn_ptr = true;
+        TypeSym ats = {0};
+        ats.name = ad->u.struct_d.name;
+        ats.kind = TSYM_STRUCT;
+        ats.is_linear = true;
+        ats.is_explicit_linear = true;
+        ats.decl = ad;
+        DA_PUSH(c.types, c.type_count, c.type_cap, ats);
+    }
     for (size_t i = 0; i < prog->count; i++) {
         Decl *d = prog->decls[i];
         if (d->is_imported) continue;
@@ -3722,6 +3935,11 @@ int ce_check(Program *prog) {
                                 "slice of linear type '%s' is not allowed in struct '%s'",
                                 fd->type->base_name, d->u.struct_d.name ? d->u.struct_d.name : "<anon>");
                 }
+                if (is_list_of_linear(&c, fd->type)) {
+                    check_error(&c, fd->line,
+                                "list of linear type '%s' is not yet supported in struct '%s' (see issue #25)",
+                                fd->type->base_name, d->u.struct_d.name ? d->u.struct_d.name : "<anon>");
+                }
             }
         } else if (d->kind == DECL_FUNC) {
             bool rlin = is_type_linear(&c, d->u.func_d.ret_type, false);
@@ -3740,6 +3958,11 @@ int ce_check(Program *prog) {
                 if (is_slice_of_linear(&c, pd->type)) {
                     check_error(&c, pd->line,
                                 "slice of linear type '%s' is not allowed",
+                                pd->type->base_name);
+                }
+                if (is_list_of_linear(&c, pd->type)) {
+                    check_error(&c, pd->line,
+                                "list of linear type '%s' is not yet supported (see issue #25)",
                                 pd->type->base_name);
                 }
                 bool plin = is_type_linear(&c, pd->type, false);
