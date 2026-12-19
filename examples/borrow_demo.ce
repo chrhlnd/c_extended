@@ -121,6 +121,64 @@ void book_destroy(linear Book book) {
     forget(book);
 }
 
+/* Issue #27 regression: 9-field single-owner composite linear struct */
+compact struct NineBlocks {
+    linear Block b0;
+    linear Block b1;
+    linear Block b2;
+    linear Block b3;
+    linear Block b4;
+    linear Block b5;
+    linear Block b6;
+    linear Block b7;
+    linear Block b8;
+};
+
+borrow(b) linear choice {
+    Ok    { NineBlocks nine; };
+    Error { const char *msg; };
+}
+make_nine_blocks(borrow Buf<Open> b) {
+    linear Block b0 = borrow(b) Block { .ptr = b.data, .len = 1 };
+    linear Block b1 = borrow(b) Block { .ptr = b.data, .len = 1 };
+    linear Block b2 = borrow(b) Block { .ptr = b.data, .len = 1 };
+    linear Block b3 = borrow(b) Block { .ptr = b.data, .len = 1 };
+    linear Block b4 = borrow(b) Block { .ptr = b.data, .len = 1 };
+    linear Block b5 = borrow(b) Block { .ptr = b.data, .len = 1 };
+    linear Block b6 = borrow(b) Block { .ptr = b.data, .len = 1 };
+    linear Block b7 = borrow(b) Block { .ptr = b.data, .len = 1 };
+    linear Block b8 = borrow(b) Block { .ptr = b.data, .len = 1 };
+    return Ok {
+        .nine = NineBlocks {
+            .b0 = b0, .b1 = b1, .b2 = b2,
+            .b3 = b3, .b4 = b4, .b5 = b5,
+            .b6 = b6, .b7 = b7, .b8 = b8
+        }
+    };
+}
+
+void free_nine_blocks(borrow Buf<Open> b, borrow(b) linear NineBlocks n) {
+    block_free(b, n.b0);
+    block_free(b, n.b1);
+    block_free(b, n.b2);
+    block_free(b, n.b3);
+    block_free(b, n.b4);
+    block_free(b, n.b5);
+    block_free(b, n.b6);
+    block_free(b, n.b7);
+    block_free(b, n.b8);
+}
+
+/* Issue #28 regression: switch binding preserves borrow(owner) on fs_end.field */
+borrow(b) compact linear choice {
+    Done  { BlockPair fs; int frames; };
+    Error { BlockPair fs; const char *msg; };
+}
+step_block_pair(borrow Buf<Open> b, borrow(b) linear BlockPair fs) {
+    (void)b.cap;
+    return Done { .fs = fs, .frames = 1 };
+}
+
 boundary int main(void) {
     Ok(owner) = buf_create(64) else {
         case Error:
@@ -223,6 +281,40 @@ boundary int main(void) {
     rel_book.title = o2_v;
     buf_destroy(temp_owner);
     book_destroy(rel_book);
+
+    /* Issue #27 regression: 9-field single-owner struct collapses to borrow_owner_slot */
+    Ok(nine) = borrow(owner) make_nine_blocks(owner) else {
+        case Error(msg): (void)msg; return 1;
+    };
+    free_nine_blocks(owner, nine);
+
+    /* Issue #28 regression: switch binding preserves borrow(owner) on fs_end.a / fs_end.b */
+    Ok(sa, sv_a) = borrow(owner) block_slice(owner, 4) else {
+        case Error(msg): (void)msg; return 1;
+    };
+    (void)sv_a;
+    Ok(sb, sv_b) = borrow(owner) block_slice(owner, 4) else {
+        case Error(msg): (void)msg; block_free(owner, sa); return 1;
+    };
+    (void)sv_b;
+    linear BlockPair sfs = borrow(owner) BlockPair { .a = sa, .b = sb };
+    linear step_block_pair.Result sr = borrow(owner) step_block_pair(owner, sfs);
+    switch (sr) {
+        case Done(fs_end, frames):
+            printf("step_block_pair done frames=%d\n", frames);
+            sa = borrow(owner) fs_end.a;
+            sb = borrow(owner) fs_end.b;
+            block_free(owner, sa);
+            block_free(owner, sb);
+            break;
+        case Error(fs_end, msg):
+            (void)msg;
+            sa = borrow(owner) fs_end.a;
+            sb = borrow(owner) fs_end.b;
+            block_free(owner, sa);
+            block_free(owner, sb);
+            break;
+    }
 
     /* Issue #16: forwarding untainted Error(msg) from borrow(owner) linear choice */
     Ok(mlen) = try_measure_block(owner, 8) else {

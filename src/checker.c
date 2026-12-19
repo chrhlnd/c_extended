@@ -84,7 +84,7 @@ typedef struct {
 } FieldBorrowEntry;
 
 typedef struct {
-    FieldBorrowEntry entries[8];
+    FieldBorrowEntry entries[32];
     int count;
 } FieldBorrowList;
 
@@ -823,13 +823,13 @@ static bool field_list_has_pair(const FieldBorrowList *list, int fidx, int owner
 static void field_list_add(Checker *c, FieldBorrowList *list, int fidx, int owner_slot, uint64_t version, int line) {
     if (owner_slot < 0) return;
     if (field_list_has_pair(list, fidx, owner_slot)) return;
-    if (list->count < 8) {
+    if (list->count < 32) {
         list->entries[list->count].field_idx = fidx;
         list->entries[list->count].owner_slot = owner_slot;
         list->entries[list->count].owner_version = version;
         list->count++;
     } else {
-        check_error(c, line, "too many distinct field borrow entries on variable (max 8)");
+        check_error(c, line, "too many distinct field borrow entries on variable (max 32)");
     }
 }
 
@@ -904,6 +904,23 @@ static void slot_remove_field_borrow(Checker *c, SlotState *st, int fidx) {
     if (changed) {
         st->field_borrow_id = field_borrow_alloc(c, &next);
     }
+}
+
+static void expr_collapse_single_owner(const Checker *c, ExprVal *ev) {
+    if (!ev->is_borrow_alias || ev->field_borrow_id <= 0) return;
+    if ((size_t)(ev->field_borrow_id - 1) >= c->field_borrow_count) return;
+    const FieldBorrowList *fl = &c->field_borrows[ev->field_borrow_id - 1];
+    if (fl->count <= 0) {
+        ev->field_borrow_id = 0;
+        return;
+    }
+    int sole = fl->entries[0].owner_slot;
+    if (ev->borrow_owner_slot >= 0 && ev->borrow_owner_slot != sole) return;
+    for (int k = 1; k < fl->count; k++) {
+        if (fl->entries[k].owner_slot != sole) return;
+    }
+    ev->borrow_owner_slot = sole;
+    ev->field_borrow_id = 0;
 }
 
 static bool expr_has_any_borrow_owner(const ExprVal *ev) {
@@ -2417,6 +2434,7 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                 res.is_borrow_alias = true;
                 res.borrow_from_borrow = lit_borrow_from_borrow;
                 if (!res.borrow_var_name) res.borrow_var_name = lit_borrow_name ? lit_borrow_name : c->vars[lit_borrow_owner].name;
+                expr_collapse_single_owner(c, &res);
             }
             return res;
         }
@@ -2530,6 +2548,7 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                 res.is_borrow_alias = true;
                 res.borrow_from_borrow = lit_borrow_from_borrow;
                 if (!res.borrow_var_name) res.borrow_var_name = lit_borrow_name ? lit_borrow_name : c->vars[lit_borrow_owner].name;
+                expr_collapse_single_owner(c, &res);
             }
             return res;
         }
@@ -2699,10 +2718,8 @@ static void check_choice_switch(Checker *c, Stmt *s, ExprVal *sv, FlowState *fs)
                         bool flin = is_type_linear(c, fd->type, false);
                         int bidx = add_var_slot(c, &cstate, sc->bindings[b], fd->type, flin, false,
                                                 fmask, VSTATE_LIVE, fmask, sc->line);
-                        if (sv->is_borrow_alias && sv->borrow_owner_slot >= 0 &&
-                            (flin || fd->is_borrow)) {
-                            cstate.slots[bidx].borrow_owner_slot = sv->borrow_owner_slot;
-                            cstate.slots[bidx].borrow_owner_version = cstate.slots[sv->borrow_owner_slot].version;
+                        if (expr_has_any_borrow_owner(sv) && (flin || fd->is_borrow)) {
+                            slot_copy_borrow_owners_from_expr(c, &cstate.slots[bidx], &cstate, sv, sc->line);
                         }
                     }
                 }
@@ -3418,6 +3435,11 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
                     sv.is_linear = v->is_linear;
                     sv.var_idx = idx;
                     sv.subst = v->subst;
+                    if (slot_has_any_borrow_owner(&fs->slots[idx])) {
+                        sv.is_borrow_alias = true;
+                        expr_copy_borrow_owners_from_slot(c, &sv, &fs->slots[idx], s->line);
+                        sv.borrow_var_name = v->name;
+                    }
                     if (fs->slots[idx].status == VSTATE_LIVE) sv.state_mask = fs->slots[idx].state_mask;
                 }
             } else {
