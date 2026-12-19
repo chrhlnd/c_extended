@@ -287,6 +287,78 @@ if ($rootCycleOk) {
     $failed++
 }
 
+# Same-module typedef struct used as [..]T / []T element type (issue #29)
+$listOrderDir = "build/list_order_test"
+New-Item -ItemType Directory -Force -Path $listOrderDir | Out-Null
+$loCe = "$listOrderDir/meshes.ce"
+$loExe = "$listOrderDir/meshes.exe"
+@"
+#include <stdio.h>
+#include <stdlib.h>
+
+extern int printf(const char *fmt, ...);
+extern void *realloc(void *ptr, size_t size);
+extern void free(void *ptr);
+
+typedef struct Vertex3D {
+    float px;
+    float py;
+    float pz;
+} Vertex3D;
+
+struct MeshBuilder {
+    [..]Vertex3D verts;
+};
+
+static void *lo_grow(void *ctx, void *ptr, size_t old_bytes, size_t new_bytes) {
+    (void)ctx;
+    (void)old_bytes;
+    return realloc(ptr, new_bytes);
+}
+
+static void lo_free(void *ctx, void *ptr, size_t bytes) {
+    (void)ctx;
+    (void)bytes;
+    free(ptr);
+}
+
+static void lo_drop(linear Allocator a) {
+    forget(a);
+}
+
+boundary int main(void) {
+    linear Allocator a = Allocator { .ctx = NULL, .grow = lo_grow, .free = lo_free };
+    MeshBuilder mb = { 0 };
+    Vertex3D v = Vertex3D { .px = 1.0f, .py = 2.0f, .pz = 3.0f };
+    if (!list_push(a, &mb.verts, v)) {
+        list_release(a, mb.verts);
+        lo_drop(a);
+        return 1;
+    }
+    []Vertex3D view = mb.verts[0..mb.verts.len];
+    printf("%.0f,%.0f,%.0f\n", view[0].px, view[0].py, view[0].pz);
+    list_release(a, mb.verts);
+    lo_drop(a);
+    return 0;
+}
+"@ | Set-Content -Path $loCe -Encoding ASCII
+
+$loOk = $true
+& $CeExe build $loCe -o $loExe --no-cache
+if ($LASTEXITCODE -ne 0) { $loOk = $false }
+$loOut = if ($loOk) { (& ".\$loExe" | Out-String).Trim() } else { "" }
+if ($loOut -ne "1,2,3") { $loOk = $false }
+
+Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $listOrderDir
+Remove-Item -Force -ErrorAction SilentlyContinue ".ce_tmp/meshes.*"
+if ($loOk) {
+    Write-Host "[PASS] same-module struct as [..]T/[]T element type (issue #29)" -ForegroundColor Green
+    $passed++
+} else {
+    Write-Host "[FAIL] same-module struct as [..]T/[]T element type (issue #29)" -ForegroundColor Red
+    $failed++
+}
+
 Write-Host "`n=== Negative Static Checker Tests (must reject with expected diagnostic) ===" -ForegroundColor Cyan
 $negTests = @(
     @{ File = "tests/err_leak_return.ce";          Expect = "leaked at return" },

@@ -1360,10 +1360,120 @@ static void collect_slices_prog(SliceSet *ss, const Program *prog) {
     }
 }
 
-static void emit_slice_preamble(const Program *prog, FILE *out, bool include_checks) {
-    SliceSet ss = {0};
-    collect_slices_prog(&ss, prog);
-    if (ss.count == 0) return;
+static bool is_local_type_decl(const Program *prog, const char *name) {
+    if (!name) return false;
+    for (size_t i = 0; i < prog->count; i++) {
+        const Decl *d = prog->decls[i];
+        if (d->is_imported) continue;
+        if (d->kind == DECL_STRUCT && d->u.struct_d.name && strcmp(d->u.struct_d.name, name) == 0) return true;
+        if (d->kind == DECL_CHOICE && d->u.choice_d.name && strcmp(d->u.choice_d.name, name) == 0) return true;
+        if (d->kind == DECL_ENUM && d->u.enum_d.name && strcmp(d->u.enum_d.name, name) == 0) return true;
+        if (d->kind == DECL_TYPEDEF && d->u.typedef_d.alias && strcmp(d->u.typedef_d.alias, name) == 0) return true;
+    }
+    return false;
+}
+
+static bool has_local_struct_or_choice(const Program *prog, const char *name) {
+    if (!name) return false;
+    for (size_t i = 0; i < prog->count; i++) {
+        const Decl *d = prog->decls[i];
+        if (d->is_imported) continue;
+        if (d->kind == DECL_STRUCT && d->u.struct_d.name && strcmp(d->u.struct_d.name, name) == 0) return true;
+        if (d->kind == DECL_CHOICE && d->u.choice_d.name && strcmp(d->u.choice_d.name, name) == 0) return true;
+    }
+    return false;
+}
+
+static void emit_one_slice_def(const TypeRef *tr, FILE *out) {
+    char mbuf[128], stars[16];
+    ce_slice_mangle(tr, mbuf, sizeof(mbuf));
+    size_t sp = 0;
+    for (int k = 0; k < tr->elem_ptr_depth && sp + 1 < sizeof(stars); k++) stars[sp++] = '*';
+    stars[sp] = '\0';
+    fprintf(out, "#ifndef %s_DEFINED\n#define %s_DEFINED\n", mbuf, mbuf);
+    fprintf(out, "typedef struct %s { %s%s%s%s %s*ptr; size_t len; } %s;\n",
+            mbuf,
+            tr->is_const ? "const " : "",
+            tr->is_volatile ? "volatile " : "",
+            tr->is_struct_kw ? "struct " : "",
+            tr->base_name,
+            stars,
+            mbuf);
+    fputs("#endif\n", out);
+}
+
+static void emit_one_list_def(const TypeRef *tr, FILE *out) {
+    char mbuf[128], stars[16];
+    ce_list_mangle(tr, mbuf, sizeof(mbuf));
+    size_t sp = 0;
+    for (int k = 0; k < tr->elem_ptr_depth && sp + 1 < sizeof(stars); k++) stars[sp++] = '*';
+    stars[sp] = '\0';
+    const char *cqual = tr->is_const ? "const " : "";
+    const char *vqual = tr->is_volatile ? "volatile " : "";
+    const char *squal = tr->is_struct_kw ? "struct " : "";
+    fprintf(out, "#ifndef %s_DEFINED\n#define %s_DEFINED\n", mbuf, mbuf);
+    fprintf(out, "typedef struct %s { %s%s%s%s %s*ptr; size_t len; size_t cap; } %s;\n",
+            mbuf, cqual, vqual, squal, tr->base_name, stars, mbuf);
+    fprintf(out, "typedef enum %s_Result_Tag { %s_Result_Ok, %s_Result_Oom } %s_Result_Tag;\n",
+            mbuf, mbuf, mbuf, mbuf);
+    fprintf(out, "typedef struct %s_Result { %s_Result_Tag tag; union { struct { %s list; } Ok; struct { %s list; } Oom; } as; } %s_Result;\n",
+            mbuf, mbuf, mbuf, mbuf, mbuf);
+    fprintf(out, "static inline %s_Result %s_push(CeAllocator a, %s xs, %s%s%s%s%s val) {\n",
+            mbuf, mbuf, mbuf, cqual, vqual, squal, tr->base_name, stars);
+    fprintf(out, "    %s_Result r;\n", mbuf);
+    fprintf(out, "    if (xs.len >= xs.cap) {\n");
+    fprintf(out, "        if (!ce_list_grow_raw(a, (void **)&xs.ptr, &xs.cap, sizeof(%s%s%s%s%s), xs.len + 1)) {\n",
+            cqual, vqual, squal, tr->base_name, stars);
+    fprintf(out, "            r.tag = %s_Result_Oom; r.as.Oom.list = xs; return r;\n", mbuf);
+    fprintf(out, "        }\n    }\n");
+    fprintf(out, "    xs.ptr[xs.len++] = val;\n");
+    fprintf(out, "    r.tag = %s_Result_Ok; r.as.Ok.list = xs; return r;\n}\n", mbuf);
+    fprintf(out, "static inline bool %s_push_ptr(CeAllocator a, %s *xs, %s%s%s%s%s val) {\n",
+            mbuf, mbuf, cqual, vqual, squal, tr->base_name, stars);
+    fprintf(out, "    if (xs->len >= xs->cap) {\n");
+    fprintf(out, "        if (!ce_list_grow_raw(a, (void **)&xs->ptr, &xs->cap, sizeof(%s%s%s%s%s), xs->len + 1)) return false;\n",
+            cqual, vqual, squal, tr->base_name, stars);
+    fprintf(out, "    }\n    xs->ptr[xs->len++] = val;\n    return true;\n}\n");
+    fprintf(out, "static inline %s_Result %s_copy(CeAllocator dst, %s xs) {\n", mbuf, mbuf, mbuf);
+    fprintf(out, "    %s_Result r;\n    %s out = { NULL, 0, 0 };\n", mbuf, mbuf);
+    fprintf(out, "    if (xs.len > 0) {\n");
+    fprintf(out, "        if (!ce_list_grow_raw(dst, (void **)&out.ptr, &out.cap, sizeof(%s%s%s%s%s), xs.len)) {\n",
+            cqual, vqual, squal, tr->base_name, stars);
+    fprintf(out, "            r.tag = %s_Result_Oom; r.as.Oom.list = out; return r;\n", mbuf);
+    fprintf(out, "        }\n");
+    fprintf(out, "        memcpy(out.ptr, xs.ptr, xs.len * sizeof(%s%s%s%s%s));\n",
+            cqual, vqual, squal, tr->base_name, stars);
+    fprintf(out, "        out.len = xs.len;\n    }\n");
+    fprintf(out, "    r.tag = %s_Result_Ok; r.as.Ok.list = out; return r;\n}\n", mbuf);
+    fprintf(out, "static inline void %s_release(CeAllocator a, %s xs) {\n", mbuf, mbuf);
+    fprintf(out, "    if (a.free && xs.ptr) a.free(a.ctx, xs.ptr, xs.cap * sizeof(%s%s%s%s%s));\n}\n",
+            cqual, vqual, squal, tr->base_name, stars);
+    fputs("#endif\n", out);
+}
+
+static void emit_slices_for_type_name(const SliceSet *ss, const char *type_name, FILE *out) {
+    if (!type_name || ss->count == 0) return;
+    bool emitted = false;
+    for (size_t i = 0; i < ss->count; i++) {
+        const TypeRef *tr = ss->items[i];
+        if (tr->base_name && strcmp(tr->base_name, type_name) == 0) {
+            emit_one_slice_def(tr, out);
+            emitted = true;
+        }
+    }
+    for (size_t i = 0; i < ss->list_count; i++) {
+        const TypeRef *tr = ss->lists[i];
+        if (tr->base_name && strcmp(tr->base_name, type_name) == 0) {
+            emit_one_list_def(tr, out);
+            emitted = true;
+        }
+    }
+    if (emitted) fputc('\n', out);
+}
+
+static void emit_slice_preamble(const Program *prog, SliceSet *ss, FILE *out, bool include_checks, bool defer_local_types) {
+    collect_slices_prog(ss, prog);
+    if (ss->count == 0) return;
 
     fputs("#include <stddef.h>\n", out);
     if (include_checks) {
@@ -1391,25 +1501,12 @@ static void emit_slice_preamble(const Program *prog, FILE *out, bool include_che
               out);
     }
 
-    for (size_t i = 0; i < ss.count; i++) {
-        const TypeRef *tr = ss.items[i];
-        char mbuf[128], stars[16];
-        ce_slice_mangle(tr, mbuf, sizeof(mbuf));
-        size_t sp = 0;
-        for (int k = 0; k < tr->elem_ptr_depth && sp + 1 < sizeof(stars); k++) stars[sp++] = '*';
-        stars[sp] = '\0';
-        fprintf(out, "#ifndef %s_DEFINED\n#define %s_DEFINED\n", mbuf, mbuf);
-        fprintf(out, "typedef struct %s { %s%s%s%s %s*ptr; size_t len; } %s;\n",
-                mbuf,
-                tr->is_const ? "const " : "",
-                tr->is_volatile ? "volatile " : "",
-                tr->is_struct_kw ? "struct " : "",
-                tr->base_name,
-                stars,
-                mbuf);
-        fputs("#endif\n", out);
+    for (size_t i = 0; i < ss->count; i++) {
+        const TypeRef *tr = ss->items[i];
+        if (defer_local_types && is_local_type_decl(prog, tr->base_name)) continue;
+        emit_one_slice_def(tr, out);
     }
-    if (ss.uses_allocator || ss.list_count > 0) {
+    if (ss->uses_allocator || ss->list_count > 0) {
         fputs("#ifndef CE_ALLOCATOR_DEFINED\n#define CE_ALLOCATOR_DEFINED\n"
               "#include <stdbool.h>\n"
               "#include <string.h>\n"
@@ -1430,58 +1527,12 @@ static void emit_slice_preamble(const Program *prog, FILE *out, bool include_che
               "#endif\n",
               out);
     }
-    for (size_t i = 0; i < ss.list_count; i++) {
-        const TypeRef *tr = ss.lists[i];
-        char mbuf[128], stars[16];
-        ce_list_mangle(tr, mbuf, sizeof(mbuf));
-        size_t sp = 0;
-        for (int k = 0; k < tr->elem_ptr_depth && sp + 1 < sizeof(stars); k++) stars[sp++] = '*';
-        stars[sp] = '\0';
-        const char *cqual = tr->is_const ? "const " : "";
-        const char *vqual = tr->is_volatile ? "volatile " : "";
-        const char *squal = tr->is_struct_kw ? "struct " : "";
-        fprintf(out, "#ifndef %s_DEFINED\n#define %s_DEFINED\n", mbuf, mbuf);
-        fprintf(out, "typedef struct %s { %s%s%s%s %s*ptr; size_t len; size_t cap; } %s;\n",
-                mbuf, cqual, vqual, squal, tr->base_name, stars, mbuf);
-        fprintf(out, "typedef enum %s_Result_Tag { %s_Result_Ok, %s_Result_Oom } %s_Result_Tag;\n",
-                mbuf, mbuf, mbuf, mbuf);
-        fprintf(out, "typedef struct %s_Result { %s_Result_Tag tag; union { struct { %s list; } Ok; struct { %s list; } Oom; } as; } %s_Result;\n",
-                mbuf, mbuf, mbuf, mbuf, mbuf);
-        fprintf(out, "static inline %s_Result %s_push(CeAllocator a, %s xs, %s%s%s%s%s val) {\n",
-                mbuf, mbuf, mbuf, cqual, vqual, squal, tr->base_name, stars);
-        fprintf(out, "    %s_Result r;\n", mbuf);
-        fprintf(out, "    if (xs.len >= xs.cap) {\n");
-        fprintf(out, "        if (!ce_list_grow_raw(a, (void **)&xs.ptr, &xs.cap, sizeof(%s%s%s%s%s), xs.len + 1)) {\n",
-                cqual, vqual, squal, tr->base_name, stars);
-        fprintf(out, "            r.tag = %s_Result_Oom; r.as.Oom.list = xs; return r;\n", mbuf);
-        fprintf(out, "        }\n    }\n");
-        fprintf(out, "    xs.ptr[xs.len++] = val;\n");
-        fprintf(out, "    r.tag = %s_Result_Ok; r.as.Ok.list = xs; return r;\n}\n", mbuf);
-        fprintf(out, "static inline bool %s_push_ptr(CeAllocator a, %s *xs, %s%s%s%s%s val) {\n",
-                mbuf, mbuf, cqual, vqual, squal, tr->base_name, stars);
-        fprintf(out, "    if (xs->len >= xs->cap) {\n");
-        fprintf(out, "        if (!ce_list_grow_raw(a, (void **)&xs->ptr, &xs->cap, sizeof(%s%s%s%s%s), xs->len + 1)) return false;\n",
-                cqual, vqual, squal, tr->base_name, stars);
-        fprintf(out, "    }\n    xs->ptr[xs->len++] = val;\n    return true;\n}\n");
-        fprintf(out, "static inline %s_Result %s_copy(CeAllocator dst, %s xs) {\n", mbuf, mbuf, mbuf);
-        fprintf(out, "    %s_Result r;\n    %s out = { NULL, 0, 0 };\n", mbuf, mbuf);
-        fprintf(out, "    if (xs.len > 0) {\n");
-        fprintf(out, "        if (!ce_list_grow_raw(dst, (void **)&out.ptr, &out.cap, sizeof(%s%s%s%s%s), xs.len)) {\n",
-                cqual, vqual, squal, tr->base_name, stars);
-        fprintf(out, "            r.tag = %s_Result_Oom; r.as.Oom.list = out; return r;\n", mbuf);
-        fprintf(out, "        }\n");
-        fprintf(out, "        memcpy(out.ptr, xs.ptr, xs.len * sizeof(%s%s%s%s%s));\n",
-                cqual, vqual, squal, tr->base_name, stars);
-        fprintf(out, "        out.len = xs.len;\n    }\n");
-        fprintf(out, "    r.tag = %s_Result_Ok; r.as.Ok.list = out; return r;\n}\n", mbuf);
-        fprintf(out, "static inline void %s_release(CeAllocator a, %s xs) {\n", mbuf, mbuf);
-        fprintf(out, "    if (a.free && xs.ptr) a.free(a.ctx, xs.ptr, xs.cap * sizeof(%s%s%s%s%s));\n}\n",
-                cqual, vqual, squal, tr->base_name, stars);
-        fputs("#endif\n", out);
+    for (size_t i = 0; i < ss->list_count; i++) {
+        const TypeRef *tr = ss->lists[i];
+        if (defer_local_types && is_local_type_decl(prog, tr->base_name)) continue;
+        emit_one_list_def(tr, out);
     }
     fputc('\n', out);
-    free(ss.items);
-    free(ss.lists);
 }
 
 int ce_codegen(const Program *prog, FILE *out, const char *self_header) {
@@ -1520,7 +1571,8 @@ int ce_codegen(const Program *prog, FILE *out, const char *self_header) {
             }
         }
     }
-    emit_slice_preamble(prog, out, true);
+    SliceSet ss = {0};
+    emit_slice_preamble(prog, &ss, out, true, !self_header);
 
     for (size_t i = 0; i < prog->count; i++) {
         const Decl *d = prog->decls[i];
@@ -1531,7 +1583,16 @@ int ce_codegen(const Program *prog, FILE *out, const char *self_header) {
             (d->kind == DECL_STRUCT || d->kind == DECL_CHOICE ||
              d->kind == DECL_TYPEDEF || d->kind == DECL_ENUM)) continue;
         emit_decl(&cg, d);
+        if (!self_header && !d->is_imported) {
+            if (d->kind == DECL_STRUCT) emit_slices_for_type_name(&ss, d->u.struct_d.name, out);
+            else if (d->kind == DECL_CHOICE) emit_slices_for_type_name(&ss, d->u.choice_d.name, out);
+            else if (d->kind == DECL_ENUM) emit_slices_for_type_name(&ss, d->u.enum_d.name, out);
+            else if (d->kind == DECL_TYPEDEF && !has_local_struct_or_choice(prog, d->u.typedef_d.alias))
+                emit_slices_for_type_name(&ss, d->u.typedef_d.alias, out);
+        }
     }
+    free(ss.items);
+    free(ss.lists);
     return 0;
 }
 
@@ -1557,17 +1618,29 @@ int ce_codegen_header(const Program *prog, FILE *out) {
             emit_import_include(&cg, d->u.import_path);
         }
     }
-    emit_slice_preamble(prog, out, false);
+    SliceSet ss = {0};
+    emit_slice_preamble(prog, &ss, out, false, true);
 
     for (size_t i = 0; i < prog->count; i++) {
         const Decl *d = prog->decls[i];
         if (d->is_imported) continue;
         switch (d->kind) {
             case DECL_STRUCT:
+                emit_decl(&cg, d);
+                emit_slices_for_type_name(&ss, d->u.struct_d.name, out);
+                break;
             case DECL_CHOICE:
+                emit_decl(&cg, d);
+                emit_slices_for_type_name(&ss, d->u.choice_d.name, out);
+                break;
             case DECL_TYPEDEF:
+                emit_decl(&cg, d);
+                if (!has_local_struct_or_choice(prog, d->u.typedef_d.alias))
+                    emit_slices_for_type_name(&ss, d->u.typedef_d.alias, out);
+                break;
             case DECL_ENUM:
                 emit_decl(&cg, d);
+                emit_slices_for_type_name(&ss, d->u.enum_d.name, out);
                 break;
             case DECL_FUNC:
                 if (d->u.func_d.is_static || d->u.func_d.is_extern) break;
