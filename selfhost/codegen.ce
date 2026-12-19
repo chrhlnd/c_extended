@@ -264,7 +264,8 @@ static void emit_expr(Codegen *cg, const Expr *e) {
                     break;
                 }
                 if (strcmp(fn, "list_push") == 0 && arg_count == 3 && e->resolved_name) {
-                    fprintf(cg->out, "%s_push(", e->resolved_name);
+                    bool is_ptr_push = (expr_amp_operand(args[1]) != NULL);
+                    fprintf(cg->out, "%s_%s(", e->resolved_name, is_ptr_push ? "push_ptr" : "push");
                     emit_expr(cg, args[0]);
                     fputs(", ", cg->out);
                     emit_expr(cg, args[1]);
@@ -1458,6 +1459,12 @@ static void emit_slice_preamble(CeArena *scratch, const Program *prog, FILE *out
         fprintf(out, "        }\n    }\n");
         fprintf(out, "    xs.ptr[xs.len++] = val;\n");
         fprintf(out, "    r.tag = %s_Result_Ok; r.as.Ok.list = xs; return r;\n}\n", mbuf);
+        fprintf(out, "static inline bool %s_push_ptr(CeAllocator a, %s *xs, %s%s%s%s%s val) {\n",
+                mbuf, mbuf, cqual, vqual, squal, tr->base_name, stars);
+        fprintf(out, "    if (xs->len >= xs->cap) {\n");
+        fprintf(out, "        if (!ce_list_grow_raw(a, (void **)&xs->ptr, &xs->cap, sizeof(%s%s%s%s%s), xs->len + 1)) return false;\n",
+                cqual, vqual, squal, tr->base_name, stars);
+        fprintf(out, "    }\n    xs->ptr[xs->len++] = val;\n    return true;\n}\n");
         fprintf(out, "static inline %s_Result %s_copy(CeAllocator dst, %s xs) {\n", mbuf, mbuf, mbuf);
         fprintf(out, "    %s_Result r;\n    %s out = { NULL, 0, 0 };\n", mbuf, mbuf);
         fprintf(out, "    if (xs.len > 0) {\n");

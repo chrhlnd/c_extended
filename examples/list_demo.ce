@@ -38,6 +38,14 @@ static int sum_slice([]int s) {
     return total;
 }
 
+struct NameBag {
+    [..](const char *) names;
+};
+
+static bool bag_add(borrow Allocator a, NameBag *bag, const char *s) {
+    return list_push(a, &bag->names, s);
+}
+
 boundary int main(void) {
     linear Allocator a1 = heap_alloc_create();
     defer heap_alloc_destroy(a1);
@@ -82,5 +90,13 @@ boundary int main(void) {
     };
     names = borrow(a1) n2;
     printf("names len=%zu [0]=%s [1]=%s\n", names.len, names[0], names[1]);
+
+    NameBag bag = { 0 };
+    if (!bag_add(a1, &bag, "one") || !bag_add(a1, &bag, "two")) {
+        list_release(a1, bag.names);
+        return 1;
+    }
+    printf("bag len=%zu [0]=%s [1]=%s\n", bag.names.len, bag.names[0], bag.names[1]);
+    list_release(a1, bag.names);
     return 0;
 }

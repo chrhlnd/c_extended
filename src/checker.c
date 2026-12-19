@@ -389,7 +389,7 @@ static void format_state_mask(const Checker *c, const TypeSym *ts, uint64_t mask
 static bool is_type_linear(Checker *c, const TypeRef *tr, bool explicit_linear_return) {
     if (explicit_linear_return) return true;
     if (!tr || tr->is_slice) return false;
-    if (tr->is_list) return tr->pointer_depth == 0;
+    if (tr->is_list) return tr->is_linear_list && tr->pointer_depth == 0;
     TypeSym *ts = find_type(c, tr->base_name);
     if (!ts || !ts->is_linear) return false;
     /* Extern linear types (like FILE*) are linear even as pointers;
@@ -1378,7 +1378,7 @@ static TypeSym *ensure_list_result_type(Checker *c, const TypeRef *list_ty) {
     Decl *cd = (Decl *)calloc(1, sizeof(Decl));
     cd->kind = DECL_CHOICE;
     cd->u.choice_d.name = ce_strdup(rname);
-    cd->u.choice_d.is_linear = true;
+    cd->u.choice_d.is_linear = list_ty->is_linear_list;
     cd->u.choice_d.variant_count = 2;
     cd->u.choice_d.variants = (VariantDecl *)calloc(2, sizeof(VariantDecl));
 
@@ -1399,7 +1399,7 @@ static TypeSym *ensure_list_result_type(Checker *c, const TypeRef *list_ty) {
     TypeSym ts = {0};
     ts.name = cd->u.choice_d.name;
     ts.kind = TSYM_CHOICE;
-    ts.is_linear = true;
+    ts.is_linear = list_ty->is_linear_list;
     ts.decl = cd;
     DA_PUSH(c->types, c->type_count, c->type_cap, ts);
     return &c->types[c->type_count - 1];
@@ -1723,7 +1723,7 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                     lt->base_name = ce_strdup("void");
                     lt->is_list = true;
                     res.type = lt;
-                    res.is_linear = true;
+                    res.is_linear = false;
                     return res;
                 }
                 if (e->u.call.arg_count != 1 || e->u.call.args[0]->kind != EXPR_IDENT) {
@@ -1741,7 +1741,7 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                 e->u.call.resolved_slice_type = ce_strdup(mbuf);
                 res.type = lt;
                 res.tsym = find_type(c, lt->base_name);
-                res.is_linear = true;
+                res.is_linear = false;
                 return res;
             }
             if (strcmp(fname, "list_push") == 0) {
@@ -1751,23 +1751,43 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                 }
                 ExprVal av = check_expr(c, e->u.call.args[0], fs);
                 check_allocator_arg(c, &av, e->line, "list_push()");
-                ExprVal lv = check_expr(c, e->u.call.args[1], fs);
+                bool is_ptr_push = (e->u.call.args[1]->kind == EXPR_UNARY && e->u.call.args[1]->u.unary.op == TOK_AMP);
+                ExprVal lv = check_expr(c, is_ptr_push ? e->u.call.args[1]->u.unary.operand : e->u.call.args[1], fs);
                 check_expr(c, e->u.call.args[2], fs);
+                if (is_ptr_push) {
+                    if (!lv.type || !lv.type->is_list) {
+                        check_error(c, e->line, "list_push() argument 2 pointer must point to a non-linear '[..]T' list");
+                        return res;
+                    }
+                    if (lv.type->is_linear_list) {
+                        check_error(c, e->line, "cannot use '&list' in-place push on a linear '[..]T' list (pass by value)");
+                        return res;
+                    }
+                    char mbuf[128];
+                    ce_list_mangle(lv.type, mbuf, sizeof(mbuf));
+                    e->u.call.resolved_slice_type = ce_strdup(mbuf);
+                    TypeRef *bt = (TypeRef *)calloc(1, sizeof(TypeRef));
+                    bt->base_name = ce_strdup("bool");
+                    res.type = bt;
+                    return res;
+                }
                 if (!lv.type || !lv.type->is_list || lv.type->pointer_depth > 0) {
                     check_error(c, e->line, "list_push() argument 2 must be a '[..]T' list");
                     return res;
                 }
-                if (av.var_idx >= 0 && (!lv.is_borrow_alias || !expr_has_borrow_owner(c, &lv, av.var_idx))) {
-                    check_error(c, e->line, "argument 2 in call to 'list_push' must be borrowed from '%s'", c->vars[av.var_idx].name);
+                if (lv.type->is_linear_list) {
+                    if (av.var_idx >= 0 && (!lv.is_borrow_alias || !expr_has_borrow_owner(c, &lv, av.var_idx))) {
+                        check_error(c, e->line, "argument 2 in call to 'list_push' must be borrowed from '%s'", c->vars[av.var_idx].name);
+                    }
+                    consume_val(c, &lv, fs, 0, NULL, e->line, "list_push()");
                 }
-                consume_val(c, &lv, fs, 0, NULL, e->line, "list_push()");
                 char mbuf[128];
                 ce_list_mangle(lv.type, mbuf, sizeof(mbuf));
                 e->u.call.resolved_slice_type = ce_strdup(mbuf);
                 TypeSym *rsym = ensure_list_result_type(c, lv.type);
                 res.tsym = rsym;
-                res.is_linear = true;
-                if (av.var_idx >= 0) {
+                res.is_linear = lv.type->is_linear_list;
+                if (lv.type->is_linear_list && av.var_idx >= 0) {
                     res.is_borrow_alias = true;
                     res.borrow_from_borrow = true;
                     res.borrow_owner_slot = av.var_idx;
@@ -1793,8 +1813,8 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                 e->u.call.resolved_slice_type = ce_strdup(mbuf);
                 TypeSym *rsym = ensure_list_result_type(c, lv.type);
                 res.tsym = rsym;
-                res.is_linear = true;
-                if (av.var_idx >= 0) {
+                res.is_linear = lv.type->is_linear_list;
+                if (lv.type->is_linear_list && av.var_idx >= 0) {
                     res.is_borrow_alias = true;
                     res.borrow_from_borrow = true;
                     res.borrow_owner_slot = av.var_idx;
@@ -1815,10 +1835,12 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                     check_error(c, e->line, "list_release() argument 2 must be a '[..]T' list");
                     return res;
                 }
-                if (av.var_idx >= 0 && (!lv.is_borrow_alias || !expr_has_borrow_owner(c, &lv, av.var_idx))) {
-                    check_error(c, e->line, "argument 2 in call to 'list_release' must be borrowed from '%s'", c->vars[av.var_idx].name);
+                if (lv.type->is_linear_list) {
+                    if (av.var_idx >= 0 && (!lv.is_borrow_alias || !expr_has_borrow_owner(c, &lv, av.var_idx))) {
+                        check_error(c, e->line, "argument 2 in call to 'list_release' must be borrowed from '%s'", c->vars[av.var_idx].name);
+                    }
+                    consume_val(c, &lv, fs, 0, NULL, e->line, "list_release()");
                 }
-                consume_val(c, &lv, fs, 0, NULL, e->line, "list_release()");
                 char mbuf[128];
                 ce_list_mangle(lv.type, mbuf, sizeof(mbuf));
                 e->u.call.resolved_slice_type = ce_strdup(mbuf);
@@ -3010,6 +3032,7 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
 
         case STMT_VAR_DECL: {
             TypeRef *ty = s->u.var_decl.type;
+            if (s->u.var_decl.is_linear_decl && ty->is_list) ty->is_linear_list = true;
             TypeSym *ts = find_type(c, ty->base_name);
             uint64_t dmask = resolve_state_mask(c, ty, ts, s->line);
             bool lin = is_type_linear(c, ty, false);
@@ -3096,7 +3119,7 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
                                     owner_nm, owner_nm);
                     }
                 }
-                if (iv.is_linear) lin = true; /* e.g., FILE *f = fopen(...) */
+                if (iv.is_linear && !(ty->is_list && !ty->is_linear_list)) lin = true; /* e.g., FILE *f = fopen(...) */
                 if (lin) {
                     consume_val(c, &iv, fs, dmask, ts, s->line, "variable initialization");
                     init_st = VSTATE_LIVE;

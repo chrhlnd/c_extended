@@ -21,13 +21,8 @@ struct Parser {
     const char *filename;
     int *err_count;
 
-    char **type_names;
-    size_t type_count;
-    size_t type_cap;
-
-    char **imported_files;
-    size_t imported_count;
-    size_t imported_cap;
+    [..](char *) type_names;
+    [..](char *) imported_files;
 };
 
 static const Token *peek(Parser *p) {
@@ -90,13 +85,24 @@ static void recover_and_skip(Parser *p) {
     if (check(p, TOK_SEMI)) advance(p);
 }
 
+static void *parser_arena_grow_cb(void *ctx, void *ptr, size_t old_bytes, size_t new_bytes) {
+    CeArena *a = (CeArena *)ctx;
+    void *np = arena_alloc(a, new_bytes);
+    if (ptr && old_bytes > 0) memcpy(np, ptr, old_bytes);
+    return np;
+}
+
+static void drop_parser_alloc(linear Allocator a) {
+    forget(a);
+}
+
 static void register_type(Parser *p, const char *name) {
-    for (size_t i = 0; i < p->type_count; i = i + 1) {
+    for (size_t i = 0; i < p->type_names.len; i = i + 1) {
         if (strcmp(p->type_names[i], name) == 0) return;
     }
-    p->type_names = (char **)arena_da_grow(p->arena, p->type_names, p->type_count, &p->type_cap, sizeof(char *));
-    p->type_names[p->type_count] = arena_strdup(p->arena, name);
-    p->type_count = p->type_count + 1;
+    linear Allocator a = Allocator { .ctx = (void *)p->arena, .grow = parser_arena_grow_cb, .free = NULL };
+    defer drop_parser_alloc(a);
+    list_push(a, &p->type_names, arena_strdup(p->arena, name));
 }
 
 static bool is_builtin_type_ident(const char *s) {
@@ -235,7 +241,7 @@ static char *parse_asm_text(Parser *p) {
 
 static bool is_known_type(Parser *p, const char *s) {
     if (is_builtin_type_ident(s)) return true;
-    for (size_t i = 0; i < p->type_count; i = i + 1) {
+    for (size_t i = 0; i < p->type_names.len; i = i + 1) {
         if (strcmp(p->type_names[i], s) == 0) return true;
     }
     return false;
@@ -820,6 +826,7 @@ static Stmt *parse_var_decl(Parser *p, bool consume_semi) {
     first->type = ty;
     first->name = vname;
     first->is_linear_decl = is_linear_decl;
+    if (is_linear_decl && base_ty->is_list) base_ty->is_linear_list = true;
     first->prefix_attrs = prefix_attrs;
     first->suffix_attrs = suffix_attrs;
     if (match(p, TOK_ASSIGN)) {
@@ -843,6 +850,7 @@ static Stmt *parse_var_decl(Parser *p, bool consume_semi) {
             d2->type = nty;
             d2->name = arena_strdup(p->arena, nm2->text);
             d2->is_linear_decl = is_linear_decl;
+            if (is_linear_decl && d2->type->is_list) d2->type->is_linear_list = true;
             if (match(p, TOK_ASSIGN)) {
                 d2->borrow_owner = parse_optional_borrow_owner(p);
                 d2->expr1 = parse_expr(p);
@@ -1241,6 +1249,7 @@ static Decl *parse_struct_decl(Parser *p, bool is_linear, bool is_typedef, const
             fd.is_linear_decl = true;
         }
         fd.type = parse_type(p);
+        if (fd.is_linear_decl && fd.type && fd.type->is_list) fd.type->is_linear_list = true;
         if (!parse_optional_fn_ptr(p, fd.type, &fd.name)) {
             const Token *fn = peek(p);
             if (expect(p, TOK_IDENT, "field name")) fd.name = arena_strdup(p->arena, fn->text);
@@ -1283,6 +1292,7 @@ static void parse_choice_variants(Parser *p, Decl *d) {
                     fd.is_borrow = true;
                 }
                 fd.type = parse_type(p);
+        if (fd.is_linear_decl && fd.type && fd.type->is_list) fd.type->is_linear_list = true;
                 const Token *fn = peek(p);
                 if (expect(p, TOK_IDENT, "variant field name")) fd.name = arena_strdup(p->arena, fn->text);
                 parse_optional_array_suffix(p, fd.type);
@@ -1309,6 +1319,7 @@ static Decl *parse_func_tail(Parser *p, const Token *start, bool is_extern, bool
     d->is_extern = is_extern;
     d->is_static = is_static;
     d->returns_linear = returns_linear;
+    if (returns_linear && ret_ty && ret_ty->is_list) ret_ty->is_linear_list = true;
     d->borrow_ret_param = borrow_ret_param;
     d->borrow_param_idx = -1;
     d->type = ret_ty;
@@ -1343,6 +1354,7 @@ static Decl *parse_func_tail(Parser *p, const Token *start, bool is_extern, bool
                     }
                 }
                 pd.type = parse_type(p);
+                if (pd.is_linear_decl && pd.type && pd.type->is_list) pd.type->is_linear_list = true;
                 if (!parse_optional_fn_ptr(p, pd.type, &pd.name)) {
                     if (check(p, TOK_IDENT) && !is_attr_start(p)) pd.name = arena_strdup(p->arena, advance(p)->text);
                     parse_optional_array_suffix(p, pd.type);
@@ -1531,7 +1543,7 @@ static void resolve_relative_path(const char *base_file, const char *rel, char *
 }
 
 static bool already_imported(Parser *p, const char *path) {
-    for (size_t i = 0; i < p->imported_count; i = i + 1) {
+    for (size_t i = 0; i < p->imported_files.len; i = i + 1) {
         if (strcmp(p->imported_files[i], path) == 0) return true;
     }
     return false;
@@ -1602,9 +1614,11 @@ static void handle_import(Parser *p, Program *prog, const Token *start) {
     if (import_in_chain(full_path)) return;
 
     if (already_imported(p, full_path)) return;
-    p->imported_files = (char **)arena_da_grow(p->arena, p->imported_files, p->imported_count, &p->imported_cap, sizeof(char *));
-    p->imported_files[p->imported_count] = arena_strdup(p->arena, full_path);
-    p->imported_count = p->imported_count + 1;
+    {
+        linear Allocator a = Allocator { .ctx = (void *)p->arena, .grow = parser_arena_grow_cb, .free = NULL };
+        defer drop_parser_alloc(a);
+        list_push(a, &p->imported_files, arena_strdup(p->arena, full_path));
+    }
 
     char *src = ce_read_file(p->arena, full_path);
     if (!src) {

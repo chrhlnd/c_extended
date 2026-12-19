@@ -258,6 +258,7 @@ TypeRef *typeref_clone(const TypeRef *t) {
     c->is_struct_kw = t->is_struct_kw;
     c->is_slice = t->is_slice;
     c->is_list = t->is_list;
+    c->is_linear_list = t->is_linear_list;
     c->elem_ptr_depth = t->elem_ptr_depth;
     c->pointer_depth = t->pointer_depth;
     c->is_array = t->is_array;
@@ -856,6 +857,7 @@ static Stmt *parse_var_decl(Parser *p, bool consume_semi) {
     first->u.var_decl.type = ty;
     first->u.var_decl.name = vname;
     first->u.var_decl.is_linear_decl = is_linear_decl;
+    if (is_linear_decl && base_ty->is_list) base_ty->is_linear_list = true;
     first->u.var_decl.prefix_attrs = prefix_attrs;
     first->u.var_decl.suffix_attrs = suffix_attrs;
     if (match(p, TOK_ASSIGN)) {
@@ -878,6 +880,7 @@ static Stmt *parse_var_decl(Parser *p, bool consume_semi) {
             d2->u.var_decl.type = nty;
             d2->u.var_decl.name = ce_strdup(nm2->text);
             d2->u.var_decl.is_linear_decl = is_linear_decl;
+            if (is_linear_decl && d2->u.var_decl.type->is_list) d2->u.var_decl.type->is_linear_list = true;
             if (match(p, TOK_ASSIGN)) {
                 d2->u.var_decl.borrow_owner = parse_optional_borrow_owner(p);
                 d2->u.var_decl.init = parse_expr(p);
@@ -1307,6 +1310,7 @@ static Decl *parse_struct_decl(Parser *p, bool is_linear, bool is_typedef, const
             fd.is_linear_decl = true;
         }
         fd.type = parse_type(p);
+        if (fd.is_linear_decl && fd.type && fd.type->is_list) fd.type->is_linear_list = true;
         if (!parse_optional_fn_ptr(p, fd.type, &fd.name)) {
             const Token *fn = peek(p);
             if (expect(p, TOK_IDENT, "field name")) {
@@ -1379,6 +1383,7 @@ static Decl *parse_func_tail(Parser *p, const Token *start, bool is_extern, bool
     d->u.func_d.is_extern = is_extern;
     d->u.func_d.is_static = is_static;
     d->u.func_d.returns_linear = returns_linear;
+    if (returns_linear && ret_ty && ret_ty->is_list) ret_ty->is_linear_list = true;
     d->u.func_d.borrow_ret_param = borrow_ret_param;
     d->u.func_d.borrow_param_idx = -1;
     d->u.func_d.ret_type = ret_ty;
@@ -1415,6 +1420,7 @@ static Decl *parse_func_tail(Parser *p, const Token *start, bool is_extern, bool
                     }
                 }
                 pd.type = parse_type(p);
+                if (pd.is_linear_decl && pd.type && pd.type->is_list) pd.type->is_linear_list = true;
                 if (!parse_optional_fn_ptr(p, pd.type, &pd.name)) {
                     if (check(p, TOK_IDENT) && !is_attr_start(p)) {
                         pd.name = ce_strdup(advance(p)->text);

@@ -376,7 +376,8 @@ $negTests = @(
     @{ File = "tests/err_parse_stall_choice_local.ce";     Expect = "type name (got 'choice')" },
     @{ File = "tests/err_list_wrong_alloc.ce";             Expect = "argument 2 in call to 'list_push' must be borrowed from 'a2'" },
     @{ File = "tests/err_list_alloc_dies_first.ce";        Expect = "cannot consume 'a1' while dependent linear variable 'xs' is still live" },
-    @{ File = "tests/err_list_linear_elem.ce";             Expect = "list of linear type 'Handle' is not yet supported" }
+    @{ File = "tests/err_list_linear_elem.ce";             Expect = "list of linear type 'Handle' is not yet supported" },
+    @{ File = "tests/err_list_ptr_push_linear.ce";         Expect = "cannot use '&list' in-place push on a linear '[..]T' list" }
 )
 
 $ErrorActionPreference = "Continue"

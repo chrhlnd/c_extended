@@ -165,6 +165,7 @@ typedef struct {
     bool is_struct_kw;     /* written with 'struct Foo' */
     bool is_slice;         /* written as []T or const []T */
     bool is_list;          /* written as [..]T (linear dynamic list) */
+    bool is_linear_list;   /* true when declared with 'linear [..]T' */
     int elem_ptr_depth;    /* pointer depth inside [](T) / [..](T) */
     int pointer_depth;     /* number of '*' */
     bool is_array;

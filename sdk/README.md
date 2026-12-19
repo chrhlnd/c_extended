@@ -9,8 +9,8 @@ Emits clean, dependency-free C99 (`-Wall -Wextra -Werror`) with `#line` directiv
 ## Contents
 - `bin/ce.exe` — Self-hosted `ce` compiler binary (Windows x64)
 - `examples/` — Runnable `.ce` examples (sockets, arenas, Winsock2, spans, `defer`/`cancel`, containers, modules)
-- `tests/` — 88 negative static-checker tests demonstrating every compile-time error check
-- `run_tests.ps1` — Full 106-test verification suite (`powershell -ExecutionPolicy Bypass -File .\run_tests.ps1 -CeExe .\bin\ce.exe`)
+- `tests/` — 89 negative static-checker tests demonstrating every compile-time error check
+- `run_tests.ps1` — Full 107-test verification suite (`powershell -ExecutionPolicy Bypass -File .\run_tests.ps1 -CeExe .\bin\ce.exe`)
 - `README.md` — This SDK reference
 - `SANITIZE.md` — Guide for running `-fanalyzer`, ASan/UBSan/TSan, CBMC, Frama-C, and `libFuzzer` on emitted C99
 - `LICENSE` — zlib License
@@ -245,7 +245,8 @@ Distilled from wrapping real C APIs (such as SDL3 GPU/audio/windowing in `ce_sdl
 | **`span_array(arr)`** | `[]T s = span_array(buf);` | Slice from a fixed-size C array. |
 | **`span_from(ptr, len)`** | `[]T s = span_from(ptr, len);` | Slice from raw pointer + length (inherits `borrow(owner)` if `ptr` is borrowed). |
 | **`list_new([T])`** | `linear [..]T xs = borrow(a) list_new();` | Empty dynamic list tied to `a` (`list_new(T)` also allowed for simple `T`). |
-| **`list_push(a, xs, val)`** | `Ok(next) = borrow(a) list_push(a, xs, val) else { case Oom(kept): ... };` | Consumes `xs`, verifies owner `a`, appends `val`, returns `Ok { list }` / `Oom { list }`. |
+| **`list_push(a, &xs, val)`** | `if (!list_push(a, &p->names, s)) return false;` | Non-linear `[..]T` only: mutates `&xs` in place, returns `bool`. |
+| **`list_push(a, xs, val)`** | `Ok(next) = borrow(a) list_push(a, xs, val) else { case Oom(kept): ... };` | By-value push returning `Ok { list }` / `Oom { list }`; on `linear [..]T` consumes `xs` and verifies owner `a`. |
 | **`list_copy(dst, xs)`** | `Ok(cp) = borrow(dst) list_copy(dst, xs) else { case Oom(empty): ... };` | Borrows `xs`; copies elements into a new list owned by `dst`. |
 | **`list_release(a, xs)`** | `list_release(a, xs);` | Verifies owner `a`, consumes `xs`, calls `a.free` if non-`NULL`. |
 | **`forget(val)`** | `forget(h);` | Statically consumes a linear variable (private to defining module for encapsulated structs). |

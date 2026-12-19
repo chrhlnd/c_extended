@@ -133,6 +133,7 @@ compact struct TypeRef {
     bool is_struct_kw;
     bool is_slice;
     bool is_list;
+    bool is_linear_list;
     int elem_ptr_depth;
     int pointer_depth;
     bool is_array;
@@ -197,6 +198,17 @@ const char *expr_ident_name(const Expr *e) {
     switch (e->data) {
         case Ident(lit): return lit;
         default: return NULL;
+    }
+}
+
+Expr *expr_amp_operand(const Expr *e) {
+    if (!e) return NULL;
+    switch (e->data) {
+        case Unary(op, is_postfix, operand):
+            if (!is_postfix && op == TOK_AMP) return operand;
+            return NULL;
+        default:
+            return NULL;
     }
 }
 
@@ -439,6 +451,7 @@ TypeRef *typeref_clone(CeArena *a, const TypeRef *t) {
     c->is_struct_kw = t->is_struct_kw;
     c->is_slice = t->is_slice;
     c->is_list = t->is_list;
+    c->is_linear_list = t->is_linear_list;
     c->elem_ptr_depth = t->elem_ptr_depth;
     c->pointer_depth = t->pointer_depth;
     c->is_array = t->is_array;

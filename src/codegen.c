@@ -277,7 +277,8 @@ static void emit_expr(Codegen *cg, const Expr *e) {
                     break;
                 }
                 if (strcmp(fn, "list_push") == 0 && e->u.call.arg_count == 3 && e->u.call.resolved_slice_type) {
-                    fprintf(cg->out, "%s_push(", e->u.call.resolved_slice_type);
+                    bool is_ptr_push = (e->u.call.args[1]->kind == EXPR_UNARY && e->u.call.args[1]->u.unary.op == TOK_AMP);
+                    fprintf(cg->out, "%s_%s(", e->u.call.resolved_slice_type, is_ptr_push ? "push_ptr" : "push");
                     emit_expr(cg, e->u.call.args[0]);
                     fputs(", ", cg->out);
                     emit_expr(cg, e->u.call.args[1]);
@@ -1456,6 +1457,12 @@ static void emit_slice_preamble(const Program *prog, FILE *out, bool include_che
         fprintf(out, "        }\n    }\n");
         fprintf(out, "    xs.ptr[xs.len++] = val;\n");
         fprintf(out, "    r.tag = %s_Result_Ok; r.as.Ok.list = xs; return r;\n}\n", mbuf);
+        fprintf(out, "static inline bool %s_push_ptr(CeAllocator a, %s *xs, %s%s%s%s%s val) {\n",
+                mbuf, mbuf, cqual, vqual, squal, tr->base_name, stars);
+        fprintf(out, "    if (xs->len >= xs->cap) {\n");
+        fprintf(out, "        if (!ce_list_grow_raw(a, (void **)&xs->ptr, &xs->cap, sizeof(%s%s%s%s%s), xs->len + 1)) return false;\n",
+                cqual, vqual, squal, tr->base_name, stars);
+        fprintf(out, "    }\n    xs->ptr[xs->len++] = val;\n    return true;\n}\n");
         fprintf(out, "static inline %s_Result %s_copy(CeAllocator dst, %s xs) {\n", mbuf, mbuf, mbuf);
         fprintf(out, "    %s_Result r;\n    %s out = { NULL, 0, 0 };\n", mbuf, mbuf);
         fprintf(out, "    if (xs.len > 0) {\n");
