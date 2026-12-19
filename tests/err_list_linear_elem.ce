@@ -2,8 +2,10 @@ linear struct Handle {
     int fd;
 };
 
+struct Bad {
+    [..]Handle xs;
+};
+
 int main(void) {
-    linear [..]Handle xs;
-    (void)xs;
     return 0;
 }

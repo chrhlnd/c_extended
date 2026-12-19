@@ -1431,7 +1431,7 @@ static const char *slice_root_name(Checker *c, int root_id) {
 }
 
 static ExprVal ident_val_no_err(Checker *c, const char *name, const FlowState *fs) {
-    ExprVal av = { .var_idx = -1, .field_idx = -1 };
+    ExprVal av = { .var_idx = -1, .field_idx = -1, .borrow_owner_slot = -1 };
     int idx = find_var_slot(c, name);
     if (idx >= 0) {
         VarSlot *v = &c->vars[idx];
@@ -1451,6 +1451,95 @@ static ExprVal ident_val_no_err(Checker *c, const char *name, const FlowState *f
     return av;
 }
 
+static int expr_get_list_fidx_owner(Checker *c, const ExprVal *ev, int fidx) {
+    if (!ev || ev->field_borrow_id <= 0 || (size_t)ev->field_borrow_id > c->field_borrow_count) return -1;
+    const FieldBorrowList *fbl = &c->field_borrows[ev->field_borrow_id - 1];
+    for (int i = 0; i < fbl->count; i = i + 1) {
+        if (fbl->entries[i].field_idx == fidx) return fbl->entries[i].owner_slot;
+    }
+    return -1;
+}
+
+static int expr_get_list_elem_owner(Checker *c, const ExprVal *ev) {
+    return expr_get_list_fidx_owner(c, ev, 1024);
+}
+
+static int slot_get_list_elem_owner(Checker *c, const SlotState *st) {
+    if (!st || st->field_borrow_id <= 0 || (size_t)st->field_borrow_id > c->field_borrow_count) return -1;
+    const FieldBorrowList *fbl = &c->field_borrows[st->field_borrow_id - 1];
+    for (int i = 0; i < fbl->count; i = i + 1) {
+        if (fbl->entries[i].field_idx == 1024) return fbl->entries[i].owner_slot;
+    }
+    return -1;
+}
+
+static void expr_set_list_elem_owner(Checker *c, ExprVal *ev, const FlowState *fs, int owner_slot, int line) {
+    if (owner_slot < 0 || (size_t)owner_slot >= fs->count) return;
+    expr_add_field_borrow_owner(c, ev, 1024, owner_slot, fs->slots[owner_slot].version, line);
+}
+
+static void slot_set_list_elem_owner(Checker *c, SlotState *st, const FlowState *fs, int owner_slot, int line) {
+    if (owner_slot < 0 || (size_t)owner_slot >= fs->count) return;
+    FieldBorrowList list = { .count = 0 };
+    if (st->field_borrow_id > 0 && (size_t)st->field_borrow_id <= c->field_borrow_count) {
+        list = c->field_borrows[st->field_borrow_id - 1];
+    }
+    for (int i = 0; i < list.count; i = i + 1) {
+        if (list.entries[i].field_idx == 1024) {
+            list.entries[i].owner_slot = owner_slot;
+            list.entries[i].owner_version = fs->slots[owner_slot].version;
+            st->field_borrow_id = field_borrow_alloc(c, &list);
+            return;
+        }
+    }
+    if (list.count >= 32) {
+        fprintf(stderr, "%s:%d: error: too many distinct field borrow entries (max 32)\n", c->filename, line);
+        err_done(c, line);
+        return;
+    }
+    list.entries[list.count].field_idx = 1024;
+    list.entries[list.count].owner_slot = owner_slot;
+    list.entries[list.count].owner_version = fs->slots[owner_slot].version;
+    list.count = list.count + 1;
+    st->field_borrow_id = field_borrow_alloc(c, &list);
+}
+
+static TypeSym *ensure_list_move_result_type(Checker *c, const TypeRef *list_ty) {
+    char mbuf[128], rname[160];
+    ce_list_mangle(list_ty, mbuf, 128);
+    snprintf(rname, 160, "%s_MoveResult", mbuf);
+    TypeSym *existing = find_type(c, rname);
+    if (existing) return existing;
+
+    Decl *cd = (Decl *)arena_alloc(c->arena, sizeof(Decl));
+    cd->kind = DECL_CHOICE;
+    cd->name = arena_strdup(c->arena, rname);
+    cd->is_linear = true;
+    cd->variant_count = 2;
+    cd->variants = (VariantDecl *)arena_alloc(c->arena, 2 * sizeof(VariantDecl));
+
+    const char *vnames[2] = { "Ok", "Oom" };
+    for (int i = 0; i < 2; i = i + 1) {
+        VariantDecl *vd = &cd->variants[i];
+        vd->name = arena_strdup(c->arena, vnames[i]);
+        vd->field_count = 1;
+        vd->fields = (FieldDecl *)arena_alloc(c->arena, sizeof(FieldDecl));
+        vd->fields[0].name = arena_strdup(c->arena, "list");
+        vd->fields[0].is_borrow = true;
+        vd->fields[0].type = (TypeRef *)arena_alloc(c->arena, sizeof(TypeRef));
+        *vd->fields[0].type = *list_ty;
+        vd->fields[0].type->base_name = arena_strdup(c->arena, list_ty->base_name);
+        vd->fields[0].type->pointer_depth = 0;
+        vd->fields[0].type->is_list = true;
+    }
+
+    c->types = (TypeSym *)arena_da_grow(c->scratch, c->types, c->type_count, &c->type_cap, sizeof(TypeSym));
+    TypeSym ts = { .name = cd->name, .kind = TSYM_CHOICE, .is_linear = true, .decl = cd };
+    c->types[c->type_count] = ts;
+    c->type_count = c->type_count + 1;
+    return &c->types[c->type_count - 1];
+}
+
 static TypeSym *ensure_list_result_type(Checker *c, const TypeRef *list_ty) {
     char mbuf[128], rname[160];
     ce_list_mangle(list_ty, mbuf, 128);
@@ -1458,6 +1547,7 @@ static TypeSym *ensure_list_result_type(Checker *c, const TypeRef *list_ty) {
     TypeSym *existing = find_type(c, rname);
     if (existing) return existing;
 
+    bool elem_lin = is_list_of_linear(c, list_ty);
     Decl *cd = (Decl *)arena_alloc(c->arena, sizeof(Decl));
     cd->kind = DECL_CHOICE;
     cd->name = arena_strdup(c->arena, rname);
@@ -1469,18 +1559,110 @@ static TypeSym *ensure_list_result_type(Checker *c, const TypeRef *list_ty) {
     for (int i = 0; i < 2; i = i + 1) {
         VariantDecl *vd = &cd->variants[i];
         vd->name = arena_strdup(c->arena, vnames[i]);
-        vd->field_count = 1;
-        vd->fields = (FieldDecl *)arena_alloc(c->arena, sizeof(FieldDecl));
+        vd->field_count = (elem_lin && i == 1) ? 2 : 1;
+        vd->fields = (FieldDecl *)arena_alloc(c->arena, vd->field_count * sizeof(FieldDecl));
         vd->fields[0].name = arena_strdup(c->arena, "list");
+        vd->fields[0].is_borrow = list_ty->is_linear_list;
         vd->fields[0].type = (TypeRef *)arena_alloc(c->arena, sizeof(TypeRef));
         *vd->fields[0].type = *list_ty;
         vd->fields[0].type->base_name = arena_strdup(c->arena, list_ty->base_name);
         vd->fields[0].type->pointer_depth = 0;
         vd->fields[0].type->is_list = true;
+        if (elem_lin && i == 1) {
+            vd->fields[1].name = arena_strdup(c->arena, "value");
+            vd->fields[1].is_borrow = false;
+            vd->fields[1].type = (TypeRef *)arena_alloc(c->arena, sizeof(TypeRef));
+            vd->fields[1].type->base_name = arena_strdup(c->arena, list_ty->base_name);
+            vd->fields[1].type->is_const = list_ty->is_const;
+            vd->fields[1].type->is_volatile = list_ty->is_volatile;
+            vd->fields[1].type->is_struct_kw = list_ty->is_struct_kw;
+            vd->fields[1].type->pointer_depth = list_ty->elem_ptr_depth;
+        }
     }
 
     c->types = (TypeSym *)arena_da_grow(c->scratch, c->types, c->type_count, &c->type_cap, sizeof(TypeSym));
     TypeSym ts = { .name = cd->name, .kind = TSYM_CHOICE, .is_linear = list_ty->is_linear_list, .decl = cd };
+    c->types[c->type_count] = ts;
+    c->type_count = c->type_count + 1;
+    return &c->types[c->type_count - 1];
+}
+
+static TypeSym *ensure_list_pop_result_type(Checker *c, const TypeRef *list_ty) {
+    char mbuf[128], rname[160];
+    ce_list_mangle(list_ty, mbuf, 128);
+    snprintf(rname, 160, "%s_PopResult", mbuf);
+    TypeSym *existing = find_type(c, rname);
+    if (existing) return existing;
+
+    Decl *cd = (Decl *)arena_alloc(c->arena, sizeof(Decl));
+    cd->kind = DECL_CHOICE;
+    cd->name = arena_strdup(c->arena, rname);
+    cd->is_linear = true;
+    cd->variant_count = 2;
+    cd->variants = (VariantDecl *)arena_alloc(c->arena, 2 * sizeof(VariantDecl));
+
+    const char *vnames[2] = { "Some", "Empty" };
+    for (int i = 0; i < 2; i = i + 1) {
+        VariantDecl *vd = &cd->variants[i];
+        vd->name = arena_strdup(c->arena, vnames[i]);
+        vd->field_count = (i == 0) ? 2 : 1;
+        vd->fields = (FieldDecl *)arena_alloc(c->arena, vd->field_count * sizeof(FieldDecl));
+        vd->fields[0].name = arena_strdup(c->arena, "list");
+        vd->fields[0].is_borrow = true;
+        vd->fields[0].type = (TypeRef *)arena_alloc(c->arena, sizeof(TypeRef));
+        *vd->fields[0].type = *list_ty;
+        vd->fields[0].type->base_name = arena_strdup(c->arena, list_ty->base_name);
+        vd->fields[0].type->pointer_depth = 0;
+        vd->fields[0].type->is_list = true;
+        if (i == 0) {
+            vd->fields[1].name = arena_strdup(c->arena, "value");
+            vd->fields[1].is_borrow = false;
+            vd->fields[1].type = (TypeRef *)arena_alloc(c->arena, sizeof(TypeRef));
+            vd->fields[1].type->base_name = arena_strdup(c->arena, list_ty->base_name);
+            vd->fields[1].type->is_const = list_ty->is_const;
+            vd->fields[1].type->is_volatile = list_ty->is_volatile;
+            vd->fields[1].type->is_struct_kw = list_ty->is_struct_kw;
+            vd->fields[1].type->pointer_depth = list_ty->elem_ptr_depth;
+        }
+    }
+
+    c->types = (TypeSym *)arena_da_grow(c->scratch, c->types, c->type_count, &c->type_cap, sizeof(TypeSym));
+    TypeSym ts = { .name = cd->name, .kind = TSYM_CHOICE, .is_linear = true, .decl = cd };
+    c->types[c->type_count] = ts;
+    c->type_count = c->type_count + 1;
+    return &c->types[c->type_count - 1];
+}
+
+static TypeSym *ensure_list_release_result_type(Checker *c, const TypeRef *list_ty) {
+    char mbuf[128], rname[160];
+    ce_list_mangle(list_ty, mbuf, 128);
+    snprintf(rname, 160, "%s_ReleaseResult", mbuf);
+    TypeSym *existing = find_type(c, rname);
+    if (existing) return existing;
+
+    Decl *cd = (Decl *)arena_alloc(c->arena, sizeof(Decl));
+    cd->kind = DECL_CHOICE;
+    cd->name = arena_strdup(c->arena, rname);
+    cd->is_linear = true;
+    cd->variant_count = 2;
+    cd->variants = (VariantDecl *)arena_alloc(c->arena, 2 * sizeof(VariantDecl));
+
+    cd->variants[0].name = arena_strdup(c->arena, "Ok");
+    cd->variants[0].field_count = 0;
+
+    cd->variants[1].name = arena_strdup(c->arena, "NotEmpty");
+    cd->variants[1].field_count = 1;
+    cd->variants[1].fields = (FieldDecl *)arena_alloc(c->arena, sizeof(FieldDecl));
+    cd->variants[1].fields[0].name = arena_strdup(c->arena, "list");
+    cd->variants[1].fields[0].is_borrow = true;
+    cd->variants[1].fields[0].type = (TypeRef *)arena_alloc(c->arena, sizeof(TypeRef));
+    *cd->variants[1].fields[0].type = *list_ty;
+    cd->variants[1].fields[0].type->base_name = arena_strdup(c->arena, list_ty->base_name);
+    cd->variants[1].fields[0].type->pointer_depth = 0;
+    cd->variants[1].fields[0].type->is_list = true;
+
+    c->types = (TypeSym *)arena_da_grow(c->scratch, c->types, c->type_count, &c->type_cap, sizeof(TypeSym));
+    TypeSym ts = { .name = cd->name, .kind = TSYM_CHOICE, .is_linear = true, .decl = cd };
     c->types[c->type_count] = ts;
     c->type_count = c->type_count + 1;
     return &c->types[c->type_count - 1];
@@ -1501,7 +1683,7 @@ static bool check_allocator_arg(Checker *c, const ExprVal *av, int line, const c
 }
 
 static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
-    ExprVal res = { .var_idx = -1, .field_idx = -1 };
+    ExprVal res = { .var_idx = -1, .field_idx = -1, .borrow_owner_slot = -1 };
     if (!e) return res;
 
     switch (e->data) {
@@ -1843,8 +2025,7 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                 lt->base_name = arena_strdup(c->arena, tname);
                 lt->is_list = true;
                 if (is_list_of_linear(c, lt)) {
-                    fprintf(stderr, "%s:%d: error: list of linear type '%s' is not yet supported (see issue #25)\n", c->filename, e->line, lt->base_name);
-                    err_done(c, e->line);
+                    /* allowed for linear [..]T; checked at declaration/use */
                 }
                 char mbuf[128];
                 ce_list_mangle(lt, mbuf, 128);
@@ -1865,7 +2046,7 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                 Expr *amp_op = expr_amp_operand(args[1]);
                 bool is_ptr_push = (amp_op != NULL);
                 ExprVal lv = check_expr(c, is_ptr_push ? amp_op : args[1], fs);
-                check_expr(c, args[2], fs);
+                ExprVal vv = check_expr(c, args[2], fs);
                 if (is_ptr_push) {
                     if (!lv.type || !lv.type->is_list) {
                         fprintf(stderr, "%s:%d: error: list_push() argument 2 pointer must point to a non-linear '[..]T' list\n", c->filename, e->line);
@@ -1890,6 +2071,33 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                     err_done(c, e->line);
                     return res;
                 }
+                bool elem_lin = is_list_of_linear(c, lv.type);
+                int elem_owner = expr_get_list_elem_owner(c, &lv);
+                if (elem_owner < 0 && lv.var_idx >= 0 && (size_t)lv.var_idx < fs->count) {
+                    elem_owner = slot_get_list_elem_owner(c, &fs->slots[lv.var_idx]);
+                }
+                if (elem_lin && !lv.type->is_linear_list) {
+                    fprintf(stderr, "%s:%d: error: list of linear type '%s' must be declared with 'linear [..]%s'\n", c->filename, e->line, lv.type->base_name, lv.type->base_name);
+                    err_done(c, e->line);
+                    return res;
+                }
+                if (elem_lin) {
+                    if (vv.is_borrow_alias) {
+                        int vo = vv.borrow_owner_slot;
+                        if (vo >= 0) {
+                            if (elem_owner >= 0 && elem_owner != vo) {
+                                fprintf(stderr, "%s:%d: error: cannot push element borrowed from '%s' into list whose elements are owned by '%s'\n",
+                                        c->filename, e->line, c->vars[vo].name, c->vars[elem_owner].name);
+                                err_done(c, e->line);
+                            } else {
+                                elem_owner = vo;
+                            }
+                        }
+                    }
+                    if (vv.is_linear) {
+                        consume_val(c, &vv, fs, 0, NULL, e->line, "list_push()");
+                    }
+                }
                 if (lv.type->is_linear_list) {
                     if (av.var_idx >= 0 && (!lv.is_borrow_alias || !expr_has_borrow_owner(c, &lv, av.var_idx))) {
                         fprintf(stderr, "%s:%d: error: argument 2 in call to 'list_push' must be borrowed from '%s'\n", c->filename, e->line, c->vars[av.var_idx].name);
@@ -1909,6 +2117,115 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                     res.borrow_owner_slot = av.var_idx;
                     res.borrow_var_name = c->vars[av.var_idx].name;
                 }
+                if (elem_owner >= 0) expr_set_list_elem_owner(c, &res, fs, elem_owner, e->line);
+                c->called_choice_fn = true;
+                return res;
+            }
+            if (strcmp(fname, "list_move") == 0) {
+                if (arg_count != 3) {
+                    fprintf(stderr, "%s:%d: error: list_move() expects 3 arguments: (src_alloc, dst_alloc, list)\n", c->filename, e->line);
+                    err_done(c, e->line);
+                    return res;
+                }
+                ExprVal sav = check_expr(c, args[0], fs);
+                check_allocator_arg(c, &sav, e->line, "list_move()");
+                ExprVal dav = check_expr(c, args[1], fs);
+                check_allocator_arg(c, &dav, e->line, "list_move()");
+                ExprVal lv = check_expr(c, args[2], fs);
+                if (!lv.type || !lv.type->is_list || lv.type->pointer_depth > 0 || !lv.type->is_linear_list) {
+                    fprintf(stderr, "%s:%d: error: list_move() argument 3 must be a 'linear [..]T' list\n", c->filename, e->line);
+                    err_done(c, e->line);
+                    return res;
+                }
+                int elem_owner = expr_get_list_elem_owner(c, &lv);
+                if (elem_owner < 0 && lv.var_idx >= 0 && (size_t)lv.var_idx < fs->count) {
+                    elem_owner = slot_get_list_elem_owner(c, &fs->slots[lv.var_idx]);
+                }
+                if (sav.var_idx >= 0 && (!lv.is_borrow_alias || !expr_has_borrow_owner(c, &lv, sav.var_idx))) {
+                    fprintf(stderr, "%s:%d: error: argument 3 in call to 'list_move' must be borrowed from '%s'\n", c->filename, e->line, c->vars[sav.var_idx].name);
+                    err_done(c, e->line);
+                }
+                consume_val(c, &lv, fs, 0, NULL, e->line, "list_move()");
+                char mbuf[128];
+                ce_list_mangle(lv.type, mbuf, 128);
+                e->resolved_name = arena_strdup(c->arena, mbuf);
+                res.tsym = ensure_list_move_result_type(c, lv.type);
+                res.is_linear = true;
+                if (dav.var_idx >= 0) {
+                    res.is_borrow_alias = true;
+                    res.borrow_from_borrow = true;
+                    res.borrow_owner_slot = dav.var_idx;
+                    res.borrow_var_name = c->vars[dav.var_idx].name;
+                }
+                if (sav.var_idx >= 0 && (size_t)sav.var_idx < fs->count) {
+                    expr_add_field_borrow_owner(c, &res, 1025, sav.var_idx, fs->slots[sav.var_idx].version, e->line);
+                }
+                if (elem_owner >= 0) expr_set_list_elem_owner(c, &res, fs, elem_owner, e->line);
+                c->called_choice_fn = true;
+                return res;
+            }
+            if (strcmp(fname, "list_pop") == 0) {
+                if (arg_count != 1) {
+                    fprintf(stderr, "%s:%d: error: list_pop() expects 1 argument: (list)\n", c->filename, e->line);
+                    err_done(c, e->line);
+                    return res;
+                }
+                ExprVal lv = check_expr(c, args[0], fs);
+                if (!lv.type || !lv.type->is_list || lv.type->pointer_depth > 0 || !lv.type->is_linear_list || !is_list_of_linear(c, lv.type)) {
+                    fprintf(stderr, "%s:%d: error: list_pop() expects a 'linear [..]T' list of linear elements\n", c->filename, e->line);
+                    err_done(c, e->line);
+                    return res;
+                }
+                int elem_owner = expr_get_list_elem_owner(c, &lv);
+                if (elem_owner < 0 && lv.var_idx >= 0 && (size_t)lv.var_idx < fs->count) {
+                    elem_owner = slot_get_list_elem_owner(c, &fs->slots[lv.var_idx]);
+                }
+                consume_val(c, &lv, fs, 0, NULL, e->line, "list_pop()");
+                char mbuf[128];
+                ce_list_mangle(lv.type, mbuf, 128);
+                e->resolved_name = arena_strdup(c->arena, mbuf);
+                res.tsym = ensure_list_pop_result_type(c, lv.type);
+                res.is_linear = true;
+                if (lv.is_borrow_alias && lv.borrow_owner_slot >= 0) {
+                    res.is_borrow_alias = true;
+                    res.borrow_from_borrow = true;
+                    res.borrow_owner_slot = lv.borrow_owner_slot;
+                    res.borrow_var_name = lv.borrow_var_name;
+                }
+                if (elem_owner >= 0) expr_set_list_elem_owner(c, &res, fs, elem_owner, e->line);
+                c->called_choice_fn = true;
+                return res;
+            }
+            if (strcmp(fname, "list_take") == 0) {
+                if (arg_count != 2) {
+                    fprintf(stderr, "%s:%d: error: list_take() expects 2 arguments: (list, index)\n", c->filename, e->line);
+                    err_done(c, e->line);
+                    return res;
+                }
+                ExprVal lv = check_expr(c, args[0], fs);
+                check_expr(c, args[1], fs);
+                if (!lv.type || !lv.type->is_list || lv.type->pointer_depth > 0 || !lv.type->is_linear_list || !is_list_of_linear(c, lv.type)) {
+                    fprintf(stderr, "%s:%d: error: list_take() expects a 'linear [..]T' list of linear elements\n", c->filename, e->line);
+                    err_done(c, e->line);
+                    return res;
+                }
+                int elem_owner = expr_get_list_elem_owner(c, &lv);
+                if (elem_owner < 0 && lv.var_idx >= 0 && (size_t)lv.var_idx < fs->count) {
+                    elem_owner = slot_get_list_elem_owner(c, &fs->slots[lv.var_idx]);
+                }
+                consume_val(c, &lv, fs, 0, NULL, e->line, "list_take()");
+                char mbuf[128];
+                ce_list_mangle(lv.type, mbuf, 128);
+                e->resolved_name = arena_strdup(c->arena, mbuf);
+                res.tsym = ensure_list_pop_result_type(c, lv.type);
+                res.is_linear = true;
+                if (lv.is_borrow_alias && lv.borrow_owner_slot >= 0) {
+                    res.is_borrow_alias = true;
+                    res.borrow_from_borrow = true;
+                    res.borrow_owner_slot = lv.borrow_owner_slot;
+                    res.borrow_var_name = lv.borrow_var_name;
+                }
+                if (elem_owner >= 0) expr_set_list_elem_owner(c, &res, fs, elem_owner, e->line);
                 c->called_choice_fn = true;
                 return res;
             }
@@ -1923,6 +2240,11 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                 ExprVal lv = check_expr(c, args[1], fs);
                 if (!lv.type || !lv.type->is_list || lv.type->pointer_depth > 0) {
                     fprintf(stderr, "%s:%d: error: list_copy() argument 2 must be a '[..]T' list\n", c->filename, e->line);
+                    err_done(c, e->line);
+                    return res;
+                }
+                if (is_list_of_linear(c, lv.type)) {
+                    fprintf(stderr, "%s:%d: error: cannot copy list of linear type '%s' (use list_move in Phase 2b)\n", c->filename, e->line, lv.type->base_name);
                     err_done(c, e->line);
                     return res;
                 }
@@ -1941,6 +2263,30 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                 c->called_choice_fn = true;
                 return res;
             }
+            if (strcmp(fname, "list_release_with") == 0) {
+                if (arg_count != 3) {
+                    fprintf(stderr, "%s:%d: error: list_release_with() expects 3 arguments: (alloc, list, drop_fn)\n", c->filename, e->line);
+                    err_done(c, e->line);
+                    return res;
+                }
+                ExprVal av = check_expr(c, args[0], fs);
+                check_allocator_arg(c, &av, e->line, "list_release_with()");
+                ExprVal lv = check_expr(c, args[1], fs);
+                if (!lv.type || !lv.type->is_list || lv.type->pointer_depth > 0 || !lv.type->is_linear_list || !is_list_of_linear(c, lv.type)) {
+                    fprintf(stderr, "%s:%d: error: list_release_with() argument 2 must be a 'linear [..]T' list of linear elements\n", c->filename, e->line);
+                    err_done(c, e->line);
+                    return res;
+                }
+                if (av.var_idx >= 0 && (!lv.is_borrow_alias || !expr_has_borrow_owner(c, &lv, av.var_idx))) {
+                    fprintf(stderr, "%s:%d: error: argument 2 in call to 'list_release_with' must be borrowed from '%s'\n", c->filename, e->line, c->vars[av.var_idx].name);
+                    err_done(c, e->line);
+                }
+                consume_val(c, &lv, fs, 0, NULL, e->line, "list_release_with()");
+                char mbuf[128];
+                ce_list_mangle(lv.type, mbuf, 128);
+                e->resolved_name = arena_strdup(c->arena, mbuf);
+                return res;
+            }
             if (strcmp(fname, "list_release") == 0) {
                 if (arg_count != 2) {
                     fprintf(stderr, "%s:%d: error: list_release() expects 2 arguments: (alloc, list)\n", c->filename, e->line);
@@ -1955,6 +2301,10 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                     err_done(c, e->line);
                     return res;
                 }
+                int rel_elem_owner = expr_get_list_elem_owner(c, &lv);
+                if (rel_elem_owner < 0 && lv.var_idx >= 0 && (size_t)lv.var_idx < fs->count) {
+                    rel_elem_owner = slot_get_list_elem_owner(c, &fs->slots[lv.var_idx]);
+                }
                 if (lv.type->is_linear_list) {
                     if (av.var_idx >= 0 && (!lv.is_borrow_alias || !expr_has_borrow_owner(c, &lv, av.var_idx))) {
                         fprintf(stderr, "%s:%d: error: argument 2 in call to 'list_release' must be borrowed from '%s'\n", c->filename, e->line, c->vars[av.var_idx].name);
@@ -1965,6 +2315,18 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                 char mbuf[128];
                 ce_list_mangle(lv.type, mbuf, 128);
                 e->resolved_name = arena_strdup(c->arena, mbuf);
+                if (lv.type->is_linear_list && is_list_of_linear(c, lv.type)) {
+                    res.tsym = ensure_list_release_result_type(c, lv.type);
+                    res.is_linear = true;
+                    if (av.var_idx >= 0) {
+                        res.is_borrow_alias = true;
+                        res.borrow_from_borrow = true;
+                        res.borrow_owner_slot = av.var_idx;
+                        res.borrow_var_name = c->vars[av.var_idx].name;
+                    }
+                    if (rel_elem_owner >= 0) expr_set_list_elem_owner(c, &res, fs, rel_elem_owner, e->line);
+                    c->called_choice_fn = true;
+                }
                 return res;
             }
             if (strcmp(fname, "list_reserve") == 0) {
@@ -2003,6 +2365,10 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                     err_done(c, e->line);
                     return res;
                 }
+                int rsv_elem_owner = expr_get_list_elem_owner(c, &lv);
+                if (rsv_elem_owner < 0 && lv.var_idx >= 0 && (size_t)lv.var_idx < fs->count) {
+                    rsv_elem_owner = slot_get_list_elem_owner(c, &fs->slots[lv.var_idx]);
+                }
                 if (lv.type->is_linear_list) {
                     if (av.var_idx >= 0 && (!lv.is_borrow_alias || !expr_has_borrow_owner(c, &lv, av.var_idx))) {
                         fprintf(stderr, "%s:%d: error: argument 2 in call to 'list_reserve' must be borrowed from '%s'\n", c->filename, e->line, c->vars[av.var_idx].name);
@@ -2022,6 +2388,7 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                     res.borrow_owner_slot = av.var_idx;
                     res.borrow_var_name = c->vars[av.var_idx].name;
                 }
+                if (rsv_elem_owner >= 0) expr_set_list_elem_owner(c, &res, fs, rsv_elem_owner, e->line);
                 c->called_choice_fn = true;
                 return res;
             }
@@ -2060,6 +2427,10 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                     err_done(c, e->line);
                     return res;
                 }
+                int cmp_elem_owner = expr_get_list_elem_owner(c, &lv);
+                if (cmp_elem_owner < 0 && lv.var_idx >= 0 && (size_t)lv.var_idx < fs->count) {
+                    cmp_elem_owner = slot_get_list_elem_owner(c, &fs->slots[lv.var_idx]);
+                }
                 if (lv.type->is_linear_list) {
                     if (av.var_idx >= 0 && (!lv.is_borrow_alias || !expr_has_borrow_owner(c, &lv, av.var_idx))) {
                         fprintf(stderr, "%s:%d: error: argument 2 in call to 'list_try_compact' must be borrowed from '%s'\n", c->filename, e->line, c->vars[av.var_idx].name);
@@ -2078,6 +2449,7 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                     res.borrow_owner_slot = av.var_idx;
                     res.borrow_var_name = c->vars[av.var_idx].name;
                 }
+                if (cmp_elem_owner >= 0) expr_set_list_elem_owner(c, &res, fs, cmp_elem_owner, e->line);
                 return res;
             }
             if (strcmp(fname, "span_str") == 0) {
@@ -2501,6 +2873,11 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
             ExprVal ov = check_expr(c, obj, fs);
             check_expr(c, index, fs);
             if (ov.type && (ov.type->is_slice || ov.type->is_list)) e->is_slice_index = true;
+            if (ov.type && ov.type->is_list && is_list_of_linear(c, ov.type)) {
+                res.is_borrow_alias = true;
+                res.borrow_from_borrow = true;
+                res.borrow_var_name = ov.type->base_name;
+            }
             if (ov.tsym && ov.type &&
                 ((ov.type->pointer_depth == 1 && !ov.type->is_array && !ov.type->is_slice && !ov.type->is_list) ||
                  (ov.type->pointer_depth == 0 && (ov.type->is_array || ov.type->is_slice || ov.type->is_list)))) {
@@ -2515,6 +2892,11 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
             if (end) check_expr(c, end, fs);
             if (!ov.type || (!ov.type->is_slice && !ov.type->is_list)) {
                 fprintf(stderr, "%s:%d: error: sub-slice '[a..b]' requires a slice or list operand\n", c->filename, e->line);
+                err_done(c, e->line);
+                return res;
+            }
+            if (ov.type->is_list && is_list_of_linear(c, ov.type)) {
+                fprintf(stderr, "%s:%d: error: cannot slice list of linear type '%s'\n", c->filename, e->line, ov.type->base_name);
                 err_done(c, e->line);
                 return res;
             }
@@ -2938,13 +3320,19 @@ static bool types_same_c_type(const TypeRef *a, const TypeRef *b) {
 }
 
 static bool bind_or_reassign_choice_var(Checker *c, FlowState *fs, const char *name,
-                                        FieldDecl *fd, const StateSubst *subst, int borrow_owner_slot, int line) {
+                                        FieldDecl *fd, const StateSubst *subst, int borrow_owner_slot,
+                                        bool is_list_choice, int list_elem_owner, int line) {
     TypeSym *fts = find_type(c, fd->type->base_name);
     uint64_t fmask = subst_state_mask(
         resolve_state_mask(c, fd->type, fts, fd->line),
         subst);
     bool flin = is_type_linear(c, fd->type, false);
+    int eff_owner = borrow_owner_slot;
     bool apply_borrow = (borrow_owner_slot >= 0) && (flin || fd->is_borrow);
+    if (is_list_choice && !fd->type->is_list) {
+        eff_owner = list_elem_owner;
+        apply_borrow = (list_elem_owner >= 0) && flin;
+    }
 
     int existing = find_var_slot(c, name);
     if (existing >= 0 && types_same_c_type(c->vars[existing].type, fd->type)) {
@@ -2961,21 +3349,24 @@ static bool bind_or_reassign_choice_var(Checker *c, FlowState *fs, const char *n
             fs->slots[existing].field_live_mask = struct_linear_fields_mask(c, v->tsym);
             fs->slots[existing].clone_pending_line = 0;
             fs->slots[existing].consumed_line = 0;
-            fs->slots[existing].borrow_owner_slot = apply_borrow ? borrow_owner_slot : -1;
-            fs->slots[existing].borrow_owner_version = apply_borrow ? fs->slots[borrow_owner_slot].version : 0;
+            fs->slots[existing].borrow_owner_slot = apply_borrow ? eff_owner : -1;
+            fs->slots[existing].borrow_owner_version = apply_borrow ? fs->slots[eff_owner].version : 0;
+            if (is_list_choice && fd->type->is_list && list_elem_owner >= 0) {
+                slot_set_list_elem_owner(c, &fs->slots[existing], fs, list_elem_owner, line);
+            }
             return true;
         }
         if (v->scope_depth == c->scope_depth) {
-            fs->slots[existing].borrow_owner_slot = apply_borrow ? borrow_owner_slot : -1;
-            fs->slots[existing].borrow_owner_version = apply_borrow ? fs->slots[borrow_owner_slot].version : 0;
+            fs->slots[existing].borrow_owner_slot = apply_borrow ? eff_owner : -1;
+            fs->slots[existing].borrow_owner_version = apply_borrow ? fs->slots[eff_owner].version : 0;
             return true;
         }
     }
 
     int slot = add_var_slot(c, fs, name, fd->type, flin, fmask, VSTATE_LIVE, fmask, line);
     if (apply_borrow) {
-        fs->slots[slot].borrow_owner_slot = borrow_owner_slot;
-        fs->slots[slot].borrow_owner_version = fs->slots[borrow_owner_slot].version;
+        fs->slots[slot].borrow_owner_slot = eff_owner;
+        fs->slots[slot].borrow_owner_version = fs->slots[eff_owner].version;
     }
     return false;
 }
@@ -3098,11 +3489,24 @@ static void check_choice_bind(Checker *c, Stmt *s, FlowState *fs) {
                     sc->binding_field_names = (char **)arena_alloc(c->arena, vd->field_count * sizeof(char *));
                     sc->binding_types = (TypeRef **)arena_alloc(c->arena, vd->field_count * sizeof(TypeRef *));
                     sc->binding_is_reassign = (bool *)arena_alloc(c->arena, vd->field_count * sizeof(bool));
+                    bool is_list_choice = (strncmp(cs->name, "ce_list_", 8) == 0);
+                    int list_elem_owner = is_list_choice ? expr_get_list_elem_owner(c, &sv) : -1;
+                    int arm_owner_slot = bind_owner_slot;
+                    if (is_list_choice && strcmp(vd->name, "Oom") == 0) {
+                        int move_src = expr_get_list_fidx_owner(c, &sv, 1025);
+                        if (move_src >= 0) arm_owner_slot = move_src;
+                    }
                     for (size_t b = 0; b < vd->field_count; b = b + 1) {
                         FieldDecl *fd = &vd->fields[b];
                         sc->binding_field_names[b] = arena_strdup(c->arena, fd->name);
                         sc->binding_types[b] = typeref_clone(c->arena, fd->type);
-                        sc->binding_is_reassign[b] = bind_or_reassign_choice_var(c, &cstate, sc->bindings[b], fd, &sv.subst, bind_owner_slot, sc->line);
+                        sc->binding_is_reassign[b] = bind_or_reassign_choice_var(c, &cstate, sc->bindings[b], fd, &sv.subst, arm_owner_slot, is_list_choice, list_elem_owner, sc->line);
+                        if (is_list_choice && fd->type->is_list && list_elem_owner >= 0) {
+                            int bslot = find_var_slot(c, sc->bindings[b]);
+                            if (bslot >= 0 && (size_t)bslot < cstate.count) {
+                                slot_set_list_elem_owner(c, &cstate.slots[bslot], &cstate, list_elem_owner, sc->line);
+                            }
+                        }
                     }
                 }
             }
@@ -3142,9 +3546,17 @@ static void check_choice_bind(Checker *c, Stmt *s, FlowState *fs) {
 
 
     if (happy_vd && bc->binding_count == happy_vd->field_count) {
+        bool is_list_choice = (strncmp(cs->name, "ce_list_", 8) == 0);
+        int list_elem_owner = is_list_choice ? expr_get_list_elem_owner(c, &sv) : -1;
         for (size_t b = 0; b < happy_vd->field_count; b = b + 1) {
             FieldDecl *fd = &happy_vd->fields[b];
-            bc->binding_is_reassign[b] = bind_or_reassign_choice_var(c, fs, bc->bindings[b], fd, &sv.subst, bind_owner_slot, bc->line);
+            bc->binding_is_reassign[b] = bind_or_reassign_choice_var(c, fs, bc->bindings[b], fd, &sv.subst, bind_owner_slot, is_list_choice, list_elem_owner, bc->line);
+            if (is_list_choice && fd->type->is_list && list_elem_owner >= 0) {
+                int bslot = find_var_slot(c, bc->bindings[b]);
+                if (bslot >= 0 && (size_t)bslot < fs->count) {
+                    slot_set_list_elem_owner(c, &fs->slots[bslot], fs, list_elem_owner, bc->line);
+                }
+            }
         }
     }
     flow_grow(c, fs, c->var_count);
@@ -3187,9 +3599,9 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
                         c->filename, s->line, ty->base_name);
                 err_done(c, s->line);
             }
-            if (is_list_of_linear(c, ty)) {
-                fprintf(stderr, "%s:%d: error: list of linear type '%s' is not yet supported (see issue #25)\n",
-                        c->filename, s->line, ty->base_name);
+            if (is_list_of_linear(c, ty) && !ty->is_linear_list) {
+                fprintf(stderr, "%s:%d: error: list of linear type '%s' must be declared with 'linear [..]%s'\n",
+                        c->filename, s->line, ty->base_name, ty->base_name);
                 err_done(c, s->line);
             }
 
@@ -4018,9 +4430,9 @@ static int ce_check_with_scratch(CeArena *arena, CeArena *scratch, Program *prog
                             c.filename, fd->line, fd->type->base_name, d->name ? d->name : "<anon>");
                     err_done(&c, fd->line);
                 }
-                if (is_list_of_linear(&c, fd->type)) {
-                    fprintf(stderr, "%s:%d: error: list of linear type '%s' is not yet supported in struct '%s' (see issue #25)\n",
-                            c.filename, fd->line, fd->type->base_name, d->name ? d->name : "<anon>");
+                if (is_list_of_linear(&c, fd->type) && !fd->type->is_linear_list) {
+                    fprintf(stderr, "%s:%d: error: list of linear type '%s' must be declared with 'linear [..]%s' in struct '%s'\n",
+                            c.filename, fd->line, fd->type->base_name, fd->type->base_name, d->name ? d->name : "<anon>");
                     err_done(&c, fd->line);
                 }
             }
@@ -4043,9 +4455,9 @@ static int ce_check_with_scratch(CeArena *arena, CeArena *scratch, Program *prog
                             c.filename, pd->line, pd->type->base_name);
                     err_done(&c, pd->line);
                 }
-                if (is_list_of_linear(&c, pd->type)) {
-                    fprintf(stderr, "%s:%d: error: list of linear type '%s' is not yet supported (see issue #25)\n",
-                            c.filename, pd->line, pd->type->base_name);
+                if (is_list_of_linear(&c, pd->type) && !pd->type->is_linear_list) {
+                    fprintf(stderr, "%s:%d: error: list of linear type '%s' must be declared with 'linear [..]%s'\n",
+                            c.filename, pd->line, pd->type->base_name, pd->type->base_name);
                     err_done(&c, pd->line);
                 }
                 bool plin = is_type_linear(&c, pd->type, false);

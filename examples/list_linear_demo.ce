@@ -1,0 +1,91 @@
+#include <stdio.h>
+#include <stdlib.h>
+#include <stddef.h>
+
+extern int printf(const char *fmt, ...);
+extern void *realloc(void *ptr, size_t size);
+extern void free(void *ptr);
+
+static int g_closed = 0;
+
+linear struct Handle {
+    int id;
+};
+
+static linear Handle handle_open(int id) {
+    return Handle { .id = id };
+}
+
+static void handle_close(linear Handle h) {
+    g_closed = g_closed + 1;
+    printf("close #%d\n", h.id);
+    forget(h);
+}
+
+static void *heap_grow(void *ctx, void *ptr, size_t old_bytes, size_t new_bytes) {
+    (void)ctx;
+    (void)old_bytes;
+    return realloc(ptr, new_bytes);
+}
+
+static void heap_free(void *ctx, void *ptr, size_t bytes) {
+    (void)ctx;
+    (void)bytes;
+    free(ptr);
+}
+
+static linear Allocator heap_alloc_create(void) {
+    return Allocator { .ctx = NULL, .grow = heap_grow, .free = heap_free };
+}
+
+static void heap_alloc_destroy(linear Allocator a) {
+    forget(a);
+}
+
+boundary int main(void) {
+    linear Allocator a = heap_alloc_create();
+    defer heap_alloc_destroy(a);
+
+    linear [..]Handle xs = borrow(a) list_new(Handle);
+
+    for (int i = 1; i <= 4; i++) {
+        linear Handle h = handle_open(i);
+        Ok(next) = borrow(a) list_push(a, xs, h) else {
+            case Oom(kept, val):
+                handle_close(val);
+                list_release_with(a, kept, handle_close);
+                return 1;
+        };
+        xs = borrow(a) next;
+    }
+
+    /* Pop last (#4) */
+    Some(xs1, h4) = borrow(a) list_pop(xs) else {
+        case Empty(kept):
+            list_release_with(a, kept, handle_close);
+            return 1;
+    };
+    xs = borrow(a) xs1;
+    handle_close(h4);
+
+    /* Swap-remove index 0 (#1 swapped with #3) */
+    Some(xs2, h1) = borrow(a) list_take(xs, 0) else {
+        case Empty(kept):
+            list_release_with(a, kept, handle_close);
+            return 1;
+    };
+    xs = borrow(a) xs2;
+    handle_close(h1);
+
+    /* Remaining (#3, #2) moved to a2, then drained by defer list_release_with */
+    linear Allocator a2 = heap_alloc_create();
+    defer heap_alloc_destroy(a2);
+    Ok(moved) = borrow(a2) list_move(a, a2, xs) else {
+        case Oom(kept):
+            list_release_with(a, kept, handle_close);
+            return 1;
+    };
+    printf("remaining=%zu\n", moved.len);
+    list_release_with(a2, moved, handle_close);
+    return 0;
+}

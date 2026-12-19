@@ -239,10 +239,14 @@ Distilled from wrapping real C APIs (such as SDL3 GPU/audio/windowing in `ce_sdl
 | **`list_new([T])`** | `linear [..]T xs = borrow(a) list_new();` | Creates an empty dynamic list tied to `a` (`list_new(T)` also supported for simple `T`). |
 | **`list_push(a, &xs, val)`** | `if (!list_push(a, &p->names, s)) return false;` | Non-linear `[..]T` only: mutates `&xs` in place and returns `bool` (`true` on ok, `false` on OOM). |
 | **`list_push(a, xs, val)`** | `Ok(next) = borrow(a) list_push(a, xs, val) else { case Oom(kept): ... };` | By-value push returning `Ok { list }` / `Oom { list }`. On `linear [..]T`, consumes `xs` and verifies owner `a`. |
-| **`list_copy(dst, xs)`** | `Ok(cp) = borrow(dst) list_copy(dst, xs) else { case Oom(empty): ... };` | Borrows `xs` without consuming it; allocates a copy in `dst` and returns `Ok { list }` or `Oom { list }`. |
+| **`list_copy(dst, xs)`** | `Ok(cp) = borrow(dst) list_copy(dst, xs) else { case Oom(empty): ... };` | Borrows `xs` without consuming it; allocates a copy in `dst` and returns `Ok { list }` or `Oom { list }`. Rejected for linear element types. |
+| **`list_move(src, dst, xs)`** | `Ok(moved) = borrow(dst) list_move(src, dst, xs) else { case Oom(kept): ... };` | Moves a `linear [..]T` list's backing buffer from `src` to `dst` (preserving any element owner). On `Ok`, `moved` is owned by `dst` and `src`'s buffer is freed; on `Oom`, `kept` stays owned by `src`. |
+| **`list_pop(xs)`** | `Some(xs, item) = borrow(a) list_pop(xs) else { case Empty(xs): ... };` | Pops the last element from a `linear [..]T` of linear elements (no allocator arg). Returns `Some { list, value }` or `Empty { list }`; `value` inherits the list's element owner if any. |
+| **`list_take(xs, idx)`** | `Some(xs, item) = borrow(a) list_take(xs, i) else { case Empty(xs): ... };` | O(1) swap-remove of element `idx` from a `linear [..]T` of linear elements (returns `Empty { list }` if `idx >= len`). |
 | **`list_reserve(a, xs, min_cap)`** | `Ok(xs) = borrow(a) list_reserve(a, xs, 64) else { case Oom(kept): ... };` | Pre-allocates capacity for at least `min_cap` elements. Supports `&xs` returning `bool` on non-linear `[..]T`. |
 | **`list_try_compact(a, xs)`** | `xs = borrow(a) list_try_compact(a, xs);` | Best-effort shrink to fit `xs.len` via `a.grow(ctx, ptr, old, new)` (or `a.free` if `len == 0`). Returns list unchanged if allocator returns `NULL` (non-linear `&xs` returns `bool`). |
-| **`list_release(a, xs)`** | `list_release(a, xs);` | Verifies `xs` is borrowed from `a`, consumes `xs`, and calls `a.free` if non-`NULL`. |
+| **`list_release(a, xs)`** | `list_release(a, xs);` | Verifies `xs` is borrowed from `a`, consumes `xs`, and calls `a.free` if non-`NULL`. For linear element types, returns `Ok {}` / `NotEmpty { list }` instead of dropping non-empty elements. |
+| **`list_release_with(a, xs, drop_fn)`** | `defer list_release_with(a, xs, handle_close);` | Drains all remaining elements in a `linear [..]T` of linear elements by calling `drop_fn(elem)`, then frees the backing buffer via `a.free`. |
 | **`forget(val)`** | `forget(h);` | Statically consumes a linear variable (destructor/sink, private to defining `.ce` module for encapsulated structs). |
 | **`transition(val, Type<S>)`** | `transition(s, Socket<Errored>)` | Zero-cost compile-time typestate transition (private to defining `.ce` module for encapsulated structs). |
 | **`clone(owner.field)`** | `clone(s.ctrl)` | Strips borrow taint only into a `linear struct` or `linear choice` field; requires sacrificing `owner` via `forget(owner)` on every path. |
@@ -283,7 +287,7 @@ mingw32-make stage0
 # Transpile-only to inspect generated C99 (+ sibling .h header, write-if-changed)
 .\ce.exe examples/winsock_demo.ce -o build/winsock_demo.c
 
-# Run the full 108-test suite (19 end-to-end runnable/build tests + 89 negative checker tests)
+# Run the full 113-test suite (20 end-to-end runnable/build tests + 93 negative checker tests)
 powershell -ExecutionPolicy Bypass -File .\run_tests.ps1
 # (Optional: test a specific binary via -CeExe .\build\ce_stage0.exe)
 

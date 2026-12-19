@@ -22,7 +22,8 @@ $examples = @(
     @{ File = "examples/borrow_demo.ce";      Libs = @() },
     @{ File = "examples/compact_demo.ce";     Libs = @() },
     @{ File = "examples/c99_passthrough_demo.ce"; Libs = @() },
-    @{ File = "examples/list_demo.ce"; Libs = @() }
+    @{ File = "examples/list_demo.ce"; Libs = @() },
+    @{ File = "examples/list_linear_demo.ce"; Libs = @() }
 )
 foreach ($ex in $examples) {
     $path = $ex.File
@@ -448,7 +449,11 @@ $negTests = @(
     @{ File = "tests/err_parse_stall_choice_local.ce";     Expect = "type name (got 'choice')" },
     @{ File = "tests/err_list_wrong_alloc.ce";             Expect = "argument 2 in call to 'list_push' must be borrowed from 'a2'" },
     @{ File = "tests/err_list_alloc_dies_first.ce";        Expect = "cannot consume 'a1' while dependent linear variable 'xs' is still live" },
-    @{ File = "tests/err_list_linear_elem.ce";             Expect = "list of linear type 'Handle' is not yet supported" },
+    @{ File = "tests/err_list_linear_elem.ce";             Expect = "must be declared with 'linear [..]Handle'" },
+    @{ File = "tests/err_list_linear_copy.ce";             Expect = "cannot copy list of linear type 'Handle'" },
+    @{ File = "tests/err_list_linear_slice.ce";            Expect = "cannot slice list of linear type 'Handle'" },
+    @{ File = "tests/err_list_linear_mixed_owner.ce";      Expect = "whose elements are owned by 'a2'" },
+    @{ File = "tests/err_list_linear_elem_owner_dies.ce";  Expect = "cannot consume 'a2' while dependent linear variable 'xs1' is still live" },
     @{ File = "tests/err_list_ptr_push_linear.ce";         Expect = "cannot use '&list' in-place push on a linear '[..]T' list" }
 )
 

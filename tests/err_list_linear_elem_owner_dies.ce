@@ -1,0 +1,40 @@
+linear struct Block {
+    int id;
+};
+
+static void *dummy_grow(void *ctx, void *ptr, size_t o, size_t n) {
+    (void)ctx; (void)ptr; (void)o; (void)n; return NULL;
+}
+static void dummy_free(void *ctx, void *ptr, size_t b) {
+    (void)ctx; (void)ptr; (void)b;
+}
+static void drop_alloc(linear Allocator a) { forget(a); }
+
+static borrow(a) linear Block alloc_blk(borrow Allocator a, int id) {
+    (void)a.ctx;
+    return Block { .id = id };
+}
+
+static void free_blk(borrow Allocator a, borrow(a) linear Block b) {
+    (void)a.ctx;
+    forget(b);
+}
+
+boundary int main(void) {
+    linear Allocator a1 = Allocator { .ctx = NULL, .grow = dummy_grow, .free = dummy_free };
+    linear Allocator a2 = Allocator { .ctx = NULL, .grow = dummy_grow, .free = dummy_free };
+
+    linear [..]Block xs = borrow(a1) list_new(Block);
+    linear Block b1 = borrow(a2) alloc_blk(a2, 1);
+    Ok(xs1) = borrow(a1) list_push(a1, xs, b1) else {
+        case Oom(kept, val):
+            free_blk(a2, val);
+            forget(kept);
+            drop_alloc(a2); drop_alloc(a1);
+            return 1;
+    };
+    drop_alloc(a2);
+    forget(xs1);
+    drop_alloc(a1);
+    return 0;
+}

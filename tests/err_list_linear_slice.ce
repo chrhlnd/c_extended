@@ -1,0 +1,22 @@
+linear struct Handle {
+    int id;
+};
+
+static void *dummy_grow(void *ctx, void *ptr, size_t o, size_t n) {
+    (void)ctx; (void)ptr; (void)o; (void)n; return NULL;
+}
+static void dummy_free(void *ctx, void *ptr, size_t b) {
+    (void)ctx; (void)ptr; (void)b;
+}
+static void handle_close(linear Handle h) { forget(h); }
+static void drop_alloc(linear Allocator a) { forget(a); }
+
+boundary int main(void) {
+    linear Allocator a = Allocator { .ctx = NULL, .grow = dummy_grow, .free = dummy_free };
+    defer drop_alloc(a);
+    linear [..]Handle xs = borrow(a) list_new(Handle);
+    defer list_release_with(a, xs, handle_close);
+    []Handle s = borrow(a) xs[0..1];
+    (void)s;
+    return 0;
+}
