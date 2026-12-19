@@ -1,0 +1,32 @@
+#include <stddef.h>
+
+linear struct Arena {
+    char *base;
+    size_t cap;
+};
+
+linear struct Book {
+    []char title;
+};
+
+borrow(a) []char alloc_view(borrow Arena a, size_t n) {
+    return span_from(a.base, n);
+}
+
+void destroy_book(linear Book b) {
+    forget(b);
+}
+
+void destroy_arena(linear Arena a) {
+    forget(a);
+}
+
+int main(void) {
+    linear Arena a = Arena { .base = (char *)0, .cap = 64 };
+    linear Book b = Book { .title = span_from((char *)0, 0) };
+    []char view = borrow(a) alloc_view(a, 16);
+    b.title = view;
+    destroy_arena(a);
+    destroy_book(b);
+    return 0;
+}

@@ -6,6 +6,7 @@ extern int printf(const char *fmt, ...);
 extern void *malloc(size_t size);
 extern void free(void *ptr);
 extern void *memcpy(void *dst, const void *src, size_t n);
+extern size_t strlen(const char *s);
 
 /* Linear owner with typestate: Open -> Closed */
 linear struct Buf<Open> {
@@ -96,6 +97,30 @@ try_measure_block(borrow Buf<Open> b, size_t n) {
     return Ok { .len = len };
 }
 
+/* Case B: linear struct holding a view borrowed from an external owner */
+linear struct Book {
+    []char title;
+};
+
+linear Book book_create(void) {
+    return Book { .title = span_from((char *)NULL, 0) };
+}
+
+borrow(b) linear Book book_set_title(linear Book book, borrow Buf<Open> b, const char *name) {
+    size_t len = strlen(name) + 1;
+    []char view = borrow(b) span_from(buf_ptr(b), len);
+    if (view.ptr != NULL && len <= b.cap) {
+        memcpy(view.ptr, name, len);
+        book.title = view;
+        return book;
+    }
+    return book;
+}
+
+void book_destroy(linear Book book) {
+    forget(book);
+}
+
 boundary int main(void) {
     Ok(owner) = buf_create(64) else {
         case Error:
@@ -154,7 +179,50 @@ boundary int main(void) {
     };
     (void)v2;
     linear BlockPair pair = borrow(owner) BlockPair { .a = b1, .b = b2 };
+    block_free(owner, pair.a);
+    Ok(b3, v3) = borrow(owner) block_slice(owner, 4) else {
+        case Error(msg): (void)msg; block_free(owner, pair.b); return 1;
+    };
+    (void)v3;
+    pair.a = b3;
     block_pair_free(owner, pair);
+
+    /* Case B: storing a borrowed view inside a linear struct field */
+    linear Book book = book_create();
+    book = borrow(owner) book_set_title(book, owner, "Super Best Book");
+    printf("book title len=%zu\n", book.title.len);
+    book_destroy(book);
+
+    /* Multi-owner gathering struct: holds dependent linear blocks from two different owners */
+    Ok(owner2) = buf_create(32) else {
+        case Error:
+            return 1;
+    };
+    defer buf_destroy(owner2);
+    Ok(m1, mv1) = borrow(owner) block_slice(owner, 4) else {
+        case Error(msg): (void)msg; return 1;
+    };
+    (void)mv1;
+    Ok(m2, mv2) = borrow(owner2) block_slice(owner2, 4) else {
+        case Error(msg): (void)msg; block_free(owner, m1); return 1;
+    };
+    (void)mv2;
+    linear BlockPair multi = borrow(owner) BlockPair { .a = m1, .b = m2 };
+    block_free(owner, multi.a);
+    block_free(owner2, multi.b);
+
+    /* Per-field owner release: overwriting title with a view from owner2 releases temp_owner */
+    Ok(temp_owner) = buf_create(16) else {
+        case Error:
+            return 1;
+    };
+    linear Book rel_book = book_create();
+    []char tmp_v = borrow(temp_owner) span_from(buf_ptr(temp_owner), 4);
+    []char o2_v = borrow(owner2) span_from(buf_ptr(owner2), 4);
+    rel_book.title = tmp_v;
+    rel_book.title = o2_v;
+    buf_destroy(temp_owner);
+    book_destroy(rel_book);
 
     /* Issue #16: forwarding untainted Error(msg) from borrow(owner) linear choice */
     Ok(mlen) = try_measure_block(owner, 8) else {

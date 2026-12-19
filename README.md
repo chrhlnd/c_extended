@@ -262,7 +262,7 @@ mingw32-make stage0
 # Transpile-only to inspect generated C99 (+ sibling .h header, write-if-changed)
 .\ce.exe examples/winsock_demo.ce -o build/winsock_demo.c
 
-# Run the full 94-test suite (15 end-to-end runnable/build tests + 79 negative checker tests)
+# Run the full 102-test suite (17 end-to-end runnable/build tests + 85 negative checker tests)
 powershell -ExecutionPolicy Bypass -File .\run_tests.ps1
 # (Optional: test a specific binary via -CeExe .\build\ce_stage0.exe)
 
@@ -293,7 +293,7 @@ powershell -ExecutionPolicy Bypass -File .\profile_bench.ps1
   - `compact_demo.ce` — Opt-in `compact struct`/`linear struct`/`choice` layout packing (`sizeof` shrinkage), positional-to-designated init expansion, and `&compact expr`
   - `cfg_stress_demo.ce` — C99 `do/while`, bitwise/modulo assignments, multi-decl, function pointers, nested `switch`-in-loop, `for`/`continue` + `defer`, backward `goto`
   - `mod_demo/` — Multi-file module composition (`arena.ce` + `main.ce` + `app/subdir_main.ce`) with automatic `.h` emission, `ce build`, `borrow(a) []char`, and `linear struct` encapsulation
-- `tests/` — 79 negative static-analysis tests covering leaks, double-consume, use-after-consume, typestates, live overwrites, explicit `linear` local/field/param/return declarations, exhaustive `switch`, `boundary`, per-field moves/reads/borrows, raw arrays/slices, module privacy, short-circuit `&&`/`||`, `defer`/`cancel`/`defer return`, `choice_bind`, `borrow` (escape, rebind, loop/branch mismatch, dependent linear parent-child ordering, composite fields, explicit `borrow` choice fields), `clone()` sacrifice, opt-in `restrict` slice aliasing, `compact` (`#pragma pack` + `&compact`), and nested loop/switch CFGs
+- `tests/` — 85 negative static-analysis tests covering leaks, double-consume, use-after-consume, typestates, live overwrites, explicit `linear` local/field/param/return declarations, exhaustive `switch`, `boundary`, per-field moves/reads/borrows, raw arrays/slices, module privacy, short-circuit `&&`/`||`, `defer`/`cancel`/`defer return`, `choice_bind`, `borrow` (escape, rebind, loop/branch mismatch, dependent linear parent-child ordering, composite fields, multi-owner/per-field tracking, explicit `borrow` choice fields), `clone()` sacrifice, opt-in `restrict` slice aliasing, `compact` (`#pragma pack` + `&compact`), and nested loop/switch CFGs
 - `profile_bench.ps1` & `profile_report.md` — C11 vs self-hosted CE benchmark harness and latest performance/memory/binary-size report
 - `editors/vscode/` — VS Code TextMate syntax highlighting extension for `.ce`/`.ceh` + `build_vsix.ps1`
 - `COMMANDS.md` — Agent & contributor procedures (`feature`, `verify`, `sync`, `release`)
