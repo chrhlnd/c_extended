@@ -48,6 +48,17 @@ boundary int main(void) {
 
     linear [..]Handle xs = borrow(a) list_new(Handle);
 
+    Ok(rsv) = borrow(a) list_reserve(a, xs, 16) else {
+        case Oom(kept):
+            list_release_with(a, kept, handle_close);
+            return 1;
+    };
+    xs = borrow(a) rsv;
+    if (xs.cap < 16) {
+        list_release_with(a, xs, handle_close);
+        return 1;
+    }
+
     for (int i = 1; i <= 4; i++) {
         linear Handle h = handle_open(i);
         Ok(next) = borrow(a) list_push(a, xs, h) else {
@@ -57,6 +68,12 @@ boundary int main(void) {
                 return 1;
         };
         xs = borrow(a) next;
+    }
+
+    xs = borrow(a) list_try_compact(a, xs);
+    if (xs.cap != xs.len) {
+        list_release_with(a, xs, handle_close);
+        return 1;
     }
 
     /* Pop last (#4) */

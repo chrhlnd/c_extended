@@ -246,12 +246,12 @@ Distilled from wrapping real C APIs (such as SDL3 GPU/audio/windowing in `ce_sdl
 | **`span_from(ptr, len)`** | `[]T s = span_from(ptr, len);` | Slice from raw pointer + length (inherits `borrow(owner)` if `ptr` is borrowed). |
 | **`list_new([T])`** | `linear [..]T xs = borrow(a) list_new();` | Empty dynamic list tied to `a` (`list_new(T)` also allowed for simple `T`). |
 | **`list_push(a, &xs, val)`** | `if (!list_push(a, &p->names, s)) return false;` | Non-linear `[..]T` only: mutates `&xs` in place, returns `bool`. |
-| **`list_push(a, xs, val)`** | `Ok(next) = borrow(a) list_push(a, xs, val) else { case Oom(kept): ... };` | By-value push returning `Ok { list }` / `Oom { list }`; on `linear [..]T` consumes `xs` and verifies owner `a`. |
+| **`list_push(a, xs, val)`** | `Ok(next) = borrow(a) list_push(a, xs, val) else { case Oom(kept): ... };` | By-value push returning `Ok { list }` / `Oom { list }`; on `linear [..]T` consumes `xs` and verifies owner `a`. For linear elements, consumes `val`, returns `Oom { list, value }`, and locks one uniform element owner. |
 | **`list_copy(dst, xs)`** | `Ok(cp) = borrow(dst) list_copy(dst, xs) else { case Oom(empty): ... };` | Borrows `xs`; copies elements into a new list owned by `dst`. Rejected for linear element types. |
 | **`list_move(src, dst, xs)`** | `Ok(moved) = borrow(dst) list_move(src, dst, xs) else { case Oom(kept): ... };` | Moves a `linear [..]T` backing buffer from `src` to `dst` (`kept` stays owned by `src` on `Oom`; element owner preserved). |
 | **`list_pop(xs)`** | `Some(xs, item) = borrow(a) list_pop(xs) else { case Empty(xs): ... };` | Pops the last linear element (`value` inherits element owner if any). |
 | **`list_take(xs, idx)`** | `Some(xs, item) = borrow(a) list_take(xs, i) else { case Empty(xs): ... };` | O(1) swap-remove of element `idx` from a `linear [..]T` of linear elements. |
-| **`list_reserve(a, xs, min_cap)`** | `Ok(xs) = borrow(a) list_reserve(a, xs, 64) else { case Oom(kept): ... };` | Pre-allocates capacity for at least `min_cap` elements (`&xs` returns `bool` on non-linear `[..]T`). |
+| **`list_reserve(a, xs, min_cap)`** | `Ok(xs) = borrow(a) list_reserve(a, xs, 64) else { case Oom(kept): ... };` | Pre-allocates capacity for at least `min_cap` elements; always returns 1-field `Ok { list }` / `Oom { list }` (`&xs` returns `bool` on non-linear `[..]T`). |
 | **`list_try_compact(a, xs)`** | `xs = borrow(a) list_try_compact(a, xs);` | Best-effort shrink to fit `xs.len` via `a.grow` (or `a.free` if `len == 0`); leaves buffer untouched on `NULL` (`&xs` returns `bool`). |
 | **`list_release(a, xs)`** | `list_release(a, xs);` | Verifies owner `a`, consumes `xs`, calls `a.free` if non-`NULL`. Returns `Ok {}` / `NotEmpty { list }` for linear elements. |
 | **`list_release_with(a, xs, drop_fn)`** | `defer list_release_with(a, xs, handle_close);` | Drains remaining linear elements via `drop_fn`, then frees buffer. |

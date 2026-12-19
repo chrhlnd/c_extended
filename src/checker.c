@@ -2264,7 +2264,9 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                 char mbuf[128];
                 ce_list_mangle(lv.type, mbuf, sizeof(mbuf));
                 e->u.call.resolved_slice_type = ce_strdup(mbuf);
-                TypeSym *rsym = ensure_list_result_type(c, lv.type);
+                TypeSym *rsym = is_list_of_linear(c, lv.type)
+                                ? ensure_list_move_result_type(c, lv.type)
+                                : ensure_list_result_type(c, lv.type);
                 res.tsym = rsym;
                 res.is_linear = lv.type->is_linear_list;
                 if (lv.type->is_linear_list && av.var_idx >= 0) {

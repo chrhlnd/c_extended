@@ -1557,14 +1557,29 @@ static void emit_one_list_def(const Program *prog, const TypeRef *tr, FILE *out)
         fprintf(out, "        out.len = xs.len;\n    }\n");
         fprintf(out, "    r.tag = %s_Result_Ok; r.as.Ok.list = out; return r;\n}\n", mbuf);
     }
-    fprintf(out, "static inline %s_Result %s_reserve(CeAllocator a, %s xs, size_t min_cap) {\n", mbuf, mbuf, mbuf);
-    fprintf(out, "    %s_Result r;\n", mbuf);
-    fprintf(out, "    if (min_cap > xs.cap) {\n");
-    fprintf(out, "        if (!ce_list_grow_raw(a, (void **)&xs.ptr, &xs.cap, sizeof(%s%s%s%s%s), min_cap)) {\n",
-            cqual, vqual, squal, tr->base_name, stars);
-    fprintf(out, "            r.tag = %s_Result_Oom; r.as.Oom.list = xs; return r;\n", mbuf);
-    fprintf(out, "        }\n    }\n");
-    fprintf(out, "    r.tag = %s_Result_Ok; r.as.Ok.list = xs; return r;\n}\n", mbuf);
+    fprintf(out, "typedef enum %s_MoveResult_Tag { %s_MoveResult_Ok, %s_MoveResult_Oom } %s_MoveResult_Tag;\n",
+            mbuf, mbuf, mbuf, mbuf);
+    fprintf(out, "typedef struct %s_MoveResult { %s_MoveResult_Tag tag; union { struct { %s list; } Ok; struct { %s list; } Oom; } as; } %s_MoveResult;\n",
+            mbuf, mbuf, mbuf, mbuf, mbuf);
+    if (elem_lin) {
+        fprintf(out, "static inline %s_MoveResult %s_reserve(CeAllocator a, %s xs, size_t min_cap) {\n", mbuf, mbuf, mbuf);
+        fprintf(out, "    %s_MoveResult r;\n", mbuf);
+        fprintf(out, "    if (min_cap > xs.cap) {\n");
+        fprintf(out, "        if (!ce_list_grow_raw(a, (void **)&xs.ptr, &xs.cap, sizeof(%s%s%s%s%s), min_cap)) {\n",
+                cqual, vqual, squal, tr->base_name, stars);
+        fprintf(out, "            r.tag = %s_MoveResult_Oom; r.as.Oom.list = xs; return r;\n", mbuf);
+        fprintf(out, "        }\n    }\n");
+        fprintf(out, "    r.tag = %s_MoveResult_Ok; r.as.Ok.list = xs; return r;\n}\n", mbuf);
+    } else {
+        fprintf(out, "static inline %s_Result %s_reserve(CeAllocator a, %s xs, size_t min_cap) {\n", mbuf, mbuf, mbuf);
+        fprintf(out, "    %s_Result r;\n", mbuf);
+        fprintf(out, "    if (min_cap > xs.cap) {\n");
+        fprintf(out, "        if (!ce_list_grow_raw(a, (void **)&xs.ptr, &xs.cap, sizeof(%s%s%s%s%s), min_cap)) {\n",
+                cqual, vqual, squal, tr->base_name, stars);
+        fprintf(out, "            r.tag = %s_Result_Oom; r.as.Oom.list = xs; return r;\n", mbuf);
+        fprintf(out, "        }\n    }\n");
+        fprintf(out, "    r.tag = %s_Result_Ok; r.as.Ok.list = xs; return r;\n}\n", mbuf);
+    }
     if (!elem_lin) {
         fprintf(out, "static inline bool %s_reserve_ptr(CeAllocator a, %s *xs, size_t min_cap) {\n", mbuf, mbuf);
         fprintf(out, "    if (min_cap > xs->cap) {\n");
@@ -1572,10 +1587,6 @@ static void emit_one_list_def(const Program *prog, const TypeRef *tr, FILE *out)
                 cqual, vqual, squal, tr->base_name, stars);
         fprintf(out, "    }\n    return true;\n}\n");
     }
-    fprintf(out, "typedef enum %s_MoveResult_Tag { %s_MoveResult_Ok, %s_MoveResult_Oom } %s_MoveResult_Tag;\n",
-            mbuf, mbuf, mbuf, mbuf);
-    fprintf(out, "typedef struct %s_MoveResult { %s_MoveResult_Tag tag; union { struct { %s list; } Ok; struct { %s list; } Oom; } as; } %s_MoveResult;\n",
-            mbuf, mbuf, mbuf, mbuf, mbuf);
     fprintf(out, "static inline %s_MoveResult %s_move(CeAllocator src, CeAllocator dst, %s xs) {\n", mbuf, mbuf, mbuf);
     fprintf(out, "    %s_MoveResult r;\n    %s out = { NULL, 0, 0 };\n", mbuf, mbuf);
     fprintf(out, "    if (xs.len > 0) {\n");
