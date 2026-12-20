@@ -127,6 +127,13 @@ int main(void) {
         arr[(*cp)++] = 22;
         if (cnt != 2 || arr[0] != 11 || arr[1] != 22) return 17;
     }
+    {
+        /* Issue #31: multi-dimensional local array declarations */
+        int grid[2][3];
+        grid[0][0] = 5;
+        grid[1][2] = 9;
+        if (grid[0][0] + grid[1][2] != 14) return 18;
+    }
     if ((*g_cb)(4, 4) != 16) return 17;    /* Issue #19: deref global fn-ptr call */
     if (trailing_attr_fn(21, 0) != 42) return 7;
     if (aligned_buf[0] != 42) return 8;

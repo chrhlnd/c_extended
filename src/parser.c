@@ -462,17 +462,22 @@ static bool parse_optional_fn_ptr(Parser *p, TypeRef *tr, char **out_name) {
 }
 
 static void parse_optional_array_suffix(Parser *p, TypeRef *tr) {
-    if (match(p, TOK_LBRACKET)) {
+    char buf[256] = {0};
+    int dim = 0;
+    while (match(p, TOK_LBRACKET)) {
         tr->is_array = true;
-        char buf[128] = {0};
+        if (dim > 0) strncat(buf, "][", sizeof(buf) - strlen(buf) - 1);
+        bool first_tok = true;
         while (!check(p, TOK_RBRACKET) && !check(p, TOK_EOF)) {
             const Token *t = advance(p);
-            if (buf[0]) strncat(buf, " ", sizeof(buf) - strlen(buf) - 1);
+            if (!first_tok) strncat(buf, " ", sizeof(buf) - strlen(buf) - 1);
             strncat(buf, t->text, sizeof(buf) - strlen(buf) - 1);
+            first_tok = false;
         }
         expect(p, TOK_RBRACKET, "']'");
-        if (buf[0]) tr->array_size_expr = ce_strdup(buf);
+        dim++;
     }
+    if (tr->is_array && buf[0]) tr->array_size_expr = ce_strdup(buf);
 }
 
 /* =========================================================================
