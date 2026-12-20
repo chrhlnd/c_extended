@@ -202,7 +202,13 @@ static void emit_expr(Codegen *cg, const Expr *e) {
 
         case Unary(op, is_postfix, operand):
             if (is_postfix) {
-                emit_expr(cg, operand);
+                if (expr_is_unary(operand)) {
+                    fputc('(', cg->out);
+                    emit_expr(cg, operand);
+                    fputc(')', cg->out);
+                } else {
+                    emit_expr(cg, operand);
+                }
                 fputs(tok_op_str(op), cg->out);
             } else {
                 fputs(tok_op_str(op), cg->out);

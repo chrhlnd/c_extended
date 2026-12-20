@@ -118,6 +118,15 @@ int main(void) {
     if (cb(6, 7) != 42) return 6;
     if ((*cb)(6, 7) != 42) return 15;      /* Issue #19: (*fp)(args) deref call */
     if (g_cb(5, 8) != 40) return 16;       /* Issue #19: direct global fn-ptr call */
+    {
+        /* Issue #30: (*count)++ inside array subscript must keep parens */
+        int arr[4] = { 0, 0, 0, 0 };
+        uint32_t cnt = 0;
+        uint32_t *cp = &cnt;
+        arr[(*cp)++] = 11;
+        arr[(*cp)++] = 22;
+        if (cnt != 2 || arr[0] != 11 || arr[1] != 22) return 17;
+    }
     if ((*g_cb)(4, 4) != 16) return 17;    /* Issue #19: deref global fn-ptr call */
     if (trailing_attr_fn(21, 0) != 42) return 7;
     if (aligned_buf[0] != 42) return 8;

@@ -214,7 +214,13 @@ static void emit_expr(Codegen *cg, const Expr *e) {
 
         case EXPR_UNARY:
             if (e->u.unary.is_postfix) {
-                emit_expr(cg, e->u.unary.operand);
+                if (e->u.unary.operand->kind == EXPR_UNARY) {
+                    fputc('(', cg->out);
+                    emit_expr(cg, e->u.unary.operand);
+                    fputc(')', cg->out);
+                } else {
+                    emit_expr(cg, e->u.unary.operand);
+                }
                 fputs(tok_op_str(e->u.unary.op), cg->out);
             } else {
                 fputs(tok_op_str(e->u.unary.op), cg->out);
