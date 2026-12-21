@@ -504,6 +504,18 @@ static void parse_field_inits(Parser *p, FieldInit **inits, size_t *count, size_
 static Expr *parse_primary(Parser *p) {
     const Token *t = peek(p);
 
+    if (match(p, TOK_DOT)) {
+        const Token *ft = peek(p);
+        expect(p, TOK_IDENT, "field name after '.'");
+        Expr *obj = new_expr(EXPR_IDENT, t);
+        obj->u.lit = ce_strdup("__ce_with");
+        Expr *m = new_expr(EXPR_MEMBER, t);
+        m->u.member.obj = obj;
+        m->u.member.member = ce_strdup(ft->text);
+        m->u.member.is_arrow = false;
+        return m;
+    }
+
     if (match(p, TOK_INT_LIT)) {
         Expr *e = new_expr(EXPR_INT, t);
         e->u.lit = ce_strdup(t->text);
@@ -1181,6 +1193,12 @@ static Stmt *parse_stmt(Parser *p) {
         Stmt *s = new_stmt(STMT_RETURN, t);
         if (!check(p, TOK_SEMI)) {
             s->u.ret_s.expr = parse_expr(p);
+        }
+        if (s->u.ret_s.expr && check(p, TOK_LBRACE)) {
+            s->u.ret_s.with_alias = ce_strdup("__ce_with");
+            s->u.ret_s.with_body = parse_block(p);
+            match(p, TOK_SEMI);
+            return s;
         }
         expect(p, TOK_SEMI, "';' after return");
         return s;

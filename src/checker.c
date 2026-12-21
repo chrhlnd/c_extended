@@ -4429,6 +4429,42 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
                     consume_val(c, &rv, fs, ret_mask, ret_ts, s->line, "return");
                     maybe_annotate_state_wrap(s->u.ret_s.expr, ret_ts, ret_tr, ret_mask, rv.state_mask, rv.type);
                 }
+                if (s->u.ret_s.with_alias) {
+                    if (re->kind != EXPR_CHOICE_LIT || !rv.tsym || rv.tsym->kind != TSYM_CHOICE) {
+                        check_error(c, s->line, "'return ... with (%s)' requires a choice variant literal", s->u.ret_s.with_alias);
+                    } else {
+                        Decl *cd = rv.tsym->decl;
+                        VariantDecl *vd = NULL;
+                        for (size_t vi = 0; vi < cd->u.choice_d.variant_count; vi++) {
+                            if (strcmp(cd->u.choice_d.variants[vi].name, re->u.choice_lit.variant_name) == 0) {
+                                vd = &cd->u.choice_d.variants[vi];
+                                break;
+                            }
+                        }
+                        if (vd) {
+                            Decl *sd = (Decl *)calloc(1, sizeof(Decl));
+                            sd->kind = DECL_STRUCT;
+                            sd->u.struct_d.name = ce_strdup(vd->name);
+                            sd->u.struct_d.fields = vd->fields;
+                            sd->u.struct_d.field_count = vd->field_count;
+                            TypeSym *sts = (TypeSym *)calloc(1, sizeof(TypeSym));
+                            sts->name = sd->u.struct_d.name;
+                            sts->kind = TSYM_STRUCT;
+                            sts->decl = sd;
+                            TypeRef *tr = (TypeRef *)calloc(1, sizeof(TypeRef));
+                            tr->base_name = ce_strdup(vd->name);
+                            c->scope_depth++;
+                            int slot = add_var_slot(c, fs, s->u.ret_s.with_alias, tr, false, false, 0, VSTATE_LIVE, 0, s->line);
+                            c->vars[slot].tsym = sts;
+                            if (s->u.ret_s.with_body && s->u.ret_s.with_body->kind == STMT_BLOCK) {
+                                for (size_t wi = 0; wi < s->u.ret_s.with_body->u.block.count; wi++) {
+                                    check_stmt(c, s->u.ret_s.with_body->u.block.stmts[wi], fs);
+                                }
+                            }
+                            pop_scope(c, fs, s->line, "end of return with block");
+                        }
+                    }
+                }
             }
             if (!s->u.ret_s.defer_first) {
                 run_defers_down_to(c, fs, 0);

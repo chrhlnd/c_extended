@@ -24,6 +24,7 @@ $examples = @(
     @{ File = "examples/c99_passthrough_demo.ce"; Libs = @() },
     @{ File = "examples/list_demo.ce"; Libs = @() },
     @{ File = "examples/list_linear_demo.ce"; Libs = @() },
+    @{ File = "examples/return_with_demo.ce"; Libs = @() },
     @{ File = "tests/state_switch_demo.ce"; Libs = @() }
 )
 foreach ($ex in $examples) {

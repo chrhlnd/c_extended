@@ -48,6 +48,9 @@ struct Codegen {
     const char **fwd_typedefs;
     size_t fwd_count;
     size_t fwd_cap;
+
+    const char *with_alias_name;
+    const char *with_alias_expr;
 };
 
 static void emit_indent(Codegen *cg) {
@@ -223,7 +226,11 @@ static void emit_expr_raw(Codegen *cg, const Expr *e) {
             fputs(lit, cg->out);
             break;
         case Ident(lit):
-            fputs(lit, cg->out);
+            if (cg->with_alias_name && strcmp(lit, cg->with_alias_name) == 0) {
+                fprintf(cg->out, "(%s)", cg->with_alias_expr);
+            } else {
+                fputs(lit, cg->out);
+            }
             break;
 
         case Unary(op, is_postfix, operand):
@@ -1161,6 +1168,54 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
         }
 
         case STMT_RETURN:
+            if (s->name && s->expr1 && cg->cur_ret_type) {
+                const char *wvname = NULL;
+                switch (s->expr1->data) {
+                    case ChoiceLit(wc_opt, wvn, winits, wcnt, wcap):
+                        wvname = wvn;
+                        break;
+                    default:
+                        break;
+                }
+                if (wvname) {
+                    cg->temp_id = cg->temp_id + 1;
+                    int tid = cg->temp_id;
+                    char rname[32], aexpr[160];
+                    snprintf(rname, 32, "__ce_ret_%d", tid);
+                    snprintf(aexpr, 160, "%s.as.%s", rname, wvname);
+                    emit_indent(cg);
+                    fputs("{\n", cg->out);
+                    cg->indent = cg->indent + 1;
+                    if (s->defer_first && cg_has_defers(cg, 0)) {
+                        cg_emit_defers(cg, 0);
+                    }
+                    emit_indent(cg);
+                    emit_type_and_name(cg, cg->cur_ret_type, rname);
+                    fputs(" = ", cg->out);
+                    emit_expr(cg, s->expr1);
+                    fputs(";\n", cg->out);
+                    const char *prev_name = cg->with_alias_name;
+                    const char *prev_expr = cg->with_alias_expr;
+                    cg->with_alias_name = s->name;
+                    cg->with_alias_expr = aexpr;
+                    if (s->stmt1 && s->stmt1->kind == STMT_BLOCK) {
+                        for (size_t wi = 0; wi < s->stmt1->count; wi = wi + 1) {
+                            emit_stmt(cg, s->stmt1->stmts[wi]);
+                        }
+                    }
+                    cg->with_alias_name = prev_name;
+                    cg->with_alias_expr = prev_expr;
+                    if (!s->defer_first && cg_has_defers(cg, 0)) {
+                        cg_emit_defers(cg, 0);
+                    }
+                    emit_indent(cg);
+                    fprintf(cg->out, "return %s;\n", rname);
+                    cg->indent = cg->indent - 1;
+                    emit_indent(cg);
+                    fputs("}\n", cg->out);
+                    break;
+                }
+            }
             if (cg_has_defers(cg, 0)) {
                 emit_indent(cg);
                 fputs("{\n", cg->out);

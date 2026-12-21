@@ -34,6 +34,9 @@ typedef struct {
     const char **fwd_typedefs;
     size_t fwd_count;
     size_t fwd_cap;
+
+    const char *with_alias_name;
+    const char *with_alias_expr;
 } Codegen;
 
 static void emit_indent(Codegen *cg) {
@@ -235,7 +238,11 @@ static void emit_expr_raw(Codegen *cg, const Expr *e) {
         case EXPR_STR:
         case EXPR_CHAR:
         case EXPR_IDENT:
-            fputs(e->u.lit, cg->out);
+            if (cg->with_alias_name && strcmp(e->u.lit, cg->with_alias_name) == 0) {
+                fprintf(cg->out, "(%s)", cg->with_alias_expr);
+            } else {
+                fputs(e->u.lit, cg->out);
+            }
             break;
 
         case EXPR_UNARY:
@@ -1138,7 +1145,43 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
         }
 
         case STMT_RETURN:
-            if (cg_has_defers(cg, 0)) {
+            if (s->u.ret_s.with_alias && s->u.ret_s.expr && cg->cur_ret_type &&
+                s->u.ret_s.expr->kind == EXPR_CHOICE_LIT) {
+                int tid = ++cg->temp_id;
+                char rname[32], aexpr[160];
+                snprintf(rname, sizeof(rname), "__ce_ret_%d", tid);
+                snprintf(aexpr, sizeof(aexpr), "%s.as.%s", rname, s->u.ret_s.expr->u.choice_lit.variant_name);
+                emit_indent(cg);
+                fputs("{\n", cg->out);
+                cg->indent++;
+                if (s->u.ret_s.defer_first && cg_has_defers(cg, 0)) {
+                    cg_emit_defers(cg, 0);
+                }
+                emit_indent(cg);
+                emit_type_and_name(cg, cg->cur_ret_type, rname);
+                fputs(" = ", cg->out);
+                emit_expr(cg, s->u.ret_s.expr);
+                fputs(";\n", cg->out);
+                const char *prev_name = cg->with_alias_name;
+                const char *prev_expr = cg->with_alias_expr;
+                cg->with_alias_name = s->u.ret_s.with_alias;
+                cg->with_alias_expr = aexpr;
+                if (s->u.ret_s.with_body && s->u.ret_s.with_body->kind == STMT_BLOCK) {
+                    for (size_t wi = 0; wi < s->u.ret_s.with_body->u.block.count; wi++) {
+                        emit_stmt(cg, s->u.ret_s.with_body->u.block.stmts[wi]);
+                    }
+                }
+                cg->with_alias_name = prev_name;
+                cg->with_alias_expr = prev_expr;
+                if (!s->u.ret_s.defer_first && cg_has_defers(cg, 0)) {
+                    cg_emit_defers(cg, 0);
+                }
+                emit_indent(cg);
+                fprintf(cg->out, "return %s;\n", rname);
+                cg->indent--;
+                emit_indent(cg);
+                fputs("}\n", cg->out);
+            } else if (cg_has_defers(cg, 0)) {
                 emit_indent(cg);
                 fputs("{\n", cg->out);
                 cg->indent++;

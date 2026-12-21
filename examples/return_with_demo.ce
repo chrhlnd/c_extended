@@ -1,0 +1,35 @@
+#include <stdio.h>
+#include <string.h>
+
+extern int printf(const char *fmt, ...);
+extern int snprintf(char *buf, size_t n, const char *fmt, ...);
+extern int strcmp(const char *a, const char *b);
+
+static void fill_msg(char *buf, unsigned long n) {
+    snprintf(buf, (size_t)n, "pipe failed");
+}
+
+linear choice PipeResult {
+    Ok    { int val; };
+    Error { int code; char msg[64]; };
+};
+
+static linear PipeResult open_pipe(int fail) {
+    if (fail) {
+        return Error { .code = 7 } {
+            fill_msg(.msg, (unsigned long)sizeof(.msg));
+            .code = 13;
+        };
+    }
+    return Ok { .val = 42 };
+}
+
+boundary int main(void) {
+    linear PipeResult r = open_pipe(1);
+    defer forget(r);
+    if (r.tag != PipeResult_Error) return 1;
+    if (r.as.Error.code != 13) return 2;
+    if (strcmp(r.as.Error.msg, "pipe failed") != 0) return 3;
+    printf("return_with_demo OK: %d %s\n", r.as.Error.code, r.as.Error.msg);
+    return 0;
+}

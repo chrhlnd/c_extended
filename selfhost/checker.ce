@@ -4422,6 +4422,54 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
             if (!s->defer_first) {
                 run_defers_down_to(c, fs, 0);
             }
+            if (s->name && s->expr1) {
+                Expr *wre = s->expr1;
+                const char *wvname = NULL;
+                switch (wre->data) {
+                    case ChoiceLit(wc_opt, wvn, winits, wcnt, wcap):
+                        wvname = wvn;
+                        break;
+                    default:
+                        break;
+                }
+                TypeRef *wret_tr = c->cur_func->type;
+                TypeSym *wret_ts = find_type(c, wret_tr->base_name);
+                if (!wvname || !wret_ts || wret_ts->kind != TSYM_CHOICE) {
+                    fprintf(stderr, "%s:%d: error: 'return ... with (%s)' requires a choice variant literal\n", c->filename, s->line, s->name);
+                    err_done(c, s->line);
+                } else {
+                    Decl *cd = wret_ts->decl;
+                    VariantDecl *vd = NULL;
+                    for (size_t vi = 0; vi < cd->variant_count; vi = vi + 1) {
+                        if (strcmp(cd->variants[vi].name, wvname) == 0) {
+                            vd = &cd->variants[vi];
+                            break;
+                        }
+                    }
+                    if (vd) {
+                        Decl *sd = (Decl *)arena_alloc(c->arena, sizeof(Decl));
+                        sd->kind = DECL_STRUCT;
+                        sd->name = arena_strdup(c->arena, vd->name);
+                        sd->fields = vd->fields;
+                        sd->field_count = vd->field_count;
+                        TypeSym *sts = (TypeSym *)arena_alloc(c->arena, sizeof(TypeSym));
+                        sts->name = sd->name;
+                        sts->kind = TSYM_STRUCT;
+                        sts->decl = sd;
+                        TypeRef *tr = (TypeRef *)arena_alloc(c->arena, sizeof(TypeRef));
+                        tr->base_name = arena_strdup(c->arena, vd->name);
+                        c->scope_depth = c->scope_depth + 1;
+                        int slot = add_var_slot(c, fs, s->name, tr, false, 0, VSTATE_LIVE, 0, s->line);
+                        c->vars[slot].tsym = sts;
+                        if (s->stmt1 && s->stmt1->kind == STMT_BLOCK) {
+                            for (size_t wi = 0; wi < s->stmt1->count; wi = wi + 1) {
+                                check_stmt(c, s->stmt1->stmts[wi], fs);
+                            }
+                        }
+                        pop_scope(c, fs, s->line, "end of return with block");
+                    }
+                }
+            }
             check_scope_leaks(c, fs, 0, s->line, "return");
             fs->terminated = true;
             return;

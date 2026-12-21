@@ -521,6 +521,13 @@ static FieldInitList parse_field_inits(Parser *p) {
 static Expr *parse_primary(Parser *p) {
     const Token *t = peek(p);
 
+    if (match(p, TOK_DOT)) {
+        const Token *ft = peek(p);
+        expect(p, TOK_IDENT, "field name after '.'");
+        Expr *obj = new_expr(p, t, ExprData::Ident { .lit = arena_strdup(p->arena, "__ce_with") });
+        return new_expr(p, t, ExprData::Member { .obj = obj, .member = arena_strdup(p->arena, ft->text), .is_arrow = false });
+    }
+
     if (match(p, TOK_INT_LIT)) {
         return new_expr(p, t, ExprData::Int { .lit = arena_strdup(p->arena, t->text) });
     }
@@ -1136,6 +1143,12 @@ static Stmt *parse_stmt(Parser *p) {
     if (match(p, TOK_KW_RETURN)) {
         Stmt *s = new_stmt(p, STMT_RETURN, t);
         if (!check(p, TOK_SEMI)) s->expr1 = parse_expr(p);
+        if (s->expr1 && check(p, TOK_LBRACE)) {
+            s->name = arena_strdup(p->arena, "__ce_with");
+            s->stmt1 = parse_block(p);
+            match(p, TOK_SEMI);
+            return s;
+        }
         expect(p, TOK_SEMI, "';' after return");
         return s;
     }
