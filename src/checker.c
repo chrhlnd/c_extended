@@ -3279,8 +3279,8 @@ static void check_choice_switch(Checker *c, Stmt *s, ExprVal *sv, FlowState *fs)
                         TypeRef *bty = typeref_clone(fd->type);
                         bool is_ref = (sc->binding_ref_kind && sc->binding_ref_kind[b] != 0);
                         if (is_ref) {
-                            if (is_type_linear(c, fd->type, false)) {
-                                check_error(c, sc->line, "cannot bind linear field '%s.%s' with '&' (move it by value)", vd->name, fd->name);
+                            if (is_type_linear(c, fd->type, false) || fd->is_borrow) {
+                                check_error(c, sc->line, "cannot bind linear or borrowed field '%s.%s' with '&' (bind it by value)", vd->name, fd->name);
                             }
                             if (bty->is_array) {
                                 bty->is_array = false;
@@ -3758,8 +3758,8 @@ static void check_choice_bind(Checker *c, Stmt *s, FlowState *fs) {
                 bc->binding_field_names[b] = ce_strdup(fd->name);
                 TypeRef *bty = typeref_clone(fd->type);
                 if (bc->binding_ref_kind && bc->binding_ref_kind[b] != 0) {
-                    if (is_type_linear(c, fd->type, false)) {
-                        check_error(c, bc->line, "cannot bind linear field '%s.%s' with '&' (move it by value)", happy_vd->name, fd->name);
+                    if (is_type_linear(c, fd->type, false) || fd->is_borrow) {
+                        check_error(c, bc->line, "cannot bind linear or borrowed field '%s.%s' with '&' (bind it by value)", happy_vd->name, fd->name);
                     }
                     if (bty->is_array) {
                         bty->is_array = false;
@@ -3827,8 +3827,8 @@ static void check_choice_bind(Checker *c, Stmt *s, FlowState *fs) {
                         TypeRef *bty = typeref_clone(fd->type);
                         bool is_ref = (sc->binding_ref_kind && sc->binding_ref_kind[b] != 0);
                         if (is_ref) {
-                            if (is_type_linear(c, fd->type, false)) {
-                                check_error(c, sc->line, "cannot bind linear field '%s.%s' with '&' (move it by value)", vd->name, fd->name);
+                            if (is_type_linear(c, fd->type, false) || fd->is_borrow) {
+                                check_error(c, sc->line, "cannot bind linear or borrowed field '%s.%s' with '&' (bind it by value)", vd->name, fd->name);
                             }
                             if (bty->is_array) {
                                 bty->is_array = false;

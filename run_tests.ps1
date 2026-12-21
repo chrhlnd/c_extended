@@ -458,7 +458,7 @@ $negTests = @(
     @{ File = "tests/err_list_linear_elem_owner_dies.ce";  Expect = "cannot consume 'a2' while dependent linear variable 'xs1' is still live" },
     @{ File = "tests/err_list_ptr_push_linear.ce";         Expect = "cannot use '&list' in-place push on a linear '[..]T' list" },
     @{ File = "tests/err_state_switch_non_exhaustive.ce";  Expect = "non-exhaustive switch on 'Pipe': missing state(s) <Closed>" },
-    @{ File = "tests/err_choice_ref_linear.ce";            Expect = "cannot bind linear field 'Ok.h' with '&'" }
+    @{ File = "tests/err_choice_ref_linear.ce";            Expect = "cannot bind linear or borrowed field 'Ok.h' with '&'" }
 )
 
 $ErrorActionPreference = "Continue"
