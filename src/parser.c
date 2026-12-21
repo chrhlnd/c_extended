@@ -1077,6 +1077,7 @@ static bool is_choice_bind_start(Parser *p) {
     k++;
     if (peek_n(p, k)->kind != TOK_RPAREN) {
         for (;;) {
+            if (peek_n(p, k)->kind == TOK_AMP) k++;
             if (peek_n(p, k)->kind != TOK_IDENT) return false;
             k++;
             if (peek_n(p, k)->kind == TOK_COMMA) {

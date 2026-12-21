@@ -1,0 +1,21 @@
+linear struct Handle {
+    int id;
+};
+
+linear choice Res {
+    Ok    { Handle h; };
+    Error { int code; };
+};
+
+static linear Res make_res(void) {
+    return Ok { .h = Handle { .id = 1 } };
+}
+
+boundary int main(void) {
+    Ok(&h) = make_res() else {
+        case Error(code):
+            return code;
+    };
+    (void)h;
+    return 0;
+}
