@@ -1,0 +1,22 @@
+linear struct Pipe<Open, Closed> {
+    int fd;
+};
+
+linear Pipe<Open> pipe_open(int fd) {
+    return transition((Pipe){ .fd = fd }, Pipe<Open>);
+}
+
+void pipe_close(linear Pipe<Open | Closed> p) {
+    forget(p);
+}
+
+int main(void) {
+    linear Pipe<Open | Closed> p = pipe_open(1);
+    defer pipe_close(p);
+
+    switch (p) {
+        case Pipe<Open> o:
+            break;
+    }
+    return 0;
+}

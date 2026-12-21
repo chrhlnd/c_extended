@@ -119,6 +119,14 @@ typedef struct {
 
     int loop_scope_depth;
     bool is_switch; /* true for switch (handles break only, not continue) */
+    bool is_state_switch;
+    int state_scrutinee_slot;
+    int state_bind_slot;
+    uint64_t state_case_mask;
+    int state_member_obj_slot;
+    int state_member_field_idx;
+    const TypeSym *state_tsym;
+    Expr *state_scrutinee_expr;
 } ControlCtx;
 
 typedef struct {
@@ -629,6 +637,53 @@ static void pop_scope(Checker *c, FlowState *fs, int line, const char *reason) {
     c->scope_depth--;
 }
 
+static bool is_union_state_mask(uint64_t mask) {
+    uint64_t concrete = mask & ~STATE_VAR_MASK;
+    return concrete != 0 && (concrete & (concrete - 1)) != 0;
+}
+
+static int state_mask_first_bit(uint64_t mask) {
+    uint64_t concrete = mask & ~STATE_VAR_MASK;
+    for (int i = 0; i < CE_MAX_STATES; i++) {
+        if (concrete & (1ULL << i)) return i;
+    }
+    return -1;
+}
+
+static bool typeref_is_explicit_union(const TypeRef *tr) {
+    return tr && tr->has_state_args && !tr->state_wildcard && tr->state_count > 1;
+}
+
+static void maybe_annotate_state_wrap(Expr *e, const TypeSym *ts, const TypeRef *expected_tr,
+                                      uint64_t expected_mask, uint64_t val_mask, const TypeRef *val_tr) {
+    (void)expected_mask;
+    if (!e || !ts || ts->state_count == 0) return;
+    bool exp_union = typeref_is_explicit_union(expected_tr);
+    bool val_union = typeref_is_explicit_union(val_tr) || is_union_state_mask(val_mask);
+    if (exp_union && !val_union) {
+        uint64_t concrete_val = val_mask & ~STATE_VAR_MASK;
+        if (concrete_val == 0) return;
+        int bit = state_mask_first_bit(concrete_val);
+        if (bit >= 0) {
+            e->wrap_state_type = ts->name;
+            e->wrap_state_tag = bit;
+        }
+    } else if (!exp_union && typeref_is_explicit_union(val_tr)) {
+        e->unwrap_state_val = true;
+    }
+}
+
+static void widen_union_slots_for_loop(const Checker *c, FlowState *fs, size_t n) {
+    if (fs->count < n) n = fs->count;
+    for (size_t i = 0; i < n; i++) {
+        const VarSlot *v = &c->vars[i];
+        if (v->scope_depth < 0 || !v->is_linear || v->is_borrowed) continue;
+        if (fs->slots[i].status == VSTATE_LIVE && is_union_state_mask(v->declared_mask)) {
+            fs->slots[i].state_mask = v->declared_mask;
+        }
+    }
+}
+
 static bool slot_same_borrow_owners(const Checker *c, const SlotState *a, const SlotState *b);
 
 static void verify_states_match(Checker *c, FlowState *a, const FlowState *b,
@@ -688,12 +743,18 @@ static void verify_states_match(Checker *c, FlowState *a, const FlowState *b,
                         "inconsistent linear field state for '%s' at %s (field consumed on one path but not another)",
                         v->name, context);
         } else if (sa.status == VSTATE_LIVE && sa.state_mask != sb.state_mask) {
-            char ba[128], bb[128];
-            format_state_mask(c, v->tsym, sa.state_mask, ba, sizeof(ba));
-            format_state_mask(c, v->tsym, sb.state_mask, bb, sizeof(bb));
-            check_error(c, line,
-                        "inconsistent typestate for '%s' at %s (%s<%s> vs %s<%s>)",
-                        v->name, context, v->tsym->name, ba, v->tsym->name, bb);
+            if (is_union_state_mask(v->declared_mask) &&
+                (sa.state_mask & ~v->declared_mask) == 0 &&
+                (sb.state_mask & ~v->declared_mask) == 0) {
+                a->slots[i].state_mask = sa.state_mask | sb.state_mask;
+            } else {
+                char ba[128], bb[128];
+                format_state_mask(c, v->tsym, sa.state_mask, ba, sizeof(ba));
+                format_state_mask(c, v->tsym, sb.state_mask, bb, sizeof(bb));
+                check_error(c, line,
+                            "inconsistent typestate for '%s' at %s (%s<%s> vs %s<%s>)",
+                            v->name, context, v->tsym->name, ba, v->tsym->name, bb);
+            }
         }
         if (sa.status == VSTATE_LIVE && sb.status == VSTATE_LIVE &&
             !slot_same_borrow_owners(c, &sa, &sb)) {
@@ -1803,6 +1864,7 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                             TypeSym *fts = find_type(c, fd->type->base_name);
                             uint64_t fmask = resolve_state_mask(c, fd->type, fts, fd->line);
                             consume_val(c, &rv, fs, fmask, fts, e->line, "field assignment");
+                            maybe_annotate_state_wrap(e->u.assign.rhs, fts, fd->type, fmask, rv.state_mask, rv.type);
                             fs->slots[lhs_idx].field_live_mask |= fbit;
                             if (fs->slots[lhs_idx].status != VSTATE_LIVE) {
                                 fs->slots[lhs_idx].version++;
@@ -1901,7 +1963,9 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                                 "cannot overwrite live linear variable '%s' without consuming it first",
                                 v->name);
                 }
-                consume_val(c, &rv, fs, 0, v->tsym, e->line, "assignment");
+                uint64_t assign_mask = is_union_state_mask(v->declared_mask) ? v->declared_mask : 0;
+                consume_val(c, &rv, fs, assign_mask, v->tsym, e->line, "assignment");
+                maybe_annotate_state_wrap(e->u.assign.rhs, v->tsym, v->type, v->declared_mask, rv.state_mask, rv.type);
                 fs->slots[lhs_idx].status = VSTATE_LIVE;
                 fs->slots[lhs_idx].version++;
                 fs->slots[lhs_idx].state_mask = rv.state_mask ? rv.state_mask : v->declared_mask;
@@ -2634,6 +2698,7 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                                 }
                             }
                             consume_val(c, &av, fs, pmask, pts, e->line, what);
+                            maybe_annotate_state_wrap(e->u.call.args[i], pts, pd->type, pmask, av.state_mask, av.type);
                         }
                     }
                 } else if (av.is_linear) {
@@ -2738,6 +2803,9 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                 int fidx = struct_find_field(ov.tsym, e->u.member.member);
                 if (fidx >= 0) {
                     FieldDecl *fd = &ov.tsym->decl->u.struct_d.fields[fidx];
+                    if (typeref_is_explicit_union(ov.type)) {
+                        e->u.member.obj->unwrap_state_val = true;
+                    }
                     res.type = fd->type;
                     res.tsym = find_type(c, fd->type->base_name);
                     if (!e->u.member.is_arrow && (fd->type->pointer_depth > 0 || fd->type->is_slice)) {
@@ -2898,7 +2966,26 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                     }
                 }
                 if (fv.is_linear) {
-                    consume_val(c, &fv, fs, 0, NULL, e->line, "struct initializer");
+                    if (e->u.struct_lit.inits[i].value) {
+                        e->u.struct_lit.inits[i].value->resolved_state_mask = fv.state_mask;
+                    }
+                    FieldDecl *target_fd = NULL;
+                    if (ts && ts->kind == TSYM_STRUCT && ts->decl) {
+                        if (e->u.struct_lit.inits[i].field_name) {
+                            int found = struct_find_field(ts, e->u.struct_lit.inits[i].field_name);
+                            if (found >= 0) target_fd = &ts->decl->u.struct_d.fields[found];
+                        } else if (i < ts->decl->u.struct_d.field_count) {
+                            target_fd = &ts->decl->u.struct_d.fields[i];
+                        }
+                    }
+                    if (target_fd) {
+                        TypeSym *fts = find_type(c, target_fd->type->base_name);
+                        uint64_t fmask = resolve_state_mask(c, target_fd->type, fts, target_fd->line);
+                        consume_val(c, &fv, fs, fmask, fts, e->line, "struct initializer");
+                        maybe_annotate_state_wrap(e->u.struct_lit.inits[i].value, fts, target_fd->type, fmask, fv.state_mask, fv.type);
+                    } else {
+                        consume_val(c, &fv, fs, 0, NULL, e->line, "struct initializer");
+                    }
                 }
             }
             if (e->u.struct_lit.type) {
@@ -3018,6 +3105,7 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                         char what[128];
                         snprintf(what, sizeof(what), "%s::%s.%s", cs->name, vd->name, target_fd->name);
                         consume_val(c, &fv, fs, fmask, fts, e->line, what);
+                        maybe_annotate_state_wrap(e->u.choice_lit.inits[i].value, fts, target_fd->type, fmask, fv.state_mask, fv.type);
                     }
                 }
             }
@@ -3250,6 +3338,249 @@ static void check_choice_switch(Checker *c, Stmt *s, ExprVal *sv, FlowState *fs)
     flow_free(&base_state);
 
     /* Merge all non-terminating case exit states */
+    flow_free(fs);
+    if (exit_count == 0) {
+        *fs = (FlowState){0};
+        flow_grow(fs, c->var_count);
+        fs->terminated = true;
+    } else {
+        for (size_t i = 1; i < exit_count; i++) {
+            verify_states_match(c, &exit_states[0], &exit_states[i], outer_var_count, s->line, "switch merge");
+            flow_free(&exit_states[i]);
+        }
+        *fs = exit_states[0];
+        flow_grow(fs, c->var_count);
+    }
+    free(exit_states);
+}
+
+static bool try_auto_rebind_state_switch(Checker *c, const ControlCtx *ctx, FlowState *fs, Stmt *ctrl_stmt) {
+    if (!ctx->is_state_switch || ctx->state_bind_slot < 0) return false;
+    int bslot = ctx->state_bind_slot;
+    if ((size_t)bslot >= fs->count || fs->slots[bslot].status != VSTATE_LIVE) return false;
+
+    if (ctx->state_scrutinee_slot >= 0) {
+        int sslot = ctx->state_scrutinee_slot;
+        if ((size_t)sslot < fs->count && fs->slots[sslot].status == VSTATE_CONSUMED) {
+            fs->slots[sslot].status = VSTATE_LIVE;
+            fs->slots[sslot].version++;
+            fs->slots[sslot].state_mask = fs->slots[bslot].state_mask ? fs->slots[bslot].state_mask : ctx->state_case_mask;
+            fs->slots[sslot].field_live_mask = struct_linear_fields_mask(c, ctx->state_tsym);
+            fs->slots[sslot].clone_pending_line = 0;
+            fs->slots[sslot].consumed_line = 0;
+            if (slot_has_any_borrow_owner(&fs->slots[bslot])) {
+                ExprVal tmp_ev = {0};
+                tmp_ev.var_idx = bslot;
+                tmp_ev.field_idx = -1;
+                tmp_ev.is_borrow_alias = true;
+                expr_copy_borrow_owners_from_slot(c, &tmp_ev, &fs->slots[bslot], ctrl_stmt ? ctrl_stmt->line : 0);
+                slot_copy_borrow_owners_from_expr(c, &fs->slots[sslot], fs, &tmp_ev, ctrl_stmt ? ctrl_stmt->line : 0);
+            }
+
+            fs->slots[bslot].status = VSTATE_CONSUMED;
+            fs->slots[bslot].consumed_line = ctrl_stmt ? ctrl_stmt->line : 0;
+
+            if (ctrl_stmt) {
+                ctrl_stmt->u.ctrl_s.state_auto_rebind = true;
+                ctrl_stmt->u.ctrl_s.rebind_is_union = is_union_state_mask(c->vars[bslot].declared_mask);
+                ctrl_stmt->u.ctrl_s.rebind_tsym = ce_strdup(ctx->state_tsym->name);
+                ctrl_stmt->u.ctrl_s.rebind_tag = state_mask_first_bit(fs->slots[sslot].state_mask);
+                ctrl_stmt->u.ctrl_s.rebind_bind_name = ce_strdup(c->vars[bslot].name);
+                ctrl_stmt->u.ctrl_s.rebind_scrutinee = ctx->state_scrutinee_expr;
+            }
+            return true;
+        }
+    } else if (ctx->state_member_obj_slot >= 0 && ctx->state_member_field_idx >= 0) {
+        int oslot = ctx->state_member_obj_slot;
+        uint64_t fbit = 1ULL << ctx->state_member_field_idx;
+        if ((size_t)oslot < fs->count && (fs->slots[oslot].field_live_mask & fbit) == 0) {
+            fs->slots[oslot].field_live_mask |= fbit;
+            if (fs->slots[oslot].status != VSTATE_LIVE) {
+                fs->slots[oslot].version++;
+            }
+            fs->slots[oslot].status = VSTATE_LIVE;
+
+            fs->slots[bslot].status = VSTATE_CONSUMED;
+            fs->slots[bslot].consumed_line = ctrl_stmt ? ctrl_stmt->line : 0;
+
+            if (ctrl_stmt) {
+                uint64_t rmask = fs->slots[bslot].state_mask ? fs->slots[bslot].state_mask : ctx->state_case_mask;
+                ctrl_stmt->u.ctrl_s.state_auto_rebind = true;
+                ctrl_stmt->u.ctrl_s.rebind_tsym = ce_strdup(ctx->state_tsym->name);
+                ctrl_stmt->u.ctrl_s.rebind_tag = state_mask_first_bit(rmask);
+                ctrl_stmt->u.ctrl_s.rebind_bind_name = ce_strdup(c->vars[bslot].name);
+                ctrl_stmt->u.ctrl_s.rebind_scrutinee = ctx->state_scrutinee_expr;
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+static void check_state_switch(Checker *c, Stmt *s, ExprVal *sv, FlowState *fs) {
+    TypeSym *ts = sv->tsym;
+    Expr *scr = s->u.switch_s.scrutinee;
+    int scr_slot = (sv->field_idx < 0) ? sv->var_idx : -1;
+    int mem_obj_slot = -1;
+    int mem_field_idx = -1;
+    uint64_t scr_decl_mask = sv->state_mask;
+
+    if (scr_slot >= 0) {
+        VarSlot *v = &c->vars[scr_slot];
+        if (v->is_borrowed) {
+            check_error(c, s->line, "cannot state-switch on borrowed parameter '%s'", v->name);
+            return;
+        }
+        if (fs->slots[scr_slot].status != VSTATE_LIVE) {
+            check_error(c, s->line, "cannot switch on consumed or uninitialized variable '%s'", v->name);
+            return;
+        }
+        scr_decl_mask = v->declared_mask;
+    } else if (scr->kind == EXPR_MEMBER && scr->u.member.obj->kind == EXPR_IDENT) {
+        int oslot = find_var_slot(c, scr->u.member.obj->u.lit);
+        if (oslot >= 0) {
+            VarSlot *ov = &c->vars[oslot];
+            if (ov->is_borrowed) {
+                check_error(c, s->line, "cannot state-switch on field of borrowed parameter '%s'", ov->name);
+                return;
+            }
+            int fidx = ov->tsym ? struct_find_field(ov->tsym, scr->u.member.member) : -1;
+            if (fidx >= 0) {
+                FieldDecl *fd = &ov->tsym->decl->u.struct_d.fields[fidx];
+                uint64_t fbit = 1ULL << fidx;
+                if (fs->slots[oslot].status != VSTATE_LIVE || (fs->slots[oslot].field_live_mask & fbit) == 0) {
+                    check_error(c, s->line, "cannot switch on consumed linear field '%s.%s'", ov->name, fd->name);
+                    return;
+                }
+                mem_obj_slot = oslot;
+                mem_field_idx = fidx;
+                scr_decl_mask = resolve_state_mask(c, fd->type, ts, fd->line);
+            }
+        }
+    }
+
+    if (scr_slot < 0 && mem_obj_slot < 0) {
+        check_error(c, s->line, "state-switch requires a linear variable or struct field");
+        return;
+    }
+
+    s->u.switch_s.is_state_switch = true;
+    s->u.switch_s.resolved_state_tsym = ce_strdup(ts->name);
+
+    size_t outer_var_count = c->var_count;
+    FlowState base_state = flow_clone(fs);
+    FlowState *exit_states = NULL;
+    size_t exit_count = 0, exit_cap = 0;
+    uint64_t covered_mask = 0;
+    bool has_default = false;
+
+    for (size_t i = 0; i < s->u.switch_s.case_count; i++) {
+        SwitchCase *sc = &s->u.switch_s.cases[i];
+        FlowState cstate = flow_clone(&base_state);
+
+        ControlCtx ctx = {0};
+        ctx.loop_scope_depth = c->scope_depth + 1;
+        ctx.is_switch = true;
+        ctx.is_state_switch = true;
+        ctx.state_scrutinee_slot = scr_slot;
+        ctx.state_bind_slot = -1;
+        ctx.state_member_obj_slot = mem_obj_slot;
+        ctx.state_member_field_idx = mem_field_idx;
+        ctx.state_tsym = ts;
+        ctx.state_scrutinee_expr = scr;
+
+        c->scope_depth++;
+
+        uint64_t case_mask = 0;
+        if (sc->is_default) {
+            has_default = true;
+            case_mask = scr_decl_mask & ~covered_mask;
+        } else if (!sc->is_state_case || !sc->state_type) {
+            check_error(c, sc->line, "expected '%s<State>' case in state-switch", ts->name);
+        } else {
+            TypeSym *case_ts = find_type(c, sc->state_type->base_name);
+            if (case_ts != ts) {
+                check_error(c, sc->line, "case type '%s' does not match switch type '%s'",
+                            sc->state_type->base_name, ts->name);
+            } else {
+                case_mask = resolve_state_mask(c, sc->state_type, ts, sc->line);
+                if ((case_mask & ~scr_decl_mask) != 0) {
+                    char cbuf[128], sbuf[128];
+                    format_state_mask(c, ts, case_mask, cbuf, sizeof(cbuf));
+                    format_state_mask(c, ts, scr_decl_mask, sbuf, sizeof(sbuf));
+                    check_error(c, sc->line, "case '%s<%s>' is not in '%s<%s>'",
+                                ts->name, cbuf, ts->name, sbuf);
+                }
+                if ((case_mask & covered_mask) != 0) {
+                    char cbuf[128];
+                    format_state_mask(c, ts, case_mask & covered_mask, cbuf, sizeof(cbuf));
+                    check_error(c, sc->line, "duplicate state case '%s<%s>'", ts->name, cbuf);
+                }
+                covered_mask |= case_mask;
+                sc->state_mask = case_mask;
+                sc->resolved_state_tsym = ce_strdup(ts->name);
+            }
+        }
+
+        ctx.state_case_mask = case_mask;
+
+        if (!sc->is_default && case_mask != 0) {
+            if (sc->state_bind_name) {
+                if (scr_slot >= 0) {
+                    cstate.slots[scr_slot].status = VSTATE_CONSUMED;
+                    cstate.slots[scr_slot].consumed_line = sc->line;
+                } else if (mem_obj_slot >= 0 && mem_field_idx >= 0) {
+                    cstate.slots[mem_obj_slot].field_live_mask &= ~(1ULL << mem_field_idx);
+                }
+                int bidx = add_var_slot(c, &cstate, sc->state_bind_name, sc->state_type, true, false,
+                                        case_mask, VSTATE_LIVE, case_mask, sc->line);
+                if (expr_has_any_borrow_owner(sv)) {
+                    slot_copy_borrow_owners_from_expr(c, &cstate.slots[bidx], &cstate, sv, sc->line);
+                }
+                ctx.state_bind_slot = bidx;
+            } else if (scr_slot >= 0) {
+                cstate.slots[scr_slot].state_mask = case_mask;
+            }
+        }
+
+        DA_PUSH(c->ctx_stack, c->ctx_count, c->ctx_cap, ctx);
+
+        for (size_t j = 0; j < sc->stmt_count; j++) {
+            check_stmt(c, sc->stmts[j], &cstate);
+        }
+
+        ControlCtx *top_ctx = &c->ctx_stack[c->ctx_count - 1];
+        if (!cstate.terminated && top_ctx->state_bind_slot >= 0) {
+            if (try_auto_rebind_state_switch(c, top_ctx, &cstate, NULL)) {
+                sc->state_auto_rebind_end = true;
+            }
+        }
+
+        pop_scope(c, &cstate, sc->line, "end of state switch case");
+
+        ControlCtx popped = c->ctx_stack[--c->ctx_count];
+        for (size_t b = 0; b < popped.break_count; b++) {
+            DA_PUSH(exit_states, exit_count, exit_cap, popped.break_states[b]);
+        }
+        free(popped.break_states);
+        free(popped.cont_states);
+
+        if (!cstate.terminated) {
+            DA_PUSH(exit_states, exit_count, exit_cap, cstate);
+        } else {
+            flow_free(&cstate);
+        }
+    }
+
+    uint64_t missing = scr_decl_mask & ~covered_mask;
+    if (!has_default && missing != 0) {
+        char mbuf[128];
+        format_state_mask(c, ts, missing, mbuf, sizeof(mbuf));
+        check_error(c, s->line, "non-exhaustive switch on '%s': missing state(s) <%s>", ts->name, mbuf);
+    }
+
+    flow_free(&base_state);
+
     flow_free(fs);
     if (exit_count == 0) {
         *fs = (FlowState){0};
@@ -3649,8 +3980,29 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
                 if (iv.is_linear && !(ty->is_list && !ty->is_linear_list)) lin = true; /* e.g., FILE *f = fopen(...) */
                 if (lin) {
                     consume_val(c, &iv, fs, dmask, ts, s->line, "variable initialization");
+                    maybe_annotate_state_wrap(s->u.var_decl.init, ts, ty, dmask, iv.state_mask, iv.type);
                     init_st = VSTATE_LIVE;
                     init_mask = iv.state_mask ? iv.state_mask : dmask;
+                }
+                if (init->kind == EXPR_STRUCT_LIT && !init->u.struct_lit.type &&
+                    ts && ts->kind == TSYM_STRUCT && ts->decl) {
+                    for (size_t fi = 0; fi < init->u.struct_lit.init_count; fi++) {
+                        FieldDecl *tfd = NULL;
+                        if (init->u.struct_lit.inits[fi].field_name) {
+                            int found = struct_find_field(ts, init->u.struct_lit.inits[fi].field_name);
+                            if (found >= 0) tfd = &ts->decl->u.struct_d.fields[found];
+                        } else if (fi < ts->decl->u.struct_d.field_count) {
+                            tfd = &ts->decl->u.struct_d.fields[fi];
+                        }
+                        if (tfd) {
+                            TypeSym *fts = find_type(c, tfd->type->base_name);
+                            uint64_t fmask = resolve_state_mask(c, tfd->type, fts, tfd->line);
+                            Expr *val_e = init->u.struct_lit.inits[fi].value;
+                            if (val_e) {
+                                maybe_annotate_state_wrap(val_e, fts, tfd->type, fmask, val_e->resolved_state_mask, NULL);
+                            }
+                        }
+                    }
                 }
                 init_subst = iv.subst;
             }
@@ -3792,6 +4144,7 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
             uint64_t loop_seq = c->check_seq;
             check_expr(c, s->u.while_s.cond, fs);
             size_t outer_vars = c->var_count;
+            widen_union_slots_for_loop(c, fs, outer_vars);
             FlowState entry_state = flow_clone(fs);
 
             ControlCtx ctx = {0};
@@ -3836,6 +4189,7 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
         case STMT_DO_WHILE: {
             uint64_t loop_seq = c->check_seq;
             size_t outer_vars = c->var_count;
+            widen_union_slots_for_loop(c, fs, outer_vars);
             FlowState entry_state = flow_clone(fs);
 
             ControlCtx ctx = {0};
@@ -3885,6 +4239,7 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
             if (s->u.for_s.cond) check_expr(c, s->u.for_s.cond, fs);
 
             size_t outer_vars = c->var_count;
+            widen_union_slots_for_loop(c, fs, outer_vars);
             FlowState entry_state = flow_clone(fs);
 
             ControlCtx ctx = {0};
@@ -3959,6 +4314,16 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
             if (sv.tsym && sv.tsym->kind == TSYM_CHOICE) {
                 check_choice_switch(c, s, &sv, fs);
                 return;
+            }
+            if (sv.tsym && sv.tsym->kind == TSYM_STRUCT && sv.tsym->state_count > 0) {
+                check_state_switch(c, s, &sv, fs);
+                return;
+            }
+            for (size_t ci = 0; ci < s->u.switch_s.case_count; ci++) {
+                if (s->u.switch_s.cases[ci].is_state_case) {
+                    check_error(c, s->u.switch_s.cases[ci].line,
+                                "state case requires a typestated linear scrutinee");
+                }
             }
 
             /* Plain integer/enum switch */
@@ -4062,6 +4427,7 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
                 uint64_t ret_mask = resolve_state_mask(c, ret_tr, ret_ts, c->cur_func->line);
                 if (is_type_linear(c, ret_tr, c->cur_func->u.func_d.returns_linear) || rv.is_linear) {
                     consume_val(c, &rv, fs, ret_mask, ret_ts, s->line, "return");
+                    maybe_annotate_state_wrap(s->u.ret_s.expr, ret_ts, ret_tr, ret_mask, rv.state_mask, rv.type);
                 }
             }
             if (!s->u.ret_s.defer_first) {
@@ -4079,6 +4445,7 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
             }
             ControlCtx *ctx = &c->ctx_stack[c->ctx_count - 1];
             run_defers_down_to(c, fs, ctx->loop_scope_depth);
+            try_auto_rebind_state_switch(c, ctx, fs, s);
             check_scope_leaks(c, fs, ctx->loop_scope_depth, s->line, "break");
             FlowState snap = flow_clone(fs);
             DA_PUSH(ctx->break_states, ctx->break_count, ctx->break_cap, snap);
@@ -4096,6 +4463,9 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
             }
             ControlCtx *ctx = &c->ctx_stack[k];
             run_defers_down_to(c, fs, ctx->loop_scope_depth);
+            for (int ci = (int)c->ctx_count - 1; ci > k; ci--) {
+                try_auto_rebind_state_switch(c, &c->ctx_stack[ci], fs, s);
+            }
             check_scope_leaks(c, fs, ctx->loop_scope_depth, s->line, "continue");
             FlowState snap = flow_clone(fs);
             DA_PUSH(ctx->cont_states, ctx->cont_count, ctx->cont_cap, snap);

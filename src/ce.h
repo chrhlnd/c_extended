@@ -222,6 +222,11 @@ struct Expr {
     ExprKind kind;
     int line;
     int col;
+    /* Union-typestate wrapping annotation (set by checker when widening concrete T<A> -> T<A|B>) */
+    const char *wrap_state_type;
+    int wrap_state_tag;
+    bool unwrap_state_val;
+    uint64_t resolved_state_mask;
     union {
         char *lit; /* INT, FLOAT, STR, CHAR, IDENT */
         struct {
@@ -299,6 +304,14 @@ struct Expr {
             Expr *then_e;
             Expr *else_e;
         } ternary;
+        struct {
+            bool state_auto_rebind; /* set by checker when break/continue auto-rebinds state-switch var */
+            bool rebind_is_union;
+            char *rebind_tsym;
+            int rebind_tag;
+            char *rebind_bind_name;
+            Expr *rebind_scrutinee;
+        } ctrl_s;
     } u;
 };
 
@@ -345,6 +358,14 @@ typedef struct {
     TypeRef **binding_types;
     bool *binding_is_reassign;
 
+    /* For state-switch case: case Type<State> [bind_name]: */
+    bool is_state_case;
+    TypeRef *state_type;
+    char *state_bind_name;
+    uint64_t state_mask;          /* resolved by checker */
+    char *resolved_state_tsym;    /* resolved by checker */
+    bool state_auto_rebind_end;   /* resolved by checker: end of case auto-rebinds */
+
     /* For plain integer case: case EXPR: */
     Expr *case_expr;
 
@@ -359,6 +380,11 @@ struct Stmt {
     StmtKind kind;
     int line;
     int col;
+    /* Union-typestate wrapping annotation (set by checker when widening concrete T<A> -> T<A|B>) */
+    const char *wrap_state_type;
+    int wrap_state_tag;
+    bool unwrap_state_val;
+    uint64_t resolved_state_mask;
     union {
         struct {
             Stmt **stmts;
@@ -401,6 +427,8 @@ struct Stmt {
             Expr *scrutinee;
             bool is_choice_switch; /* resolved by checker */
             char *resolved_choice; /* resolved by checker */
+            bool is_state_switch;  /* resolved by checker */
+            char *resolved_state_tsym; /* resolved by checker */
             SwitchCase *cases;
             size_t case_count;
             size_t case_cap;
@@ -438,6 +466,14 @@ struct Stmt {
         struct {
             char *code;
         } asm_s;
+        struct {
+            bool state_auto_rebind; /* set by checker when break/continue auto-rebinds state-switch var */
+            bool rebind_is_union;
+            char *rebind_tsym;
+            int rebind_tag;
+            char *rebind_bind_name;
+            Expr *rebind_scrutinee;
+        } ctrl_s;
     } u;
 };
 
@@ -491,6 +527,11 @@ typedef struct {
     int col;
     const char *origin_file;
     bool is_imported;
+    /* Union-typestate wrapping annotation (set by checker when widening concrete T<A> -> T<A|B>) */
+    const char *wrap_state_type;
+    int wrap_state_tag;
+    bool unwrap_state_val;
+    uint64_t resolved_state_mask;
     union {
         char *preproc;     /* DECL_PREPROC */
         char *import_path; /* DECL_IMPORT */
@@ -563,6 +604,14 @@ typedef struct {
             char *name;
             Expr *init;
         } var_d;
+        struct {
+            bool state_auto_rebind; /* set by checker when break/continue auto-rebinds state-switch var */
+            bool rebind_is_union;
+            char *rebind_tsym;
+            int rebind_tag;
+            char *rebind_bind_name;
+            Expr *rebind_scrutinee;
+        } ctrl_s;
     } u;
 } Decl;
 

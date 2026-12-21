@@ -904,6 +904,23 @@ static Stmt *parse_var_decl(Parser *p, bool consume_semi) {
     return first;
 }
 
+/* Lookahead for state-switch case: Type<State [| State...]> [bind_name] : */
+static bool is_state_case_start(Parser *p) {
+    if (peek_n(p, 0)->kind != TOK_IDENT || peek_n(p, 1)->kind != TOK_LT) return false;
+    size_t k = 2;
+    if (peek_n(p, k)->kind != TOK_IDENT) return false;
+    k++;
+    while (peek_n(p, k)->kind == TOK_PIPE) {
+        k++;
+        if (peek_n(p, k)->kind != TOK_IDENT) return false;
+        k++;
+    }
+    if (peek_n(p, k)->kind != TOK_GT) return false;
+    k++;
+    if (peek_n(p, k)->kind == TOK_IDENT) k++;
+    return peek_n(p, k)->kind == TOK_COLON;
+}
+
 static void parse_switch_cases(Parser *p, SwitchCase **out_cases, size_t *out_count, size_t *out_cap) {
     while (!check(p, TOK_RBRACE) && !check(p, TOK_EOF)) {
         const Token *ct = peek(p);
@@ -915,13 +932,21 @@ static void parse_switch_cases(Parser *p, SwitchCase **out_cases, size_t *out_co
             sc.is_default = true;
             expect(p, TOK_COLON, "':' after default");
         } else if (match(p, TOK_KW_CASE)) {
-            /* Detect choice case:
+            /* Detect state case: case Type<State> [bind_name]:
+             * or choice case:
              *   case Choice::Variant(a, b):
              *   case Choice::Variant:
              *   case Variant(a, b):
              *   case Variant:  (resolved later by checker if scrutinee is a choice)
              */
-            if (is_fn_result_type(p) && peek_n(p, 3)->kind == TOK_COLONCOLON) {
+            if (is_state_case_start(p)) {
+                sc.is_state_case = true;
+                sc.state_type = parse_type(p);
+                if (check(p, TOK_IDENT)) {
+                    sc.state_bind_name = ce_strdup(advance(p)->text);
+                }
+                expect(p, TOK_COLON, "':' after state case");
+            } else if (is_fn_result_type(p) && peek_n(p, 3)->kind == TOK_COLONCOLON) {
                 sc.is_choice_case = true;
                 const Token *fn = advance(p);
                 advance(p); /* . */

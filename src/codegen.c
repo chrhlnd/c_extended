@@ -89,6 +89,11 @@ void ce_list_mangle(const TypeRef *tr, char *buf, size_t bufsz) {
              clean);
 }
 
+static bool typeref_is_union_state(const TypeRef *tr) {
+    if (!tr || !tr->has_state_args || tr->state_wildcard) return false;
+    return tr->state_count > 1;
+}
+
 static void emit_type(Codegen *cg, const TypeRef *tr) {
     if (tr->is_slice) {
         char mbuf[128];
@@ -113,7 +118,9 @@ static void emit_type(Codegen *cg, const TypeRef *tr) {
     if (tr->is_const) fputs("const ", cg->out);
     if (tr->is_volatile) fputs("volatile ", cg->out);
     if (tr->is_struct_kw) fputs("struct ", cg->out);
-    if (strcmp(tr->base_name, "Allocator") == 0) {
+    if (typeref_is_union_state(tr)) {
+        fprintf(cg->out, "CeState_%s", tr->base_name);
+    } else if (strcmp(tr->base_name, "Allocator") == 0) {
         fputs("CeAllocator", cg->out);
     } else {
         fputs(tr->base_name, cg->out);
@@ -201,7 +208,26 @@ static void emit_field_inits(Codegen *cg, const FieldInit *inits, size_t count) 
     fputs(" }", cg->out);
 }
 
+static void emit_expr_raw(Codegen *cg, const Expr *e);
+
 static void emit_expr(Codegen *cg, const Expr *e) {
+    if (!e) return;
+    if (e->wrap_state_type) {
+        fprintf(cg->out, "((CeState_%s){ .tag = %d, .val = ", e->wrap_state_type, e->wrap_state_tag);
+        emit_expr_raw(cg, e);
+        fputs(" })", cg->out);
+        return;
+    }
+    if (e->unwrap_state_val) {
+        fputc('(', cg->out);
+        emit_expr_raw(cg, e);
+        fputs(".val)", cg->out);
+        return;
+    }
+    emit_expr_raw(cg, e);
+}
+
+static void emit_expr_raw(Codegen *cg, const Expr *e) {
     if (!e) return;
     switch (e->kind) {
         case EXPR_INT:
@@ -794,6 +820,103 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
                 cg->indent--;
                 emit_indent(cg);
                 fputs("}\n", cg->out);
+            } else if (s->u.switch_s.is_state_switch) {
+                int tid = ++cg->temp_id;
+                emit_indent(cg);
+                fputs("{\n", cg->out);
+                cg->indent++;
+
+                emit_indent(cg);
+                fprintf(cg->out, "CeState_%s __ce_st_%d = ", s->u.switch_s.resolved_state_tsym, tid);
+                emit_expr(cg, s->u.switch_s.scrutinee);
+                fputs(";\n", cg->out);
+
+                emit_indent(cg);
+                fprintf(cg->out, "switch (__ce_st_%d.tag) {\n", tid);
+                cg->indent++;
+
+                bool has_default = false;
+                for (size_t i = 0; i < s->u.switch_s.case_count; i++) {
+                    const SwitchCase *sc = &s->u.switch_s.cases[i];
+                    if (sc->is_default) {
+                        has_default = true;
+                        emit_indent(cg);
+                        fputs("default: {\n", cg->out);
+                    } else {
+                        for (int b = 0; b < CE_MAX_STATES; b++) {
+                            if (sc->state_mask & (1ULL << b)) {
+                                emit_indent(cg);
+                                fprintf(cg->out, "case %d:\n", b);
+                            }
+                        }
+                        emit_indent(cg);
+                        fputs("{\n", cg->out);
+                    }
+                    cg->indent++;
+                    cg->scope_depth++;
+                    uint64_t case_saved_mask = cg->defer_active_mask;
+                    CgCtrl ctrl = { cg->scope_depth, true };
+                    DA_PUSH(cg->ctrls, cg->ctrl_count, cg->ctrl_cap, ctrl);
+
+                    if (!sc->is_default && sc->state_bind_name && sc->state_type) {
+                        emit_indent(cg);
+                        emit_type_and_name(cg, sc->state_type, sc->state_bind_name);
+                        if (typeref_is_union_state(sc->state_type)) {
+                            fprintf(cg->out, " = __ce_st_%d;\n", tid);
+                        } else {
+                            fprintf(cg->out, " = __ce_st_%d.val;\n", tid);
+                        }
+                        emit_indent(cg);
+                        fprintf(cg->out, "(void)%s;\n", sc->state_bind_name);
+                    }
+
+                    bool case_term = false;
+                    for (size_t j = 0; j < sc->stmt_count; j++) {
+                        emit_stmt(cg, sc->stmts[j]);
+                        if (stmt_terminates(sc->stmts[j], true)) case_term = true;
+                    }
+                    if (!case_term) {
+                        if (sc->state_auto_rebind_end && sc->state_bind_name) {
+                            emit_indent(cg);
+                            emit_expr(cg, s->u.switch_s.scrutinee);
+                            if (typeref_is_union_state(sc->state_type)) {
+                                fprintf(cg->out, " = %s;\n", sc->state_bind_name);
+                            } else {
+                                int tag = 0;
+                                for (int b = 0; b < CE_MAX_STATES; b++) {
+                                    if (sc->state_mask & (1ULL << b)) { tag = b; break; }
+                                }
+                                fprintf(cg->out, " = ((CeState_%s){ .tag = %d, .val = %s });\n",
+                                        s->u.switch_s.resolved_state_tsym, tag, sc->state_bind_name);
+                            }
+                        }
+                        cg_emit_defers(cg, cg->scope_depth);
+                        emit_indent(cg);
+                        fputs("break;\n", cg->out);
+                    }
+                    while (cg->defer_count > 0 && cg->defers[cg->defer_count - 1].scope_depth == cg->scope_depth) {
+                        cg->defer_count--;
+                    }
+                    cg->defer_active_mask = case_saved_mask;
+                    cg->ctrl_count--;
+                    cg->scope_depth--;
+
+                    cg->indent--;
+                    emit_indent(cg);
+                    fputs("}\n", cg->out);
+                }
+                if (!has_default) {
+                    emit_indent(cg);
+                    fputs("default: CE_UNREACHABLE();\n", cg->out);
+                }
+
+                cg->indent--;
+                emit_indent(cg);
+                fputs("}\n", cg->out);
+
+                cg->indent--;
+                emit_indent(cg);
+                fputs("}\n", cg->out);
             } else {
                 emit_indent(cg);
                 fprintf(cg->out, "(void)__ce_bind_%d;\n", tid);
@@ -888,6 +1011,103 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
                 cg->indent--;
                 emit_indent(cg);
                 fputs("}\n", cg->out);
+            } else if (s->u.switch_s.is_state_switch) {
+                int tid = ++cg->temp_id;
+                emit_indent(cg);
+                fputs("{\n", cg->out);
+                cg->indent++;
+
+                emit_indent(cg);
+                fprintf(cg->out, "CeState_%s __ce_st_%d = ", s->u.switch_s.resolved_state_tsym, tid);
+                emit_expr(cg, s->u.switch_s.scrutinee);
+                fputs(";\n", cg->out);
+
+                emit_indent(cg);
+                fprintf(cg->out, "switch (__ce_st_%d.tag) {\n", tid);
+                cg->indent++;
+
+                bool has_default = false;
+                for (size_t i = 0; i < s->u.switch_s.case_count; i++) {
+                    const SwitchCase *sc = &s->u.switch_s.cases[i];
+                    if (sc->is_default) {
+                        has_default = true;
+                        emit_indent(cg);
+                        fputs("default: {\n", cg->out);
+                    } else {
+                        for (int b = 0; b < CE_MAX_STATES; b++) {
+                            if (sc->state_mask & (1ULL << b)) {
+                                emit_indent(cg);
+                                fprintf(cg->out, "case %d:\n", b);
+                            }
+                        }
+                        emit_indent(cg);
+                        fputs("{\n", cg->out);
+                    }
+                    cg->indent++;
+                    cg->scope_depth++;
+                    uint64_t case_saved_mask = cg->defer_active_mask;
+                    CgCtrl ctrl = { cg->scope_depth, true };
+                    DA_PUSH(cg->ctrls, cg->ctrl_count, cg->ctrl_cap, ctrl);
+
+                    if (!sc->is_default && sc->state_bind_name && sc->state_type) {
+                        emit_indent(cg);
+                        emit_type_and_name(cg, sc->state_type, sc->state_bind_name);
+                        if (typeref_is_union_state(sc->state_type)) {
+                            fprintf(cg->out, " = __ce_st_%d;\n", tid);
+                        } else {
+                            fprintf(cg->out, " = __ce_st_%d.val;\n", tid);
+                        }
+                        emit_indent(cg);
+                        fprintf(cg->out, "(void)%s;\n", sc->state_bind_name);
+                    }
+
+                    bool case_term = false;
+                    for (size_t j = 0; j < sc->stmt_count; j++) {
+                        emit_stmt(cg, sc->stmts[j]);
+                        if (stmt_terminates(sc->stmts[j], true)) case_term = true;
+                    }
+                    if (!case_term) {
+                        if (sc->state_auto_rebind_end && sc->state_bind_name) {
+                            emit_indent(cg);
+                            emit_expr(cg, s->u.switch_s.scrutinee);
+                            if (typeref_is_union_state(sc->state_type)) {
+                                fprintf(cg->out, " = %s;\n", sc->state_bind_name);
+                            } else {
+                                int tag = 0;
+                                for (int b = 0; b < CE_MAX_STATES; b++) {
+                                    if (sc->state_mask & (1ULL << b)) { tag = b; break; }
+                                }
+                                fprintf(cg->out, " = ((CeState_%s){ .tag = %d, .val = %s });\n",
+                                        s->u.switch_s.resolved_state_tsym, tag, sc->state_bind_name);
+                            }
+                        }
+                        cg_emit_defers(cg, cg->scope_depth);
+                        emit_indent(cg);
+                        fputs("break;\n", cg->out);
+                    }
+                    while (cg->defer_count > 0 && cg->defers[cg->defer_count - 1].scope_depth == cg->scope_depth) {
+                        cg->defer_count--;
+                    }
+                    cg->defer_active_mask = case_saved_mask;
+                    cg->ctrl_count--;
+                    cg->scope_depth--;
+
+                    cg->indent--;
+                    emit_indent(cg);
+                    fputs("}\n", cg->out);
+                }
+                if (!has_default) {
+                    emit_indent(cg);
+                    fputs("default: CE_UNREACHABLE();\n", cg->out);
+                }
+
+                cg->indent--;
+                emit_indent(cg);
+                fputs("}\n", cg->out);
+
+                cg->indent--;
+                emit_indent(cg);
+                fputs("}\n", cg->out);
             } else {
                 emit_indent(cg);
                 fputs("switch (", cg->out);
@@ -951,6 +1171,103 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
                 cg->indent--;
                 emit_indent(cg);
                 fputs("}\n", cg->out);
+            } else if (s->u.switch_s.is_state_switch) {
+                int tid = ++cg->temp_id;
+                emit_indent(cg);
+                fputs("{\n", cg->out);
+                cg->indent++;
+
+                emit_indent(cg);
+                fprintf(cg->out, "CeState_%s __ce_st_%d = ", s->u.switch_s.resolved_state_tsym, tid);
+                emit_expr(cg, s->u.switch_s.scrutinee);
+                fputs(";\n", cg->out);
+
+                emit_indent(cg);
+                fprintf(cg->out, "switch (__ce_st_%d.tag) {\n", tid);
+                cg->indent++;
+
+                bool has_default = false;
+                for (size_t i = 0; i < s->u.switch_s.case_count; i++) {
+                    const SwitchCase *sc = &s->u.switch_s.cases[i];
+                    if (sc->is_default) {
+                        has_default = true;
+                        emit_indent(cg);
+                        fputs("default: {\n", cg->out);
+                    } else {
+                        for (int b = 0; b < CE_MAX_STATES; b++) {
+                            if (sc->state_mask & (1ULL << b)) {
+                                emit_indent(cg);
+                                fprintf(cg->out, "case %d:\n", b);
+                            }
+                        }
+                        emit_indent(cg);
+                        fputs("{\n", cg->out);
+                    }
+                    cg->indent++;
+                    cg->scope_depth++;
+                    uint64_t case_saved_mask = cg->defer_active_mask;
+                    CgCtrl ctrl = { cg->scope_depth, true };
+                    DA_PUSH(cg->ctrls, cg->ctrl_count, cg->ctrl_cap, ctrl);
+
+                    if (!sc->is_default && sc->state_bind_name && sc->state_type) {
+                        emit_indent(cg);
+                        emit_type_and_name(cg, sc->state_type, sc->state_bind_name);
+                        if (typeref_is_union_state(sc->state_type)) {
+                            fprintf(cg->out, " = __ce_st_%d;\n", tid);
+                        } else {
+                            fprintf(cg->out, " = __ce_st_%d.val;\n", tid);
+                        }
+                        emit_indent(cg);
+                        fprintf(cg->out, "(void)%s;\n", sc->state_bind_name);
+                    }
+
+                    bool case_term = false;
+                    for (size_t j = 0; j < sc->stmt_count; j++) {
+                        emit_stmt(cg, sc->stmts[j]);
+                        if (stmt_terminates(sc->stmts[j], true)) case_term = true;
+                    }
+                    if (!case_term) {
+                        if (sc->state_auto_rebind_end && sc->state_bind_name) {
+                            emit_indent(cg);
+                            emit_expr(cg, s->u.switch_s.scrutinee);
+                            if (typeref_is_union_state(sc->state_type)) {
+                                fprintf(cg->out, " = %s;\n", sc->state_bind_name);
+                            } else {
+                                int tag = 0;
+                                for (int b = 0; b < CE_MAX_STATES; b++) {
+                                    if (sc->state_mask & (1ULL << b)) { tag = b; break; }
+                                }
+                                fprintf(cg->out, " = ((CeState_%s){ .tag = %d, .val = %s });\n",
+                                        s->u.switch_s.resolved_state_tsym, tag, sc->state_bind_name);
+                            }
+                        }
+                        cg_emit_defers(cg, cg->scope_depth);
+                        emit_indent(cg);
+                        fputs("break;\n", cg->out);
+                    }
+                    while (cg->defer_count > 0 && cg->defers[cg->defer_count - 1].scope_depth == cg->scope_depth) {
+                        cg->defer_count--;
+                    }
+                    cg->defer_active_mask = case_saved_mask;
+                    cg->ctrl_count--;
+                    cg->scope_depth--;
+
+                    cg->indent--;
+                    emit_indent(cg);
+                    fputs("}\n", cg->out);
+                }
+                if (!has_default) {
+                    emit_indent(cg);
+                    fputs("default: CE_UNREACHABLE();\n", cg->out);
+                }
+
+                cg->indent--;
+                emit_indent(cg);
+                fputs("}\n", cg->out);
+
+                cg->indent--;
+                emit_indent(cg);
+                fputs("}\n", cg->out);
             } else {
                 emit_indent(cg);
                 fputs("return", cg->out);
@@ -967,6 +1284,17 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
                 int min_d = cg->ctrls[cg->ctrl_count - 1].scope_depth;
                 cg_emit_defers(cg, min_d);
             }
+            if (s->u.ctrl_s.state_auto_rebind && s->u.ctrl_s.rebind_scrutinee &&
+                s->u.ctrl_s.rebind_tsym && s->u.ctrl_s.rebind_bind_name) {
+                emit_indent(cg);
+                emit_expr(cg, s->u.ctrl_s.rebind_scrutinee);
+                if (s->u.ctrl_s.rebind_is_union) {
+                    fprintf(cg->out, " = %s;\n", s->u.ctrl_s.rebind_bind_name);
+                } else {
+                    fprintf(cg->out, " = ((CeState_%s){ .tag = %d, .val = %s });\n",
+                            s->u.ctrl_s.rebind_tsym, s->u.ctrl_s.rebind_tag, s->u.ctrl_s.rebind_bind_name);
+                }
+            }
             emit_indent(cg);
             fputs("break;\n", cg->out);
             break;
@@ -976,6 +1304,17 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
                 if (!cg->ctrls[k].is_switch) {
                     cg_emit_defers(cg, cg->ctrls[k].scope_depth);
                     break;
+                }
+            }
+            if (s->u.ctrl_s.state_auto_rebind && s->u.ctrl_s.rebind_scrutinee &&
+                s->u.ctrl_s.rebind_tsym && s->u.ctrl_s.rebind_bind_name) {
+                emit_indent(cg);
+                emit_expr(cg, s->u.ctrl_s.rebind_scrutinee);
+                if (s->u.ctrl_s.rebind_is_union) {
+                    fprintf(cg->out, " = %s;\n", s->u.ctrl_s.rebind_bind_name);
+                } else {
+                    fprintf(cg->out, " = ((CeState_%s){ .tag = %d, .val = %s });\n",
+                            s->u.ctrl_s.rebind_tsym, s->u.ctrl_s.rebind_tag, s->u.ctrl_s.rebind_bind_name);
                 }
             }
             emit_indent(cg);
@@ -1135,6 +1474,13 @@ static void emit_decl(Codegen *cg, const Decl *d) {
                 fputs(";\n\n", cg->out);
             } else {
                 fprintf(cg->out, " %s;\n\n", d->u.struct_d.name ? d->u.struct_d.name : "");
+            }
+            if (d->u.struct_d.state_count > 0 && d->u.struct_d.name) {
+                fprintf(cg->out, "#ifndef CeState_%s_DEFINED\n#define CeState_%s_DEFINED\n",
+                        d->u.struct_d.name, d->u.struct_d.name);
+                fprintf(cg->out, "typedef struct CeState_%s { int tag; %s val; } CeState_%s;\n",
+                        d->u.struct_d.name, d->u.struct_d.name, d->u.struct_d.name);
+                fputs("#endif\n\n", cg->out);
             }
             break;
         }

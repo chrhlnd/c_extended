@@ -190,6 +190,10 @@ compact struct Expr {
     bool is_compact_addr;
     char *resolved_name; /* resolved_slice_type (Call/SliceOp) or resolved choice_name (ChoiceLit) */
     char *borrow_owner;  /* non-NULL on Assign for: x = borrow(owner) expr */
+    const char *wrap_state_type;
+    int wrap_state_tag;
+    bool unwrap_state_val;
+    uint64_t resolved_state_mask;
     ExprData data;
 };
 
@@ -265,6 +269,7 @@ typedef enum StmtKind {
 compact struct SwitchCase {
     bool is_default;
     bool is_choice_case;
+    bool is_state_case;
     char *choice_name;
     char *variant_name;
     char **bindings;
@@ -275,6 +280,12 @@ compact struct SwitchCase {
     char **binding_field_names;
     TypeRef **binding_types;
     bool *binding_is_reassign;
+
+    TypeRef *state_type;
+    char *state_bind_name;
+    uint64_t state_mask;
+    char *resolved_state_tsym;
+    bool state_auto_rebind_end;
 
     Expr *case_expr;
 
@@ -302,12 +313,19 @@ compact struct Stmt {
     Stmt *stmt2; /* else */
 
     bool is_choice_switch;
+    bool is_state_switch;
+    bool state_auto_rebind;
+    bool rebind_is_union;
     bool defer_first;
     bool is_linear_decl;
     char *borrow_owner;
     char *prefix_attrs;
     char *suffix_attrs;
     char *resolved_choice;
+    char *resolved_state_tsym;
+    char *rebind_tsym;
+    int rebind_tag;
+    char *rebind_bind_name;
     SwitchCase bind_case;
     SwitchCase *cases;
     size_t case_count;
