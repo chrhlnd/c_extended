@@ -26,10 +26,23 @@ static linear PipeResult open_pipe(int fail) {
 
 boundary int main(void) {
     linear PipeResult r = open_pipe(1);
-    defer forget(r);
-    if (r.tag != PipeResult_Error) return 1;
-    if (r.as.Error.code != 13) return 2;
-    if (strcmp(r.as.Error.msg, "pipe failed") != 0) return 3;
-    printf("return_with_demo OK: %d %s\n", r.as.Error.code, r.as.Error.msg);
-    return 0;
+    switch (r) {
+        case Error(&code, &msg):
+            if (*code != 13) return 1;
+            if (strcmp(msg, "pipe failed") != 0) return 2;
+            break;
+        case Ok(val):
+            (void)val;
+            return 3;
+    }
+
+    Ok(v) = open_pipe(1) else {
+        case Error(code, &msg):
+            if (code != 13) return 4;
+            if (strcmp(msg, "pipe failed") != 0) return 5;
+            printf("return_with_demo OK: %d %s\n", code, msg);
+            return 0;
+    };
+    (void)v;
+    return 6;
 }

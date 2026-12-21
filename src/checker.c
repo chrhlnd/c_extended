@@ -3276,14 +3276,26 @@ static void check_choice_switch(Checker *c, Stmt *s, ExprVal *sv, FlowState *fs)
                     for (size_t b = 0; b < vd->field_count; b++) {
                         FieldDecl *fd = &vd->fields[b];
                         sc->binding_field_names[b] = ce_strdup(fd->name);
-                        sc->binding_types[b] = typeref_clone(fd->type);
+                        TypeRef *bty = typeref_clone(fd->type);
+                        bool is_ref = (sc->binding_ref_kind && sc->binding_ref_kind[b] != 0);
+                        if (is_ref) {
+                            if (bty->is_array) {
+                                bty->is_array = false;
+                                bty->array_size_expr = NULL;
+                                sc->binding_ref_kind[b] = 2;
+                            } else {
+                                sc->binding_ref_kind[b] = 1;
+                            }
+                            bty->pointer_depth++;
+                        }
+                        sc->binding_types[b] = bty;
 
-                        TypeSym *fts = find_type(c, fd->type->base_name);
+                        TypeSym *fts = find_type(c, bty->base_name);
                         uint64_t fmask = subst_state_mask(
-                            resolve_state_mask(c, fd->type, fts, fd->line),
+                            resolve_state_mask(c, bty, fts, fd->line),
                             &sv->subst);
-                        bool flin = is_type_linear(c, fd->type, false);
-                        int bidx = add_var_slot(c, &cstate, sc->bindings[b], fd->type, flin, false,
+                        bool flin = is_type_linear(c, bty, false);
+                        int bidx = add_var_slot(c, &cstate, sc->bindings[b], bty, flin, false,
                                                 fmask, VSTATE_LIVE, fmask, sc->line);
                         if (expr_has_any_borrow_owner(sv) && (flin || fd->is_borrow)) {
                             slot_copy_borrow_owners_from_expr(c, &cstate.slots[bidx], &cstate, sv, sc->line);
@@ -3741,7 +3753,18 @@ static void check_choice_bind(Checker *c, Stmt *s, FlowState *fs) {
             for (size_t b = 0; b < happy_vd->field_count; b++) {
                 FieldDecl *fd = &happy_vd->fields[b];
                 bc->binding_field_names[b] = ce_strdup(fd->name);
-                bc->binding_types[b] = typeref_clone(fd->type);
+                TypeRef *bty = typeref_clone(fd->type);
+                if (bc->binding_ref_kind && bc->binding_ref_kind[b] != 0) {
+                    if (bty->is_array) {
+                        bty->is_array = false;
+                        bty->array_size_expr = NULL;
+                        bc->binding_ref_kind[b] = 2;
+                    } else {
+                        bc->binding_ref_kind[b] = 1;
+                    }
+                    bty->pointer_depth++;
+                }
+                bc->binding_types[b] = bty;
             }
         }
     }
@@ -3795,8 +3818,25 @@ static void check_choice_bind(Checker *c, Stmt *s, FlowState *fs) {
                     for (size_t b = 0; b < vd->field_count; b++) {
                         FieldDecl *fd = &vd->fields[b];
                         sc->binding_field_names[b] = ce_strdup(fd->name);
-                        sc->binding_types[b] = typeref_clone(fd->type);
-                        sc->binding_is_reassign[b] = bind_or_reassign_choice_var(c, &cstate, sc->bindings[b], fd, &sv.subst, arm_owner_slot, is_list_choice, list_elem_owner, sc->line);
+                        TypeRef *bty = typeref_clone(fd->type);
+                        bool is_ref = (sc->binding_ref_kind && sc->binding_ref_kind[b] != 0);
+                        if (is_ref) {
+                            if (bty->is_array) {
+                                bty->is_array = false;
+                                bty->array_size_expr = NULL;
+                                sc->binding_ref_kind[b] = 2;
+                            } else {
+                                sc->binding_ref_kind[b] = 1;
+                            }
+                            bty->pointer_depth++;
+                        }
+                        sc->binding_types[b] = bty;
+                        if (is_ref) {
+                            add_var_slot(c, &cstate, sc->bindings[b], bty, false, false, 0, VSTATE_LIVE, 0, sc->line);
+                            sc->binding_is_reassign[b] = false;
+                        } else {
+                            sc->binding_is_reassign[b] = bind_or_reassign_choice_var(c, &cstate, sc->bindings[b], fd, &sv.subst, arm_owner_slot, is_list_choice, list_elem_owner, sc->line);
+                        }
                         if (is_list_choice && fd->type->is_list && list_elem_owner >= 0) {
                             int bslot = find_var_slot(c, sc->bindings[b]);
                             if (bslot >= 0 && (size_t)bslot < cstate.count) {
@@ -3849,7 +3889,12 @@ static void check_choice_bind(Checker *c, Stmt *s, FlowState *fs) {
         int list_elem_owner = is_list_choice ? expr_get_list_elem_owner(c, &sv) : -1;
         for (size_t b = 0; b < happy_vd->field_count; b++) {
             FieldDecl *fd = &happy_vd->fields[b];
-            bc->binding_is_reassign[b] = bind_or_reassign_choice_var(c, fs, bc->bindings[b], fd, &sv.subst, bind_owner_slot, is_list_choice, list_elem_owner, bc->line);
+            if (bc->binding_ref_kind && bc->binding_ref_kind[b] != 0) {
+                add_var_slot(c, fs, bc->bindings[b], bc->binding_types[b], false, false, 0, VSTATE_LIVE, 0, bc->line);
+                bc->binding_is_reassign[b] = false;
+            } else {
+                bc->binding_is_reassign[b] = bind_or_reassign_choice_var(c, fs, bc->bindings[b], fd, &sv.subst, bind_owner_slot, is_list_choice, list_elem_owner, bc->line);
+            }
             if (is_list_choice && fd->type->is_list && list_elem_owner >= 0) {
                 int bslot = find_var_slot(c, bc->bindings[b]);
                 if (bslot >= 0 && (size_t)bslot < fs->count) {

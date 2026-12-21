@@ -927,10 +927,14 @@ static void parse_switch_cases(Parser *p, Stmt *s) {
                 if (match(p, TOK_LPAREN)) {
                     if (!check(p, TOK_RPAREN)) {
                         do {
+                            bool is_ref = match(p, TOK_AMP);
                             const Token *b = peek(p);
                             if (expect(p, TOK_IDENT, "binding name")) {
+                                size_t ref_cap = sc.binding_cap;
                                 sc.bindings = (char **)arena_da_grow(p->arena, sc.bindings, sc.binding_count, &sc.binding_cap, sizeof(char *));
+                                sc.binding_ref_kind = (int *)arena_da_grow(p->arena, sc.binding_ref_kind, sc.binding_count, &ref_cap, sizeof(int));
                                 sc.bindings[sc.binding_count] = arena_strdup(p->arena, b->text);
+                                sc.binding_ref_kind[sc.binding_count] = is_ref ? 1 : 0;
                                 sc.binding_count = sc.binding_count + 1;
                             }
                         } while (match(p, TOK_COMMA));
@@ -949,10 +953,14 @@ static void parse_switch_cases(Parser *p, Stmt *s) {
                 if (match(p, TOK_LPAREN)) {
                     if (!check(p, TOK_RPAREN)) {
                         do {
+                            bool is_ref = match(p, TOK_AMP);
                             const Token *b = peek(p);
                             if (expect(p, TOK_IDENT, "binding name")) {
+                                size_t ref_cap = sc.binding_cap;
                                 sc.bindings = (char **)arena_da_grow(p->arena, sc.bindings, sc.binding_count, &sc.binding_cap, sizeof(char *));
+                                sc.binding_ref_kind = (int *)arena_da_grow(p->arena, sc.binding_ref_kind, sc.binding_count, &ref_cap, sizeof(int));
                                 sc.bindings[sc.binding_count] = arena_strdup(p->arena, b->text);
+                                sc.binding_ref_kind[sc.binding_count] = is_ref ? 1 : 0;
                                 sc.binding_count = sc.binding_count + 1;
                             }
                         } while (match(p, TOK_COMMA));
@@ -966,10 +974,14 @@ static void parse_switch_cases(Parser *p, Stmt *s) {
                 advance(p);
                 if (!check(p, TOK_RPAREN)) {
                     do {
+                        bool is_ref = match(p, TOK_AMP);
                         const Token *b = peek(p);
                         if (expect(p, TOK_IDENT, "binding name")) {
+                            size_t ref_cap = sc.binding_cap;
                             sc.bindings = (char **)arena_da_grow(p->arena, sc.bindings, sc.binding_count, &sc.binding_cap, sizeof(char *));
+                            sc.binding_ref_kind = (int *)arena_da_grow(p->arena, sc.binding_ref_kind, sc.binding_count, &ref_cap, sizeof(int));
                             sc.bindings[sc.binding_count] = arena_strdup(p->arena, b->text);
+                            sc.binding_ref_kind[sc.binding_count] = is_ref ? 1 : 0;
                             sc.binding_count = sc.binding_count + 1;
                         }
                     } while (match(p, TOK_COMMA));
@@ -1062,10 +1074,14 @@ static Stmt *parse_choice_bind(Parser *p) {
     expect(p, TOK_LPAREN, "'(' after variant name");
     if (!check(p, TOK_RPAREN)) {
         do {
+            bool is_ref = match(p, TOK_AMP);
             const Token *b = peek(p);
             if (expect(p, TOK_IDENT, "binding name")) {
+                size_t ref_cap = s->bind_case.binding_cap;
                 s->bind_case.bindings = (char **)arena_da_grow(p->arena, s->bind_case.bindings, s->bind_case.binding_count, &s->bind_case.binding_cap, sizeof(char *));
+                s->bind_case.binding_ref_kind = (int *)arena_da_grow(p->arena, s->bind_case.binding_ref_kind, s->bind_case.binding_count, &ref_cap, sizeof(int));
                 s->bind_case.bindings[s->bind_case.binding_count] = arena_strdup(p->arena, b->text);
+                s->bind_case.binding_ref_kind[s->bind_case.binding_count] = is_ref ? 1 : 0;
                 s->bind_case.binding_count = s->bind_case.binding_count + 1;
             }
         } while (match(p, TOK_COMMA));

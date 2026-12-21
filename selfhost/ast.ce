@@ -273,6 +273,7 @@ compact struct SwitchCase {
     char *choice_name;
     char *variant_name;
     char **bindings;
+    int *binding_ref_kind;
     size_t binding_count;
     size_t binding_cap;
 

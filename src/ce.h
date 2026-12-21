@@ -350,6 +350,7 @@ typedef struct {
     char *choice_name;   /* optional qualifier */
     char *variant_name;
     char **bindings;
+    int *binding_ref_kind; /* 0 = value, 1 = &field (scalar/struct ptr), 2 = field (array decay ptr) */
     size_t binding_count;
     size_t binding_cap;
     /* Resolved during typecheck for codegen: */

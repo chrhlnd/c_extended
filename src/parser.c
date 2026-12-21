@@ -974,9 +974,13 @@ static void parse_switch_cases(Parser *p, SwitchCase **out_cases, size_t *out_co
                 if (match(p, TOK_LPAREN)) {
                     if (!check(p, TOK_RPAREN)) {
                         do {
+                            bool is_ref = match(p, TOK_AMP);
                             const Token *b = peek(p);
                             if (expect(p, TOK_IDENT, "binding name")) {
+                                size_t ref_cnt = sc.binding_count;
+                                size_t ref_cap = sc.binding_cap;
                                 DA_PUSH(sc.bindings, sc.binding_count, sc.binding_cap, ce_strdup(b->text));
+                                DA_PUSH(sc.binding_ref_kind, ref_cnt, ref_cap, is_ref ? 1 : 0);
                             }
                         } while (match(p, TOK_COMMA));
                     }
@@ -994,9 +998,13 @@ static void parse_switch_cases(Parser *p, SwitchCase **out_cases, size_t *out_co
                 if (match(p, TOK_LPAREN)) {
                     if (!check(p, TOK_RPAREN)) {
                         do {
+                            bool is_ref = match(p, TOK_AMP);
                             const Token *b = peek(p);
                             if (expect(p, TOK_IDENT, "binding name")) {
+                                size_t ref_cnt = sc.binding_count;
+                                size_t ref_cap = sc.binding_cap;
                                 DA_PUSH(sc.bindings, sc.binding_count, sc.binding_cap, ce_strdup(b->text));
+                                DA_PUSH(sc.binding_ref_kind, ref_cnt, ref_cap, is_ref ? 1 : 0);
                             }
                         } while (match(p, TOK_COMMA));
                     }
@@ -1009,9 +1017,13 @@ static void parse_switch_cases(Parser *p, SwitchCase **out_cases, size_t *out_co
                 advance(p); /* ( */
                 if (!check(p, TOK_RPAREN)) {
                     do {
+                        bool is_ref = match(p, TOK_AMP);
                         const Token *b = peek(p);
                         if (expect(p, TOK_IDENT, "binding name")) {
+                            size_t ref_cnt = sc.binding_count;
+                            size_t ref_cap = sc.binding_cap;
                             DA_PUSH(sc.bindings, sc.binding_count, sc.binding_cap, ce_strdup(b->text));
+                            DA_PUSH(sc.binding_ref_kind, ref_cnt, ref_cap, is_ref ? 1 : 0);
                         }
                     } while (match(p, TOK_COMMA));
                 }
@@ -1100,12 +1112,16 @@ static Stmt *parse_choice_bind(Parser *p) {
     expect(p, TOK_LPAREN, "'(' after variant name");
     if (!check(p, TOK_RPAREN)) {
         do {
+            bool is_ref = match(p, TOK_AMP);
             const Token *b = peek(p);
             if (expect(p, TOK_IDENT, "binding name")) {
+                size_t ref_cnt = s->u.choice_bind.bind_case.binding_count;
+                size_t ref_cap = s->u.choice_bind.bind_case.binding_cap;
                 DA_PUSH(s->u.choice_bind.bind_case.bindings,
                         s->u.choice_bind.bind_case.binding_count,
                         s->u.choice_bind.bind_case.binding_cap,
                         ce_strdup(b->text));
+                DA_PUSH(s->u.choice_bind.bind_case.binding_ref_kind, ref_cnt, ref_cap, is_ref ? 1 : 0);
             }
         } while (match(p, TOK_COMMA));
     }

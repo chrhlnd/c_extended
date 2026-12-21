@@ -779,8 +779,10 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
                             fprintf(cg->out, "%s = __ce_bind_%d.as.%s.%s;\n",
                                     sc->bindings[b], tid, sc->variant_name, sc->binding_field_names[b]);
                         } else {
+                            int rk = sc->binding_ref_kind ? sc->binding_ref_kind[b] : 0;
                             emit_type_and_name(cg, sc->binding_types[b], sc->bindings[b]);
-                            fprintf(cg->out, " = __ce_bind_%d.as.%s.%s;\n",
+                            fprintf(cg->out, " = %s__ce_bind_%d.as.%s.%s;\n",
+                                    (rk == 1) ? "&" : "",
                                     tid, sc->variant_name, sc->binding_field_names[b]);
                             emit_indent(cg);
                             fprintf(cg->out, "(void)%s;\n", sc->bindings[b]);
@@ -935,8 +937,10 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
                     fprintf(cg->out, "%s = __ce_bind_%d.as.%s.%s;\n",
                             bc->bindings[b], tid, bc->variant_name, bc->binding_field_names[b]);
                 } else {
+                    int rk = bc->binding_ref_kind ? bc->binding_ref_kind[b] : 0;
                     emit_type_and_name(cg, bc->binding_types[b], bc->bindings[b]);
-                    fprintf(cg->out, " = __ce_bind_%d.as.%s.%s;\n",
+                    fprintf(cg->out, " = %s__ce_bind_%d.as.%s.%s;\n",
+                            (rk == 1) ? "&" : "",
                             tid, bc->variant_name, bc->binding_field_names[b]);
                     emit_indent(cg);
                     fprintf(cg->out, "(void)%s;\n", bc->bindings[b]);
@@ -978,9 +982,11 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
                     DA_PUSH(cg->ctrls, cg->ctrl_count, cg->ctrl_cap, ctrl);
 
                     for (size_t b = 0; b < sc->binding_count; b++) {
+                        int rk = sc->binding_ref_kind ? sc->binding_ref_kind[b] : 0;
                         emit_indent(cg);
                         emit_type_and_name(cg, sc->binding_types[b], sc->bindings[b]);
-                        fprintf(cg->out, " = __ce_sw_%d.as.%s.%s;\n",
+                        fprintf(cg->out, " = %s__ce_sw_%d.as.%s.%s;\n",
+                                (rk == 1) ? "&" : "",
                                 tid, sc->variant_name, sc->binding_field_names[b]);
                         emit_indent(cg);
                         fprintf(cg->out, "(void)%s;\n", sc->bindings[b]);
