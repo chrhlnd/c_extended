@@ -445,7 +445,7 @@ struct Stmt {
         struct {
             Expr *expr; /* may be NULL */
             bool defer_first; /* defer return <expr>; */
-            char *with_alias; /* optional: return Variant { ... } with (alias) { ... }; */
+            char *with_alias; /* optional internal alias ("__ce_with") for: return Variant { ... } { ... }; */
             Stmt *with_body;  /* STMT_BLOCK */
         } ret_s;
         struct {
