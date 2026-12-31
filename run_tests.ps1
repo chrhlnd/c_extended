@@ -416,6 +416,50 @@ if ($wildOk) {
     $failed++
 }
 
+# Non-linear struct <State> typestate & union substate test (issue #39)
+$nlStateDir = "build/nl_state_test"
+New-Item -ItemType Directory -Force -Path $nlStateDir | Out-Null
+$nlStateCe = "$nlStateDir/nl_state.ce"
+$nlStateExe = "$nlStateDir/nl_state.exe"
+@"
+#include <stdio.h>
+extern int printf(const char *fmt, ...);
+
+struct Job<Idle, Running, Done> {
+    int id;
+};
+
+int job_id(Job<?S> j) { return j.id; }
+Job<Running> job_start(Job<Idle> j) { return Job<Running> { .id = j.id + 1 }; }
+Job<Done> job_finish(Job<Running> j) { return Job<Done> { .id = j.id + 10 }; }
+
+int main(void) {
+    Job<Idle> a = Job { .id = 1 };
+    Job<Running> b = job_start(a);
+    Job<Done> c = job_finish(b);
+    Job<Idle | Running> u = a;
+    if (c.id > 0) { u = b; }
+    printf("%d,%d,%d\n", job_id(a), job_id(c), job_id(u));
+    return 0;
+}
+"@ | Set-Content -Path $nlStateCe -Encoding ASCII
+
+$nlStateOk = $true
+& $CeExe build $nlStateCe -o $nlStateExe --no-cache
+if ($LASTEXITCODE -ne 0) { $nlStateOk = $false }
+$nlStateOut = if ($nlStateOk) { (& ".\$nlStateExe" | Out-String).Trim() } else { "" }
+if ($nlStateOut -ne "1,12,2") { $nlStateOk = $false }
+
+Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $nlStateDir
+Remove-Item -Force -ErrorAction SilentlyContinue ".ce_tmp/nl_state.*"
+if ($nlStateOk) {
+    Write-Host "[PASS] non-linear struct <State> typestate & union substate (issue #39)" -ForegroundColor Green
+    $passed++
+} else {
+    Write-Host "[FAIL] non-linear struct <State> typestate & union substate (issue #39)" -ForegroundColor Red
+    $failed++
+}
+
 Write-Host "`n=== Negative Static Checker Tests (must reject with expected diagnostic) ===" -ForegroundColor Cyan
 $negTests = @(
     @{ File = "tests/err_leak_return.ce";          Expect = "leaked at return" },
@@ -513,7 +557,8 @@ $negTests = @(
     @{ File = "tests/err_list_ptr_push_linear.ce";         Expect = "cannot use '&list' in-place push on a linear '[..]T' list" },
     @{ File = "tests/err_state_switch_non_exhaustive.ce";  Expect = "non-exhaustive switch on 'Pipe': missing state(s) <Closed>" },
     @{ File = "tests/err_choice_ref_linear.ce";            Expect = "cannot bind linear or borrowed field 'Ok.h' with '&'" },
-    @{ File = "tests/err_redundant_boundary.ce";           Expect = "redundant 'boundary' on function 'bad_boundary'" }
+    @{ File = "tests/err_redundant_boundary.ce";           Expect = "redundant 'boundary' on function 'bad_boundary'" },
+    @{ File = "tests/err_non_linear_wrong_state.ce";       Expect = "wrong typestate for 'j' in call to 'need_run': expected Job<Running>, got Job<Idle>" }
 )
 
 $ErrorActionPreference = "Continue"

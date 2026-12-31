@@ -731,7 +731,16 @@ static void verify_states_match(Checker *c, FlowState *a, const FlowState *b,
     /* Pass 2: check linear states and propagate max owner version */
     for (size_t i = 0; i < n; i++) {
         VarSlot *v = &c->vars[i];
-        if (v->scope_depth < 0 || !v->is_linear || v->is_borrowed) continue;
+        if (v->scope_depth < 0 || v->is_borrowed) continue;
+        if (!v->is_linear) {
+            if (is_union_state_mask(v->declared_mask) &&
+                a->slots[i].state_mask != b->slots[i].state_mask &&
+                (a->slots[i].state_mask & ~v->declared_mask) == 0 &&
+                (b->slots[i].state_mask & ~v->declared_mask) == 0) {
+                a->slots[i].state_mask = a->slots[i].state_mask | b->slots[i].state_mask;
+            }
+            continue;
+        }
         SlotState sa = a->slots[i];
         SlotState sb = b->slots[i];
         if (sa.status != sb.status) {
@@ -1351,6 +1360,31 @@ static void consume_val(Checker *c, const ExprVal *val, FlowState *fs,
     }
 }
 
+static void check_non_linear_state(Checker *c, const ExprVal *val, const FlowState *fs,
+                                   uint64_t expected_mask, const TypeSym *expected_ts,
+                                   int line, const char *what) {
+    if (expected_mask == 0 || !expected_ts) return;
+    if (val->tsym != expected_ts) return;
+    uint64_t got_mask = val->state_mask;
+    const char *vname = NULL;
+    if (val->var_idx >= 0 && (size_t)val->var_idx < fs->count) {
+        vname = c->vars[val->var_idx].name;
+        if (got_mask == 0) got_mask = fs->slots[val->var_idx].state_mask;
+    }
+    if (got_mask != 0 && (got_mask & ~expected_mask) != 0) {
+        char got[128], exp[128];
+        format_state_mask(c, expected_ts, got_mask, got, sizeof(got));
+        format_state_mask(c, expected_ts, expected_mask, exp, sizeof(exp));
+        if (vname) {
+            check_error(c, line, "wrong typestate for '%s' in %s: expected %s<%s>, got %s<%s>",
+                        vname, what, expected_ts->name, exp, expected_ts->name, got);
+        } else {
+            check_error(c, line, "wrong typestate in %s: expected %s<%s>, got %s<%s>",
+                        what, expected_ts->name, exp, expected_ts->name, got);
+        }
+    }
+}
+
 static SliceBound eval_slice_bound(Checker *c, const Expr *e) {
     SliceBound b = {0};
     if (!e) return b;
@@ -1725,6 +1759,8 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                     } else {
                         res.state_mask = st.state_mask;
                     }
+                } else {
+                    res.state_mask = fs->slots[idx].state_mask;
                 }
             } else {
                 GlobalSym *gs = find_global(c, e->u.lit);
@@ -1974,6 +2010,11 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                 if (!e->u.assign.borrow_owner) {
                     slot_clear_borrow_owners(&fs->slots[lhs_idx]);
                 }
+            } else if (lhs_idx >= 0 && c->vars[lhs_idx].declared_mask != 0) {
+                VarSlot *v = &c->vars[lhs_idx];
+                check_non_linear_state(c, &rv, fs, v->declared_mask, v->tsym, e->line, "assignment");
+                maybe_annotate_state_wrap(e->u.assign.rhs, v->tsym, v->type, v->declared_mask, rv.state_mask, rv.type);
+                fs->slots[lhs_idx].state_mask = rv.state_mask ? rv.state_mask : v->declared_mask;
             }
             return res;
         }
@@ -2700,6 +2741,11 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                             consume_val(c, &av, fs, pmask, pts, e->line, what);
                             maybe_annotate_state_wrap(e->u.call.args[i], pts, pd->type, pmask, av.state_mask, av.type);
                         }
+                    } else if (pmask != 0) {
+                        char what[128];
+                        snprintf(what, sizeof(what), "call to '%s'", fname);
+                        check_non_linear_state(c, &av, fs, pmask, pts, e->line, what);
+                        maybe_annotate_state_wrap(e->u.call.args[i], pts, pd->type, pmask, av.state_mask, av.type);
                     }
                 } else if (av.is_linear) {
                     consume_val(c, &av, fs, 0, NULL, e->line, fname);
@@ -2992,7 +3038,9 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                 res.type = e->u.struct_lit.type;
                 res.tsym = ts;
                 res.is_linear = struct_is_lin;
-                res.state_mask = resolve_state_mask(c, e->u.struct_lit.type, ts, e->line);
+                res.state_mask = e->u.struct_lit.type->has_state_args
+                    ? resolve_state_mask(c, e->u.struct_lit.type, ts, e->line)
+                    : 0;
             } else {
                 res.is_cloned = has_cloned;
             }
@@ -4046,6 +4094,10 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
                     maybe_annotate_state_wrap(s->u.var_decl.init, ts, ty, dmask, iv.state_mask, iv.type);
                     init_st = VSTATE_LIVE;
                     init_mask = iv.state_mask ? iv.state_mask : dmask;
+                } else if (dmask != 0) {
+                    check_non_linear_state(c, &iv, fs, dmask, ts, s->line, "variable initialization");
+                    maybe_annotate_state_wrap(s->u.var_decl.init, ts, ty, dmask, iv.state_mask, iv.type);
+                    init_mask = iv.state_mask ? iv.state_mask : dmask;
                 }
                 if (init->kind == EXPR_STRUCT_LIT && !init->u.struct_lit.type &&
                     ts && ts->kind == TSYM_STRUCT && ts->decl) {
@@ -4490,6 +4542,9 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
                 uint64_t ret_mask = resolve_state_mask(c, ret_tr, ret_ts, c->cur_func->line);
                 if (is_type_linear(c, ret_tr, c->cur_func->u.func_d.returns_linear) || rv.is_linear) {
                     consume_val(c, &rv, fs, ret_mask, ret_ts, s->line, "return");
+                    maybe_annotate_state_wrap(s->u.ret_s.expr, ret_ts, ret_tr, ret_mask, rv.state_mask, rv.type);
+                } else if (ret_mask != 0) {
+                    check_non_linear_state(c, &rv, fs, ret_mask, ret_ts, s->line, "return");
                     maybe_annotate_state_wrap(s->u.ret_s.expr, ret_ts, ret_tr, ret_mask, rv.state_mask, rv.type);
                 }
                 if (s->u.ret_s.with_alias) {

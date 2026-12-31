@@ -1,0 +1,12 @@
+struct Job<Idle, Running> {
+    int id;
+};
+
+int need_run(Job<Running> j) {
+    return j.id;
+}
+
+int main(void) {
+    Job<Idle> j = Job { .id = 1 };
+    return need_run(j);
+}
