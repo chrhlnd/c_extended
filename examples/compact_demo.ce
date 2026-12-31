@@ -48,7 +48,7 @@ compact choice CompactEvent {
     Miss {};
 };
 
-boundary int main(void) {
+int main(void) {
     int dummy = 77;
 
     /* Positional initializer on compact struct -> expanded to designated by ce */

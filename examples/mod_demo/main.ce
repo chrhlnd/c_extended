@@ -7,7 +7,7 @@ extern int printf(const char *fmt, ...);
 
 static char g_buf[512];
 
-boundary int main(void) {
+int main(void) {
     linear Arena<External> a = arena_from_buffer(g_buf, sizeof(g_buf));
     defer arena_release(a);
 

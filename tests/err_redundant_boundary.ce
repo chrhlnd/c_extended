@@ -1,0 +1,13 @@
+extern choice {
+    None {};
+    Changed {};
+}
+handle_event(void);
+
+/* ERROR: redundant 'boundary' - handle_event returns plain value choice, not linear choice */
+boundary int bad_boundary(void) {
+    switch (handle_event()) {
+        case None:    return 0;
+        case Changed: return 1;
+    }
+}

@@ -194,7 +194,7 @@ boundary int run_session(int listen_fd, int client_fd, int fail_write, const []c
     return ok ? 0 : -1;
 }
 
-boundary int main(void) {
+int main(void) {
     printf("--- Case 1: Split Readable + Writeable streams ---\n");
     int rc1 = run_session(10, 11, 0, span_str("Hello, Higher RAII!"));
 

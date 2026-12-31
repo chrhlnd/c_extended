@@ -244,7 +244,7 @@ boundary int test_defer_return(int fail_step) {
     return 0;
 }
 
-boundary int main(void) {
+int main(void) {
     printf("--- Early return (fail_at=2) ---\n");
     int r1 = test_early_return(2);
 

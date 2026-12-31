@@ -98,7 +98,7 @@ retry:
     return sum + tries; /* (0+1+3) + 3 = 7 */
 }
 
-boundary int main(void) {
+int main(void) {
     int v1 = test_c99_ops_and_multidecl();
     int v2 = test_dowhile_and_nested_switch();
     int v3 = test_for_continue_and_goto();

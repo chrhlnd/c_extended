@@ -1,12 +1,12 @@
-extern choice {
+extern linear choice {
     Ok {};
     Err { int code; };
 }
 fallible_op(void);
 
-/* ERROR: calls fallible_op (choice) but returns plain int without 'boundary' */
+/* ERROR: calls fallible_op (linear choice) but returns plain int without 'boundary' */
 int bad_flatten(void) {
-    fallible_op.Result r = fallible_op();
+    linear fallible_op.Result r = fallible_op();
     switch (r) {
         case Ok:
             return 0;

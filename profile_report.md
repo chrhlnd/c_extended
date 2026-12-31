@@ -135,3 +135,20 @@ Added same-call borrow+consume aliasing check (`v0.2.5`) and opt-in `compact` st
 | **C. Full `ce build -O2`** | 3,562.59 ms | **3,537.21 ms (-0.7%)** | **3,467.03 ms (-2.7%)** | CE faster than C11 end-to-end |
 | **D. `--check-only` `main.ce` (15 runs, median)** | 41.10 ms (min 39.91) | 42.09 ms (min 40.78) | **40.62 ms (min 39.33)** | Linear scaling (~6.6–6.9 ms/kLOC vs 6.5 ms/kLOC) |
 | **D. `--check-only` Peak RSS** | 10,156 KB (+179 KB) | **14,475 KB (+51 KB)** | 14,484 KB | `compact` AST absorbed +209 LOC with only +51 KB RSS |
+
+---
+
+## 8. `v0.2.35` Profile Run (After Linear-Only `boundary` & Redundant `boundary` Check, Issue #36)
+
+Restricted `boundary` enforcement to `linear choice`-returning functions and added an error on redundant `boundary` annotations. The self-hosted compiler workload grew to **10,738 lines** (+75.7% over `v0.2.6`).
+
+| Metric | C11 (`v0.2.35`) | CE checked (`v0.2.35`) | CE unchecked (`v0.2.35`) | Delta vs C11 / Notes |
+| :--- | ---: | ---: | ---: | :--- |
+| **Source Size** | 10,711 lines (468.0 KB) | 10,738 lines (476.6 KB) | — | +27 lines (+0.3%) |
+| **Stripped Binary (`-O2`)** | 228,878 B (223.5 KB) | **245,262 B (239.5 KB)** | 245,262 B (239.5 KB) | +7.2% vs C11; **0 B** bounds-check delta |
+| **A. Frontend `main.ce` (15 runs, median)** | 69.71 ms (min 67.00) | **67.88 ms** (min 65.81) | 68.13 ms (min 65.10) | CE **-2.6% faster** (6.32 ms/kLOC vs 7.33 in `v0.2.6`) |
+| **A. Frontend Peak RSS / Commit** | **17,659 / 16,460 KB** | 26,380 / 24,997 KB | 26,385 / 24,998 KB | CE/C11 RSS ratio **1.49×** |
+| **B. All 8 modules individually (sum of medians)** | **324.19 ms** | 342.45 ms (+5.6%) | 345.93 ms (+6.7%) | Max RSS: 17.8 MB vs 36.8 MB |
+| **C. Full `ce build -O2` (3 runs, median)** | 5,805.59 ms (min 33.28) | 335.16 ms (min 34.02) | 340.44 ms (min 33.78) | Skewed by shared `.ce_tmp` cache (no `--no-cache`) |
+| **D. `--check-only` `main.ce` (15 runs, median)** | 55.78 ms (min 53.36) | **54.66 ms** (min 51.77) | 57.78 ms (min 52.46) | CE **-2.0% faster** (5.09 ms/kLOC vs 6.89 in `v0.2.6`) |
+| **D. `--check-only` Peak RSS** | **17,605 KB** | 26,381 KB | 26,386 KB | Codegen delta: 13.93 ms (C11) / 13.22 ms (CE) |

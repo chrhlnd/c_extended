@@ -191,7 +191,7 @@ boundary int test_pure_consume_return(bool fail_p2) {
     return (fmt == 42) ? 0 : 1;
 }
 
-boundary int main(void) {
+int main(void) {
     printf("--- 1. Happy path + 3-variant loop (continue + break) ---\n");
     int r1 = run_app(false);
 

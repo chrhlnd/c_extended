@@ -208,7 +208,7 @@ import "cy_a.ce";
 
 extern int printf(const char *fmt, ...);
 
-boundary int main(void) {
+int main(void) {
     printf("%d\n", cy_a());
     return 0;
 }
@@ -258,7 +258,7 @@ linear RcBox rc_box_make(void) {
     return RcBox { .payload = &rc_shared };
 }
 
-boundary int main(void) {
+int main(void) {
     rc_shared = 41;
     linear RcBox box = rc_box_make();
     printf("%d\n", *(box.payload) + rc_helper());
@@ -329,7 +329,7 @@ static void lo_drop(linear Allocator a) {
     forget(a);
 }
 
-boundary int main(void) {
+int main(void) {
     linear Allocator a = Allocator { .ctx = NULL, .grow = lo_grow, .free = lo_free };
     MeshBuilder mb = { 0 };
     Vertex3D v = Vertex3D { .px = 1.0f, .py = 2.0f, .pz = 3.0f };
@@ -458,7 +458,8 @@ $negTests = @(
     @{ File = "tests/err_list_linear_elem_owner_dies.ce";  Expect = "cannot consume 'a2' while dependent linear variable 'xs1' is still live" },
     @{ File = "tests/err_list_ptr_push_linear.ce";         Expect = "cannot use '&list' in-place push on a linear '[..]T' list" },
     @{ File = "tests/err_state_switch_non_exhaustive.ce";  Expect = "non-exhaustive switch on 'Pipe': missing state(s) <Closed>" },
-    @{ File = "tests/err_choice_ref_linear.ce";            Expect = "cannot bind linear or borrowed field 'Ok.h' with '&'" }
+    @{ File = "tests/err_choice_ref_linear.ce";            Expect = "cannot bind linear or borrowed field 'Ok.h' with '&'" },
+    @{ File = "tests/err_redundant_boundary.ce";           Expect = "redundant 'boundary' on function 'bad_boundary'" }
 )
 
 $ErrorActionPreference = "Continue"

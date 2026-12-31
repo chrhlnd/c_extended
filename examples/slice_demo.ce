@@ -55,7 +55,7 @@ uint32_t sum_both(const []uint16_t a, const []uint16_t b) {
 
 static char g_buf[32];
 
-boundary int main(void) {
+int main(void) {
     const []char greeting = span_str("Hello, slices & strings!");
     printf("Full (%zu bytes): ", greeting.len);
     print_str(greeting);

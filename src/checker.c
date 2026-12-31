@@ -2089,7 +2089,7 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                     res.borrow_var_name = c->vars[av.var_idx].name;
                 }
                 if (elem_owner >= 0) expr_set_list_elem_owner(c, &res, fs, elem_owner, e->line);
-                c->called_choice_fn = true;
+                if (res.is_linear) c->called_choice_fn = true;
                 return res;
             }
             if (strcmp(fname, "list_move") == 0) {
@@ -2221,7 +2221,7 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                     res.borrow_owner_slot = av.var_idx;
                     res.borrow_var_name = c->vars[av.var_idx].name;
                 }
-                c->called_choice_fn = true;
+                if (res.is_linear) c->called_choice_fn = true;
                 return res;
             }
             if (strcmp(fname, "list_release_with") == 0) {
@@ -2340,7 +2340,7 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                     res.borrow_var_name = c->vars[av.var_idx].name;
                 }
                 if (rsv_elem_owner >= 0) expr_set_list_elem_owner(c, &res, fs, rsv_elem_owner, e->line);
-                c->called_choice_fn = true;
+                if (res.is_linear) c->called_choice_fn = true;
                 return res;
             }
             if (strcmp(fname, "list_try_compact") == 0) {
@@ -2731,10 +2731,10 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
 
             res.type = fd->u.func_d.ret_type;
             res.tsym = find_type(c, fd->u.func_d.ret_type->base_name);
-            if (res.tsym && res.tsym->kind == TSYM_CHOICE) {
+            res.is_linear = is_type_linear(c, fd->u.func_d.ret_type, fd->u.func_d.returns_linear);
+            if (res.tsym && res.tsym->kind == TSYM_CHOICE && res.is_linear) {
                 c->called_choice_fn = true;
             }
-            res.is_linear = is_type_linear(c, fd->u.func_d.ret_type, fd->u.func_d.returns_linear);
             res.state_mask = subst_state_mask(
                 resolve_state_mask(c, fd->u.func_d.ret_type, res.tsym, fd->line),
                 &call_subst);
@@ -4682,9 +4682,13 @@ static void check_function(Checker *c, Decl *fd) {
         TypeSym *ret_ts = find_type(c, fd->u.func_d.ret_type->base_name);
         if (!ret_ts || ret_ts->kind != TSYM_CHOICE) {
             check_error(c, fd->line,
-                        "function '%s' calls a choice-returning function and must return a choice or be marked 'boundary'",
+                        "function '%s' calls a linear choice-returning function and must return a choice or be marked 'boundary'",
                         fd->u.func_d.name);
         }
+    } else if (!c->called_choice_fn && fd->u.func_d.is_boundary) {
+        check_error(c, fd->line,
+                    "redundant 'boundary' on function '%s' (does not call any linear choice-returning function)",
+                    fd->u.func_d.name);
     }
     flow_free(&fs);
 }
