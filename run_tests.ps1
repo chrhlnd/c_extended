@@ -362,6 +362,60 @@ if ($loOk) {
     $failed++
 }
 
+# Multiple '_' wildcard bindings in a single choice case / choice_bind (issue #38)
+$wildDir = "build/wildcard_test"
+New-Item -ItemType Directory -Force -Path $wildDir | Out-Null
+$wildCe = "$wildDir/wild.ce"
+$wildExe = "$wildDir/wild.exe"
+@"
+#include <stdio.h>
+extern int printf(const char *fmt, ...);
+
+choice WildRes {
+    Pair { int a; int b; };
+    None {};
+};
+
+WildRes wild_make(int flag) {
+    if (flag) return Pair { .a = 1, .b = 2 };
+    return None {};
+}
+
+int main(void) {
+    int ok = 0;
+    switch (wild_make(1)) {
+        case Pair(_, _): ok += 1; break;
+        case None:       return 1;
+    }
+    Pair(_, _) = wild_make(1) else {
+        case None: return 2;
+    };
+    ok += 1;
+    None() = wild_make(0) else {
+        case Pair(_, _): return 3;
+    };
+    ok += 1;
+    printf("%d\n", ok);
+    return (ok == 3) ? 0 : 1;
+}
+"@ | Set-Content -Path $wildCe -Encoding ASCII
+
+$wildOk = $true
+& $CeExe build $wildCe -o $wildExe --no-cache
+if ($LASTEXITCODE -ne 0) { $wildOk = $false }
+$wildOut = if ($wildOk) { (& ".\$wildExe" | Out-String).Trim() } else { "" }
+if ($wildOut -ne "3") { $wildOk = $false }
+
+Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $wildDir
+Remove-Item -Force -ErrorAction SilentlyContinue ".ce_tmp/wild.*"
+if ($wildOk) {
+    Write-Host "[PASS] multiple '_' wildcard bindings in choice case / bind (issue #38)" -ForegroundColor Green
+    $passed++
+} else {
+    Write-Host "[FAIL] multiple '_' wildcard bindings in choice case / bind (issue #38)" -ForegroundColor Red
+    $failed++
+}
+
 Write-Host "`n=== Negative Static Checker Tests (must reject with expected diagnostic) ===" -ForegroundColor Cyan
 $negTests = @(
     @{ File = "tests/err_leak_return.ce";          Expect = "leaked at return" },

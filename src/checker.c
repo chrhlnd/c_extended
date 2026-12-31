@@ -3298,6 +3298,7 @@ static void check_choice_switch(Checker *c, Stmt *s, ExprVal *sv, FlowState *fs)
                             resolve_state_mask(c, bty, fts, fd->line),
                             &sv->subst);
                         bool flin = is_type_linear(c, bty, false);
+                        if (strcmp(sc->bindings[b], "_") == 0 && !flin) continue;
                         int bidx = add_var_slot(c, &cstate, sc->bindings[b], bty, flin, false,
                                                 fmask, VSTATE_LIVE, fmask, sc->line);
                         if (expr_has_any_borrow_owner(sv) && (flin || fd->is_borrow)) {
@@ -3840,6 +3841,10 @@ static void check_choice_bind(Checker *c, Stmt *s, FlowState *fs) {
                             bty->pointer_depth++;
                         }
                         sc->binding_types[b] = bty;
+                        if (strcmp(sc->bindings[b], "_") == 0 && !is_type_linear(c, bty, false)) {
+                            sc->binding_is_reassign[b] = false;
+                            continue;
+                        }
                         if (is_ref) {
                             add_var_slot(c, &cstate, sc->bindings[b], bty, false, false, 0, VSTATE_LIVE, 0, sc->line);
                             sc->binding_is_reassign[b] = false;
@@ -3898,6 +3903,10 @@ static void check_choice_bind(Checker *c, Stmt *s, FlowState *fs) {
         int list_elem_owner = is_list_choice ? expr_get_list_elem_owner(c, &sv) : -1;
         for (size_t b = 0; b < happy_vd->field_count; b++) {
             FieldDecl *fd = &happy_vd->fields[b];
+            if (strcmp(bc->bindings[b], "_") == 0 && !is_type_linear(c, bc->binding_types[b], false)) {
+                bc->binding_is_reassign[b] = false;
+                continue;
+            }
             if (bc->binding_ref_kind && bc->binding_ref_kind[b] != 0) {
                 add_var_slot(c, fs, bc->bindings[b], bc->binding_types[b], false, false, 0, VSTATE_LIVE, 0, bc->line);
                 bc->binding_is_reassign[b] = false;

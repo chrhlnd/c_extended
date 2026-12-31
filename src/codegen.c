@@ -774,6 +774,7 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
                     cg->scope_depth++;
                     uint64_t saved_mask = cg->defer_active_mask;
                     for (size_t b = 0; b < sc->binding_count; b++) {
+                        if (strcmp(sc->bindings[b], "_") == 0) continue;
                         emit_indent(cg);
                         if (sc->binding_is_reassign && sc->binding_is_reassign[b]) {
                             fprintf(cg->out, "%s = __ce_bind_%d.as.%s.%s;\n",
@@ -932,6 +933,7 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
             }
 
             for (size_t b = 0; b < bc->binding_count; b++) {
+                if (strcmp(bc->bindings[b], "_") == 0) continue;
                 emit_indent(cg);
                 if (bc->binding_is_reassign && bc->binding_is_reassign[b]) {
                     fprintf(cg->out, "%s = __ce_bind_%d.as.%s.%s;\n",
@@ -982,6 +984,7 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
                     DA_PUSH(cg->ctrls, cg->ctrl_count, cg->ctrl_cap, ctrl);
 
                     for (size_t b = 0; b < sc->binding_count; b++) {
+                        if (strcmp(sc->bindings[b], "_") == 0) continue;
                         int rk = sc->binding_ref_kind ? sc->binding_ref_kind[b] : 0;
                         emit_indent(cg);
                         emit_type_and_name(cg, sc->binding_types[b], sc->bindings[b]);
