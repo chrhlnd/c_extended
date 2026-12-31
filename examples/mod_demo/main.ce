@@ -7,7 +7,7 @@ extern int printf(const char *fmt, ...);
 
 static char g_buf[512];
 
-int main(void) {
+boundary int main(void) {
     linear Arena<External> a = arena_from_buffer(g_buf, sizeof(g_buf));
     defer arena_release(a);
 
@@ -16,5 +16,16 @@ int main(void) {
 
     blk[0] = 'X';
     printf("[main.ce] allocated block of %zu bytes\n", blk.len);
-    return (blk.len == 128 && blk[0] == 'X') ? 0 : 1;
+
+    Ok(owned) = arena_create(256) else {
+        case Oom:
+            return 1;
+    };
+    defer arena_destroy(owned);
+
+    []char oblk = borrow(owned) arena_alloc(owned, 64);
+    if (oblk.len == 0) return 1;
+    oblk[0] = 'Y';
+    printf("[main.ce] allocated owned block of %zu bytes\n", oblk.len);
+    return (blk.len == 128 && blk[0] == 'X' && oblk.len == 64 && oblk[0] == 'Y') ? 0 : 1;
 }

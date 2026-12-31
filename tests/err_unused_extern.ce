@@ -1,0 +1,6 @@
+extern type NOPE_TYPE;
+extern int never_called(int x);
+
+int main(void) {
+    return 0;
+}

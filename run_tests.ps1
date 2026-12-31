@@ -558,7 +558,8 @@ $negTests = @(
     @{ File = "tests/err_state_switch_non_exhaustive.ce";  Expect = "non-exhaustive switch on 'Pipe': missing state(s) <Closed>" },
     @{ File = "tests/err_choice_ref_linear.ce";            Expect = "cannot bind linear or borrowed field 'Ok.h' with '&'" },
     @{ File = "tests/err_redundant_boundary.ce";           Expect = "redundant 'boundary' on function 'bad_boundary'" },
-    @{ File = "tests/err_non_linear_wrong_state.ce";       Expect = "wrong typestate for 'j' in call to 'need_run': expected Job<Running>, got Job<Idle>" }
+    @{ File = "tests/err_non_linear_wrong_state.ce";       Expect = "wrong typestate for 'j' in call to 'need_run': expected Job<Running>, got Job<Idle>" },
+    @{ File = "tests/err_unused_extern.ce";                Expect = "unused extern function 'never_called'" }
 )
 
 $ErrorActionPreference = "Continue"

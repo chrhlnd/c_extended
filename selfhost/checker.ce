@@ -34,11 +34,13 @@ struct TypeSym {
     char **states;
     size_t state_count;
     Decl *decl;
+    bool is_used;
 };
 
 struct FuncSym {
     char *name;
     Decl *decl;
+    bool is_used;
 };
 
 struct GlobalSym {
@@ -207,6 +209,7 @@ struct Checker {
     size_t field_borrow_cap;
 
     bool called_choice_fn;
+    bool track_uses;
     int cur_func_borrow_slot;
     uint64_t check_seq;
 };
@@ -264,6 +267,7 @@ static TypeSym *find_type(Checker *c, const char *name) {
     if (!name) return NULL;
     for (size_t i = 0; i < c->type_count; i = i + 1) {
         if (strcmp(c->types[i].name, name) == 0) {
+            if (c->track_uses) c->types[i].is_used = true;
             if (c->types[i].kind == TSYM_TYPEDEF && c->types[i].decl &&
                 strcmp(c->types[i].decl->type->base_name, name) != 0) {
                 TypeSym *inner = find_type(c, c->types[i].decl->type->base_name);
@@ -278,7 +282,10 @@ static TypeSym *find_type(Checker *c, const char *name) {
 static FuncSym *find_func(Checker *c, const char *name) {
     if (!name) return NULL;
     for (size_t i = 0; i < c->func_count; i = i + 1) {
-        if (strcmp(c->funcs[i].name, name) == 0) return &c->funcs[i];
+        if (strcmp(c->funcs[i].name, name) == 0) {
+            if (c->track_uses) c->funcs[i].is_used = true;
+            return &c->funcs[i];
+        }
     }
     return NULL;
 }
@@ -1829,6 +1836,9 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                 if (gs && gs->type) {
                     res.type = gs->type;
                     res.tsym = find_type(c, gs->type->base_name);
+                } else {
+                    FuncSym *fsym = find_func(c, lit);
+                    if (fsym) fsym->is_used = true;
                 }
             }
             return res;
@@ -5057,9 +5067,52 @@ static int ce_check_with_scratch(CeArena *arena, CeArena *scratch, Program *prog
         }
     }
 
+    c.track_uses = true;
+    for (size_t i = 0; i < prog->count; i = i + 1) {
+        Decl *d = prog->decls[i];
+        if (d->is_imported) continue;
+        if (d->kind == DECL_STRUCT) {
+            for (size_t f = 0; f < d->field_count; f = f + 1) {
+                if (d->fields[f].type) find_type(&c, d->fields[f].type->base_name);
+            }
+        } else if (d->kind == DECL_CHOICE) {
+            for (size_t v = 0; v < d->variant_count; v = v + 1) {
+                for (size_t f = 0; f < d->variants[v].field_count; f = f + 1) {
+                    if (d->variants[v].fields[f].type) find_type(&c, d->variants[v].fields[f].type->base_name);
+                }
+            }
+        } else if (d->kind == DECL_TYPEDEF) {
+            if (d->type) find_type(&c, d->type->base_name);
+        } else if (d->kind == DECL_GLOBAL_VAR) {
+            if (d->type) find_type(&c, d->type->base_name);
+        } else if (d->kind == DECL_FUNC && d->body) {
+            if (d->type) find_type(&c, d->type->base_name);
+            for (size_t p = 0; p < d->param_count; p = p + 1) {
+                if (d->params[p].type) find_type(&c, d->params[p].type->base_name);
+            }
+        }
+    }
+
     for (size_t i = 0; i < prog->count; i = i + 1) {
         if (prog->decls[i]->kind == DECL_FUNC && prog->decls[i]->body) {
             check_function(&c, prog->decls[i]);
+        }
+    }
+
+    for (size_t i = 0; i < c.func_count; i = i + 1) {
+        FuncSym *fs = &c.funcs[i];
+        if (fs->decl && !fs->decl->is_imported && fs->decl->is_extern && !fs->decl->body && !fs->is_used) {
+            fprintf(stderr, "%s:%d: error: unused extern function '%s'\n",
+                    c.filename, fs->decl->line, fs->name);
+            err_done(&c, fs->decl->line);
+        }
+    }
+    for (size_t i = 0; i < c.type_count; i = i + 1) {
+        TypeSym *ts = &c.types[i];
+        if (ts->kind == TSYM_EXTERN && ts->decl && !ts->decl->is_imported && !ts->is_used) {
+            fprintf(stderr, "%s:%d: error: unused extern type '%s'\n",
+                    c.filename, ts->decl->line, ts->name);
+            err_done(&c, ts->decl->line);
         }
     }
 

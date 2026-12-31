@@ -20,11 +20,13 @@ typedef struct {
     char **states;
     size_t state_count;
     Decl *decl; /* AST node */
+    bool is_used;
 } TypeSym;
 
 typedef struct {
     char *name;
     Decl *decl; /* DECL_FUNC */
+    bool is_used;
 } FuncSym;
 
 /* =========================================================================
@@ -201,6 +203,7 @@ typedef struct {
     size_t field_borrow_cap;
 
     bool called_choice_fn;
+    bool track_uses;
     int cur_func_borrow_slot; /* slot index of param named in borrow(param) return, or -1 */
     uint64_t check_seq;       /* monotonic counter for borrow-alias use ordering */
 } Checker;
@@ -265,6 +268,7 @@ static TypeSym *find_type(Checker *c, const char *name) {
     if (!name) return NULL;
     for (size_t i = 0; i < c->type_count; i++) {
         if (strcmp(c->types[i].name, name) == 0) {
+            if (c->track_uses) c->types[i].is_used = true;
             if (c->types[i].kind == TSYM_TYPEDEF && c->types[i].decl &&
                 strcmp(c->types[i].decl->u.typedef_d.target->base_name, name) != 0) {
                 TypeSym *inner = find_type(c, c->types[i].decl->u.typedef_d.target->base_name);
@@ -279,7 +283,10 @@ static TypeSym *find_type(Checker *c, const char *name) {
 static FuncSym *find_func(Checker *c, const char *name) {
     if (!name) return NULL;
     for (size_t i = 0; i < c->func_count; i++) {
-        if (strcmp(c->funcs[i].name, name) == 0) return &c->funcs[i];
+        if (strcmp(c->funcs[i].name, name) == 0) {
+            if (c->track_uses) c->funcs[i].is_used = true;
+            return &c->funcs[i];
+        }
     }
     return NULL;
 }
@@ -1767,6 +1774,9 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                 if (gs && gs->type) {
                     res.type = gs->type;
                     res.tsym = find_type(c, gs->type->base_name);
+                } else {
+                    FuncSym *fsym = find_func(c, e->u.lit);
+                    if (fsym) fsym->is_used = true;
                 }
             }
             return res;
@@ -4893,7 +4903,7 @@ int ce_check(Program *prog) {
                 if (existing) {
                     if (d->u.func_d.body) existing->decl = d;
                 } else {
-                    FuncSym fs = { d->u.func_d.name, d };
+                    FuncSym fs = { d->u.func_d.name, d, false };
                     DA_PUSH(c.funcs, c.func_count, c.func_cap, fs);
                 }
                 break;
@@ -5081,9 +5091,50 @@ int ce_check(Program *prog) {
     }
 
     /* Pass 3: Check every function body */
+    c.track_uses = true;
+    for (size_t i = 0; i < prog->count; i++) {
+        Decl *d = prog->decls[i];
+        if (d->is_imported) continue;
+        if (d->kind == DECL_STRUCT) {
+            for (size_t f = 0; f < d->u.struct_d.field_count; f++) {
+                if (d->u.struct_d.fields[f].type) find_type(&c, d->u.struct_d.fields[f].type->base_name);
+            }
+        } else if (d->kind == DECL_CHOICE) {
+            for (size_t v = 0; v < d->u.choice_d.variant_count; v++) {
+                for (size_t f = 0; f < d->u.choice_d.variants[v].field_count; f++) {
+                    if (d->u.choice_d.variants[v].fields[f].type) {
+                        find_type(&c, d->u.choice_d.variants[v].fields[f].type->base_name);
+                    }
+                }
+            }
+        } else if (d->kind == DECL_TYPEDEF) {
+            if (d->u.typedef_d.target) find_type(&c, d->u.typedef_d.target->base_name);
+        } else if (d->kind == DECL_GLOBAL_VAR) {
+            if (d->u.var_d.type) find_type(&c, d->u.var_d.type->base_name);
+        } else if (d->kind == DECL_FUNC && d->u.func_d.body) {
+            if (d->u.func_d.ret_type) find_type(&c, d->u.func_d.ret_type->base_name);
+            for (size_t p = 0; p < d->u.func_d.param_count; p++) {
+                if (d->u.func_d.params[p].type) find_type(&c, d->u.func_d.params[p].type->base_name);
+            }
+        }
+    }
+
     for (size_t i = 0; i < prog->count; i++) {
         if (prog->decls[i]->kind == DECL_FUNC && prog->decls[i]->u.func_d.body) {
             check_function(&c, prog->decls[i]);
+        }
+    }
+
+    for (size_t i = 0; i < c.func_count; i++) {
+        FuncSym *fs = &c.funcs[i];
+        if (fs->decl && !fs->decl->is_imported && fs->decl->u.func_d.is_extern && !fs->decl->u.func_d.body && !fs->is_used) {
+            check_error(&c, fs->decl->line, "unused extern function '%s'", fs->name);
+        }
+    }
+    for (size_t i = 0; i < c.type_count; i++) {
+        TypeSym *ts = &c.types[i];
+        if (ts->kind == TSYM_EXTERN && ts->decl && !ts->decl->is_imported && !ts->is_used) {
+            check_error(&c, ts->decl->line, "unused extern type '%s'", ts->name);
         }
     }
 
