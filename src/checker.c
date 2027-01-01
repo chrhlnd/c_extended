@@ -3927,9 +3927,13 @@ static void check_choice_bind(Checker *c, Stmt *s, FlowState *fs) {
         pop_scope(c, &cstate, sc->line, "end of choice destructuring else arm");
 
         if (!cstate.terminated) {
-            check_error(c, sc->line,
-                        "else arm '%s::%s' in choice destructuring must diverge (return, break, continue, or goto)",
-                        cs->name, arm_label);
+            if (bc->binding_count == 0) {
+                verify_states_match(c, fs, &cstate, fs->count, sc->line, "choice destructuring else arm");
+            } else {
+                check_error(c, sc->line,
+                            "else arm '%s::%s' in choice destructuring must diverge (return, break, continue, or goto)",
+                            cs->name, arm_label);
+            }
         }
         flow_free(&cstate);
     }

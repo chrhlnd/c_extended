@@ -1,0 +1,27 @@
+#include <stdio.h>
+extern int printf(const char *fmt, ...);
+
+choice SaveRes {
+    Saved {};
+    IoError { int code; };
+};
+
+SaveRes save_fake(int fail) {
+    if (fail) return IoError { .code = 5 };
+    return Saved {};
+}
+
+int main(void) {
+    int logged = 0;
+    Saved() = save_fake(1) else {
+        case IoError(code):
+            logged = code;
+    };
+    Saved() = save_fake(0) else {
+        case IoError(code):
+            (void)code;
+            logged = -1;
+    };
+    printf("%d\n", logged);
+    return (logged == 5) ? 0 : 1;
+}
