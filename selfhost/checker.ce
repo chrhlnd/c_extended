@@ -4743,14 +4743,17 @@ static void check_function(Checker *c, Decl *fd) {
 
     if (!fs.terminated) check_scope_leaks(c, &fs, 0, fd->line, "end of function");
 
-    if (c->called_choice_fn && !fd->is_boundary) {
-        TypeSym *ret_ts = find_type(c, fd->type->base_name);
-        if (!ret_ts || ret_ts->kind != TSYM_CHOICE) {
-            fprintf(stderr, "%s:%d: error: function '%s' calls a linear choice-returning function and must return a choice or be marked 'boundary'\n",
-                    c->filename, fd->line, fd->name);
-            err_done(c, fd->line);
-        }
-    } else if (!c->called_choice_fn && fd->is_boundary) {
+    TypeSym *ret_ts = find_type(c, fd->type->base_name);
+    bool returns_choice = (ret_ts && ret_ts->kind == TSYM_CHOICE);
+    if (c->called_choice_fn && !fd->is_boundary && !returns_choice) {
+        fprintf(stderr, "%s:%d: error: function '%s' calls a linear choice-returning function and must return a choice or be marked 'boundary'\n",
+                c->filename, fd->line, fd->name);
+        err_done(c, fd->line);
+    } else if (fd->is_boundary && returns_choice) {
+        fprintf(stderr, "%s:%d: error: redundant 'boundary' on function '%s' (already returns a choice)\n",
+                c->filename, fd->line, fd->name);
+        err_done(c, fd->line);
+    } else if (fd->is_boundary && !c->called_choice_fn) {
         fprintf(stderr, "%s:%d: error: redundant 'boundary' on function '%s' (does not call any linear choice-returning function)\n",
                 c->filename, fd->line, fd->name);
         err_done(c, fd->line);

@@ -4752,14 +4752,17 @@ static void check_function(Checker *c, Decl *fd) {
         check_scope_leaks(c, &fs, 0, fd->line, "end of function");
     }
 
-    if (c->called_choice_fn && !fd->u.func_d.is_boundary) {
-        TypeSym *ret_ts = find_type(c, fd->u.func_d.ret_type->base_name);
-        if (!ret_ts || ret_ts->kind != TSYM_CHOICE) {
-            check_error(c, fd->line,
-                        "function '%s' calls a linear choice-returning function and must return a choice or be marked 'boundary'",
-                        fd->u.func_d.name);
-        }
-    } else if (!c->called_choice_fn && fd->u.func_d.is_boundary) {
+    TypeSym *ret_ts = find_type(c, fd->u.func_d.ret_type->base_name);
+    bool returns_choice = (ret_ts && ret_ts->kind == TSYM_CHOICE);
+    if (c->called_choice_fn && !fd->u.func_d.is_boundary && !returns_choice) {
+        check_error(c, fd->line,
+                    "function '%s' calls a linear choice-returning function and must return a choice or be marked 'boundary'",
+                    fd->u.func_d.name);
+    } else if (fd->u.func_d.is_boundary && returns_choice) {
+        check_error(c, fd->line,
+                    "redundant 'boundary' on function '%s' (already returns a choice)",
+                    fd->u.func_d.name);
+    } else if (fd->u.func_d.is_boundary && !c->called_choice_fn) {
         check_error(c, fd->line,
                     "redundant 'boundary' on function '%s' (does not call any linear choice-returning function)",
                     fd->u.func_d.name);

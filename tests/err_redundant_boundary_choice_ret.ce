@@ -1,0 +1,10 @@
+extern linear choice {
+    Ok {};
+    Err { int code; };
+}
+fallible_op(void);
+
+/* ERROR: redundant 'boundary' - function already returns a choice */
+boundary linear fallible_op.Result bad_wrapper(void) {
+    return fallible_op();
+}
