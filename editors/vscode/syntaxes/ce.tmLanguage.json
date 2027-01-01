@@ -89,7 +89,7 @@
       }
     },
     "typestate-type": {
-      "begin": "\\b([A-Z][A-Za-z0-9_]*)\\s*(<)",
+      "begin": "(?<!\\.)(?<!->)\\b([A-Z][A-Za-z0-9_]*)(<)(?=(?:(?!\\|\\|)[A-Za-z_?|\\s,])+>)",
       "beginCaptures": {
         "1": { "name": "entity.name.type.ce" },
         "2": { "name": "punctuation.definition.typeparameters.begin.ce" }
