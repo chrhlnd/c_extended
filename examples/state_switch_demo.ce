@@ -1,0 +1,77 @@
+#include <stdio.h>
+extern int printf(const char *fmt, ...);
+
+linear struct InputHandle<Ready, Armed, Closed> {
+    int id;
+    int ticks;
+};
+
+linear InputHandle<Ready> handle_new(int id) {
+    return transition((InputHandle){ .id = id, .ticks = 0 }, InputHandle<Ready>);
+}
+
+linear InputHandle<Armed> handle_arm(linear InputHandle<Ready> h) {
+    h.ticks += 1;
+    return transition(h, InputHandle<Armed>);
+}
+
+linear InputHandle<Closed> handle_fire(linear InputHandle<Armed> h) {
+    h.ticks += 10;
+    return transition(h, InputHandle<Closed>);
+}
+
+void handle_close(linear InputHandle<Ready | Armed | Closed> h) {
+    switch (h) {
+        case InputHandle<Ready> r:
+            printf("close Ready #%d (ticks=%d)\n", r.id, r.ticks);
+            forget(r);
+            break;
+        case InputHandle<Armed> a:
+            printf("close Armed #%d (ticks=%d)\n", a.id, a.ticks);
+            forget(a);
+            break;
+        case InputHandle<Closed> c:
+            printf("close Closed #%d (ticks=%d)\n", c.id, c.ticks);
+            forget(c);
+            break;
+    }
+}
+
+linear struct Holder {
+    linear InputHandle<Ready | Armed | Closed> h;
+};
+
+int main(void) {
+    linear InputHandle<Ready | Armed | Closed> h = handle_new(1);
+    defer handle_close(h);
+
+    int step = 0;
+    while (step < 3) {
+        switch (h) {
+            case InputHandle<Ready> r:
+                h = handle_arm(r);
+                break;
+            case InputHandle<Armed> a:
+                h = handle_fire(a);
+                break;
+            case InputHandle<Closed> c:
+                /* no-op / delay state: auto-rebinds c -> h */
+                break;
+        }
+        step++;
+    }
+
+    linear Holder box = { .h = handle_new(2) };
+    defer handle_close(box.h);
+    switch (box.h) {
+        case InputHandle<Ready> r:
+            box.h = handle_arm(r);
+            break;
+        case InputHandle<Armed> a:
+            break;
+        case InputHandle<Closed> c:
+            break;
+    }
+
+    return 0;
+}

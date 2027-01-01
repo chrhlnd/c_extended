@@ -108,12 +108,31 @@ switch (r) {
 ```
 
 ### 2. Choice-Propagation & `boundary`
-Any function calling a `choice`-returning function must return a `choice` itself unless explicitly marked `boundary` (e.g., `boundary int main(void)` or error-handling sinks).
+Any function calling a `linear choice`-returning function must return a `choice` itself unless explicitly marked `boundary` (e.g., `boundary int main(void)` or error-handling sinks). Redundant `boundary` annotations and plain value `choice` calls are checked statically.
 
-### 3. Typestate Polymorphism (`<?var>`) & Wildcards (`<_>`)
+### 3. Typestate Polymorphism (`<?var>`), Wildcards (`<_>`) & Runtime Typestate Unions (`<S1 | S2>`)
 - `Arena<?own>` preserves the caller's concrete state (`Owned` vs `External`) across calls without duplicating code.
-- `FileHandle<_>` accepts a linear resource in any state (useful for destructors/sinks).
-- `Socket<Unbound | Listening | Errored>` accepts a union of specific states.
+- `FileHandle<_>` accepts a linear resource in any state at **compile time** — use this for shared operations or teardown when every state behaves identically.
+- `InputHandle<Ready | Armed | Closed>` declares a **runtime typestate union** (tagged with its current state at runtime) when behavior or teardown differs per state. Exhaustively inspect and transition it with `switch`:
+
+```c
+linear InputHandle<Ready | Armed | Closed> h = handle_new(1);
+defer handle_close(h);
+
+switch (h) {
+    case InputHandle<Ready> r:
+        h = handle_arm(r);
+        break;
+    case InputHandle<Armed> a:
+        h = handle_fire(a);
+        break;
+    case InputHandle<Closed> c:
+        /* no-op: auto-rebinds c -> h on break */
+        break;
+}
+```
+
+When a case arm leaves the bound handle unconsumed (like `c` above), `ce` automatically rebinds it back into the switched variable or struct field (`box.h`) at `break`. See `examples/state_switch_demo.ce` (and `tests/state_switch_demo.ce`) for a complete runnable example including struct-field switching and per-state teardown.
 
 ### 4. Non-Consuming `borrow` Parameters, `borrow(owner)` Aliases & `clone()`
 Prefer `borrow` parameters for non-consuming operations on linear handles (allocators, GPU devices, shared read-only meshes/assets) so callers keep ownership without threading the handle back through every return value. Accessors returning pointers or slices tied to a `borrow` parameter annotate `borrow(param)` on the return type:
