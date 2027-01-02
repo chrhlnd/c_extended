@@ -1678,13 +1678,13 @@ static void handle_import(Parser *p, Program *prog, const Token *start) {
         list_push(a, &p->imported_files, arena_strdup(p->arena, full_path));
     }
 
-    char *src = ce_read_file(p->arena, full_path);
-    if (!src) {
-        fprintf(stderr, "%s:%d:%d: error: cannot open imported module '%s' (resolved '%s')\n",
-                p->filename, ptok->line, ptok->col, rel, full_path);
-        *p->err_count = *p->err_count + 1;
-        return;
-    }
+    Ok(src) = ce_read_file(p->arena, full_path) else {
+        case Error:
+            fprintf(stderr, "%s:%d:%d: error: cannot open imported module '%s' (resolved '%s')\n",
+                    p->filename, ptok->line, ptok->col, rel, full_path);
+            *p->err_count = *p->err_count + 1;
+            return;
+    };
 
     TokenList itoks = ce_lex(p->arena, src, full_path, p->err_count);
     import_chain_push(p->arena, full_path);

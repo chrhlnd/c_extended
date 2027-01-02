@@ -5,3 +5,6 @@ build/
 *.obj
 *.pdb
 *.ilk
+CLEANUP.md
+REFACTOR.md
+BIG_FUNCTIONS.md
