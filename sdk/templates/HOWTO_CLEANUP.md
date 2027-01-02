@@ -46,11 +46,18 @@ Check the file against current [`AGENTS.md`](AGENTS.md) and [`ARCHITECTURE.md`](
 
 ### 4. Commit, push, and repeat
 - Commit each clean file/batch with a descriptive `refactor:` or `style:` message and push.
-- When a pass finishes, run a fresh repo-wide scan for the next pass until no real violations remain.
+- **When cleanup feels done, restart with a fresh full scan** (not just re-running old regexes) — read through every active `.ce` file again for newly exposed or deeper drift, capture any new project-specific patterns in `CLEANUP.md`, and run another pass until a full scan finds nothing actionable.
 
-## Repo-Wide Scan Commands (PowerShell 5.1)
+## Full-File Scan & Example Patterns (PowerShell 5.1)
 
-Run these at the start of a new pass to spot drift quickly (adjust exclusions as needed):
+> **These regexes are starting-point examples only — they will not catch everything and will vary from project to project.** For example, a sentinel-int regex for `return -1;` misses `int idx = -1; ... return idx;`, and it misses dead `bool` flags, mode-switching `bool` + nullable pointer pairs, or project-specific wrapper patterns.
+
+Always pair them with a **full scan of every active `.ce` file**:
+1. Read through each active module and note any violations against [`AGENTS.md`](AGENTS.md) and [`ARCHITECTURE.md`](ARCHITECTURE.md).
+2. Turn recurring issues you discover into **project-local scan commands** and save them at the top of your gitignored `CLEANUP.md` so you can sweep the whole repo consistently.
+3. After each round of fixes feels complete, **re-scan all files from scratch** to surface patterns that were previously masked or missed, adding new local patterns as needed.
+
+Example starting-point searches (adapt paths/exclusions to your project):
 
 ```powershell
 # Remaining boundary functions (expect only top-level OS/C entrypoints and boundary voids)
