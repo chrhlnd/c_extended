@@ -1976,7 +1976,7 @@ static void parse_decl(Parser *p, Program *prog) {
 }
 
 Program *ce_parse(CeArena *arena, const TokenList *tokens, const char *filename, int *err_count) {
-    Parser p = { .arena = arena, .toks = tokens->items, .count = tokens->count, .pos = 0, .filename = filename, .err_count = err_count };
+    Parser p = { .arena = arena, .toks = tokens->items.ptr, .count = tokens->items.len, .pos = 0, .filename = filename, .err_count = err_count };
     Program *prog = (Program *)arena_alloc(arena, sizeof(Program));
     prog->filename = filename;
 
