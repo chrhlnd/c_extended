@@ -553,8 +553,8 @@ static bool stmt_terminates(const Stmt *s, bool allow_break) {
                    stmt_terminates(s->stmt1, allow_break) &&
                    stmt_terminates(s->stmt2, allow_break);
         case STMT_SWITCH:
-            if (!s->is_choice_switch || s->case_count == 0) return false;
-            for (size_t i = 0; i < s->case_count; i = i + 1) {
+            if (!s->is_choice_switch || s->cases.len == 0) return false;
+            for (size_t i = 0; i < s->cases.len; i = i + 1) {
                 const SwitchCase *sc = &compact s->cases[i];
                 bool ct = false;
                 for (size_t j = 0; j < sc->stmt_count; j = j + 1) {
@@ -765,7 +765,7 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
             emit_expr(cg, s->expr1);
             fputs(";\n", cg->out);
 
-            if (s->case_count > 0) {
+            if (s->cases.len > 0) {
                 emit_indent(cg);
                 fprintf(cg->out, "if (__ce_bind_%d.tag != %s_%s) {\n",
                         tid, s->resolved_choice, bc->variant_name);
@@ -773,7 +773,7 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
 
                 const SwitchCase *def_case = NULL;
                 bool first_branch = true;
-                for (size_t i = 0; i < s->case_count; i = i + 1) {
+                for (size_t i = 0; i < s->cases.len; i = i + 1) {
                     const SwitchCase *sc = &compact s->cases[i];
                     if (sc->is_default) {
                         def_case = sc;
@@ -786,14 +786,14 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
                     cg->indent = cg->indent + 1;
                     cg->scope_depth = cg->scope_depth + 1;
                     uint64_t saved_mask = cg->defer_active_mask;
-                    for (size_t b = 0; b < sc->binding_count; b = b + 1) {
+                    for (size_t b = 0; b < sc->bindings.len; b = b + 1) {
                         if (strcmp(sc->bindings[b], "_") == 0) continue;
                         emit_indent(cg);
                         if (sc->binding_is_reassign && sc->binding_is_reassign[b]) {
                             fprintf(cg->out, "%s = __ce_bind_%d.as.%s.%s;\n",
                                     sc->bindings[b], tid, sc->variant_name, sc->binding_field_names[b]);
                         } else {
-                            int rk = sc->binding_ref_kind ? sc->binding_ref_kind[b] : 0;
+                            int rk = sc->binding_ref_kind.len > 0 ? sc->binding_ref_kind[b] : 0;
                             emit_type_and_name(cg, sc->binding_types[b], sc->bindings[b]);
                             fprintf(cg->out, " = %s__ce_bind_%d.as.%s.%s;\n",
                                     (rk == 1) ? "&" : "",
@@ -860,7 +860,7 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
                 cg->indent = cg->indent + 1;
 
                 bool has_default = false;
-                for (size_t i = 0; i < s->case_count; i = i + 1) {
+                for (size_t i = 0; i < s->cases.len; i = i + 1) {
                     const SwitchCase *sc = &compact s->cases[i];
                     if (sc->is_default) {
                         has_default = true;
@@ -948,14 +948,14 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
                 fprintf(cg->out, "(void)__ce_bind_%d;\n", tid);
             }
 
-            for (size_t b = 0; b < bc->binding_count; b = b + 1) {
+            for (size_t b = 0; b < bc->bindings.len; b = b + 1) {
                 if (strcmp(bc->bindings[b], "_") == 0) continue;
                 emit_indent(cg);
                 if (bc->binding_is_reassign && bc->binding_is_reassign[b]) {
                     fprintf(cg->out, "%s = __ce_bind_%d.as.%s.%s;\n",
                             bc->bindings[b], tid, bc->variant_name, bc->binding_field_names[b]);
                 } else {
-                    int rk = bc->binding_ref_kind ? bc->binding_ref_kind[b] : 0;
+                    int rk = bc->binding_ref_kind.len > 0 ? bc->binding_ref_kind[b] : 0;
                     emit_type_and_name(cg, bc->binding_types[b], bc->bindings[b]);
                     fprintf(cg->out, " = %s__ce_bind_%d.as.%s.%s;\n",
                             (rk == 1) ? "&" : "",
@@ -985,7 +985,7 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
                 cg->indent = cg->indent + 1;
 
                 bool has_default = false;
-                for (size_t i = 0; i < s->case_count; i = i + 1) {
+                for (size_t i = 0; i < s->cases.len; i = i + 1) {
                     const SwitchCase *sc = &compact s->cases[i];
                     emit_indent(cg);
                     if (sc->is_default) {
@@ -1002,9 +1002,9 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
                     cg->ctrls[cg->ctrl_count] = ctrl;
                     cg->ctrl_count = cg->ctrl_count + 1;
 
-                    for (size_t b = 0; b < sc->binding_count; b = b + 1) {
+                    for (size_t b = 0; b < sc->bindings.len; b = b + 1) {
                         if (strcmp(sc->bindings[b], "_") == 0) continue;
-                        int rk = sc->binding_ref_kind ? sc->binding_ref_kind[b] : 0;
+                        int rk = sc->binding_ref_kind.len > 0 ? sc->binding_ref_kind[b] : 0;
                         emit_indent(cg);
                         emit_type_and_name(cg, sc->binding_types[b], sc->bindings[b]);
                         fprintf(cg->out, " = %s__ce_sw_%d.as.%s.%s;\n",
@@ -1063,7 +1063,7 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
                 cg->indent = cg->indent + 1;
 
                 bool has_default = false;
-                for (size_t i = 0; i < s->case_count; i = i + 1) {
+                for (size_t i = 0; i < s->cases.len; i = i + 1) {
                     const SwitchCase *sc = &compact s->cases[i];
                     if (sc->is_default) {
                         has_default = true;
@@ -1152,7 +1152,7 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
                 emit_expr(cg, s->expr1);
                 fputs(") {\n", cg->out);
                 cg->indent = cg->indent + 1;
-                for (size_t i = 0; i < s->case_count; i = i + 1) {
+                for (size_t i = 0; i < s->cases.len; i = i + 1) {
                     const SwitchCase *sc = &compact s->cases[i];
                     emit_indent(cg);
                     if (sc->is_default) {
@@ -1275,7 +1275,7 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
                 cg->indent = cg->indent + 1;
 
                 bool has_default = false;
-                for (size_t i = 0; i < s->case_count; i = i + 1) {
+                for (size_t i = 0; i < s->cases.len; i = i + 1) {
                     const SwitchCase *sc = &compact s->cases[i];
                     if (sc->is_default) {
                         has_default = true;
@@ -1791,21 +1791,21 @@ static void collect_slices_stmt(SliceSet *ss, const Stmt *s) {
             collect_slices_stmt(ss, s->stmt2);
             break;
         case STMT_CHOICE_BIND:
-            for (size_t b = 0; b < s->bind_case.binding_count; b = b + 1) {
+            for (size_t b = 0; b < s->bind_case.bindings.len; b = b + 1) {
                 if (s->bind_case.binding_types) collect_slice_type(ss, s->bind_case.binding_types[b]);
             }
-            for (size_t i = 0; i < s->case_count; i = i + 1) {
+            for (size_t i = 0; i < s->cases.len; i = i + 1) {
                 const SwitchCase *sc = &compact s->cases[i];
-                for (size_t b = 0; b < sc->binding_count; b = b + 1) {
+                for (size_t b = 0; b < sc->bindings.len; b = b + 1) {
                     if (sc->binding_types) collect_slice_type(ss, sc->binding_types[b]);
                 }
                 for (size_t j = 0; j < sc->stmt_count; j = j + 1) collect_slices_stmt(ss, sc->stmts[j]);
             }
             break;
         case STMT_SWITCH:
-            for (size_t i = 0; i < s->case_count; i = i + 1) {
+            for (size_t i = 0; i < s->cases.len; i = i + 1) {
                 const SwitchCase *sc = &compact s->cases[i];
-                for (size_t b = 0; b < sc->binding_count; b = b + 1) {
+                for (size_t b = 0; b < sc->bindings.len; b = b + 1) {
                     if (sc->binding_types) collect_slice_type(ss, sc->binding_types[b]);
                 }
                 for (size_t j = 0; j < sc->stmt_count; j = j + 1) collect_slices_stmt(ss, sc->stmts[j]);

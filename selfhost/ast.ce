@@ -270,10 +270,8 @@ compact struct SwitchCase {
     bool is_state_case;
     char *choice_name;
     char *variant_name;
-    char **bindings;
-    int *binding_ref_kind;
-    size_t binding_count;
-    size_t binding_cap;
+    [..](char *) bindings;
+    [..](int) binding_ref_kind;
 
     char *resolved_choice_name;
     char **binding_field_names;
@@ -326,9 +324,7 @@ compact struct Stmt {
     int rebind_tag;
     char *rebind_bind_name;
     SwitchCase bind_case;
-    SwitchCase *cases;
-    size_t case_count;
-    size_t case_cap;
+    [..](SwitchCase) cases;
 };
 
 /* =========================================================================

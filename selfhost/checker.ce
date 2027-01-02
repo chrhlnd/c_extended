@@ -3487,7 +3487,7 @@ static void check_choice_switch(Checker *c, Stmt *s, ExprVal *sv, FlowState *fs)
     FlowState *exit_states = NULL;
     size_t exit_count = 0, exit_cap = 0;
 
-    for (size_t i = 0; i < s->case_count; i = i + 1) {
+    for (size_t i = 0; i < s->cases.len; i = i + 1) {
         SwitchCase *sc = &compact s->cases[i];
         FlowState cstate = flow_clone(c, &base_state);
 
@@ -3522,9 +3522,9 @@ static void check_choice_switch(Checker *c, Stmt *s, ExprVal *sv, FlowState *fs)
                     sc->variant_name = arena_strdup(c->arena, vd->name);
                 }
 
-                if (sc->binding_count != vd->fields.len) {
+                if (sc->bindings.len != vd->fields.len) {
                     fprintf(stderr, "%s:%d: error: case '%s::%s' expects %zu binding(s), got %zu\n",
-                            c->filename, sc->line, cs->name, vd->name, vd->fields.len, sc->binding_count);
+                            c->filename, sc->line, cs->name, vd->name, vd->fields.len, sc->bindings.len);
                     err_done(c, sc->line);
                 } else if (vd->fields.len > 0) {
                     sc->binding_field_names = (char **)arena_alloc(c->arena, vd->fields.len * sizeof(char *));
@@ -3533,7 +3533,7 @@ static void check_choice_switch(Checker *c, Stmt *s, ExprVal *sv, FlowState *fs)
                         FieldDecl *fd = &vd->fields[b];
                         sc->binding_field_names[b] = arena_strdup(c->arena, fd->name);
                         TypeRef *bty = typeref_clone(c->arena, fd->type);
-                        bool is_ref = (sc->binding_ref_kind && sc->binding_ref_kind[b] != 0);
+                        bool is_ref = (sc->binding_ref_kind.len > 0 && sc->binding_ref_kind[b] != 0);
                         if (is_ref) {
                             if (is_type_linear(c, fd->type, false) || fd->is_borrow) {
                                 fprintf(stderr, "%s:%d: error: cannot bind linear or borrowed field '%s.%s' with '&' (bind it by value)\n", c->filename, sc->line, vd->name, fd->name);
@@ -3758,7 +3758,7 @@ static void check_state_switch(Checker *c, Stmt *s, ExprVal *sv, FlowState *fs) 
     uint64_t covered_mask = 0;
     bool has_default = false;
 
-    for (size_t i = 0; i < s->case_count; i = i + 1) {
+    for (size_t i = 0; i < s->cases.len; i = i + 1) {
         SwitchCase *sc = &compact s->cases[i];
         FlowState cstate = flow_clone(c, &base_state);
 
@@ -4010,9 +4010,9 @@ static void check_choice_bind(Checker *c, Stmt *s, FlowState *fs) {
         if (!bc->variant_name || strcmp(bc->variant_name, happy_vd->name) != 0) {
             bc->variant_name = arena_strdup(c->arena, happy_vd->name);
         }
-        if (bc->binding_count != happy_vd->fields.len) {
+        if (bc->bindings.len != happy_vd->fields.len) {
             fprintf(stderr, "%s:%d: error: variant '%s::%s' expects %zu binding(s), got %zu\n",
-                    c->filename, bc->line, cs->name, happy_vd->name, happy_vd->fields.len, bc->binding_count);
+                    c->filename, bc->line, cs->name, happy_vd->name, happy_vd->fields.len, bc->bindings.len);
             err_done(c, bc->line);
         } else if (happy_vd->fields.len > 0) {
             bc->binding_field_names = (char **)arena_alloc(c->arena, happy_vd->fields.len * sizeof(char *));
@@ -4022,7 +4022,7 @@ static void check_choice_bind(Checker *c, Stmt *s, FlowState *fs) {
                 FieldDecl *fd = &happy_vd->fields[b];
                 bc->binding_field_names[b] = arena_strdup(c->arena, fd->name);
                 TypeRef *bty = typeref_clone(c->arena, fd->type);
-                if (bc->binding_ref_kind && bc->binding_ref_kind[b] != 0) {
+                if (bc->binding_ref_kind.len > 0 && bc->binding_ref_kind[b] != 0) {
                     if (is_type_linear(c, fd->type, false) || fd->is_borrow) {
                         fprintf(stderr, "%s:%d: error: cannot bind linear or borrowed field '%s.%s' with '&' (bind it by value)\n", c->filename, bc->line, happy_vd->name, fd->name);
                         err_done(c, bc->line);
@@ -4043,7 +4043,7 @@ static void check_choice_bind(Checker *c, Stmt *s, FlowState *fs) {
 
     FlowState base_state = flow_clone(c, fs);
 
-    for (size_t i = 0; i < s->case_count; i = i + 1) {
+    for (size_t i = 0; i < s->cases.len; i = i + 1) {
         SwitchCase *sc = &compact s->cases[i];
         FlowState cstate = flow_clone(c, &base_state);
         c->scope_depth = c->scope_depth + 1;
@@ -4078,9 +4078,9 @@ static void check_choice_bind(Checker *c, Stmt *s, FlowState *fs) {
                     sc->variant_name = arena_strdup(c->arena, vd->name);
                 }
 
-                if (sc->binding_count != vd->fields.len) {
+                if (sc->bindings.len != vd->fields.len) {
                     fprintf(stderr, "%s:%d: error: case '%s::%s' expects %zu binding(s), got %zu\n",
-                            c->filename, sc->line, cs->name, vd->name, vd->fields.len, sc->binding_count);
+                            c->filename, sc->line, cs->name, vd->name, vd->fields.len, sc->bindings.len);
                     err_done(c, sc->line);
                 } else if (vd->fields.len > 0) {
                     sc->binding_field_names = (char **)arena_alloc(c->arena, vd->fields.len * sizeof(char *));
@@ -4108,7 +4108,7 @@ static void check_choice_bind(Checker *c, Stmt *s, FlowState *fs) {
                         FieldDecl *fd = &vd->fields[b];
                         sc->binding_field_names[b] = arena_strdup(c->arena, fd->name);
                         TypeRef *bty = typeref_clone(c->arena, fd->type);
-                        bool is_ref = (sc->binding_ref_kind && sc->binding_ref_kind[b] != 0);
+                        bool is_ref = (sc->binding_ref_kind.len > 0 && sc->binding_ref_kind[b] != 0);
                         if (is_ref) {
                             if (is_type_linear(c, fd->type, false) || fd->is_borrow) {
                                 fprintf(stderr, "%s:%d: error: cannot bind linear or borrowed field '%s.%s' with '&' (bind it by value)\n", c->filename, sc->line, vd->name, fd->name);
@@ -4157,7 +4157,7 @@ static void check_choice_bind(Checker *c, Stmt *s, FlowState *fs) {
         pop_scope(c, &cstate, sc->line, "end of choice destructuring else arm");
 
         if (!cstate.terminated) {
-            if (bc->binding_count == 0) {
+            if (bc->bindings.len == 0) {
                 verify_states_match(c, fs, &cstate, fs->count, sc->line, "choice destructuring else arm");
             } else {
                 fprintf(stderr, "%s:%d: error: else arm '%s::%s' in choice destructuring must diverge (return, break, continue, or goto)\n",
@@ -4187,7 +4187,7 @@ static void check_choice_bind(Checker *c, Stmt *s, FlowState *fs) {
     }
 
 
-    if (happy_vd && bc->binding_count == happy_vd->fields.len) {
+    if (happy_vd && bc->bindings.len == happy_vd->fields.len) {
         bool is_list_choice = (strncmp(cs->name, "ce_list_", 8) == 0);
         int list_elem_owner = -1;
         if (is_list_choice) {
@@ -4202,7 +4202,7 @@ static void check_choice_bind(Checker *c, Stmt *s, FlowState *fs) {
                 bc->binding_is_reassign[b] = false;
                 continue;
             }
-            if (bc->binding_ref_kind && bc->binding_ref_kind[b] != 0) {
+            if (bc->binding_ref_kind.len > 0 && bc->binding_ref_kind[b] != 0) {
                 add_var_slot(c, fs, bc->bindings[b], bc->binding_types[b], false, 0, VSTATE_LIVE, 0, bc->line);
                 bc->binding_is_reassign[b] = false;
             } else {
@@ -4655,7 +4655,7 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
                 check_state_switch(c, s, &sv, fs);
                 return;
             }
-            for (size_t ci = 0; ci < s->case_count; ci = ci + 1) {
+            for (size_t ci = 0; ci < s->cases.len; ci = ci + 1) {
                 if (s->cases[ci].is_state_case) {
                     fprintf(stderr, "%s:%d: error: state case requires a typestated linear scrutinee\n",
                             c->filename, s->cases[ci].line);
@@ -4667,7 +4667,7 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
             FlowState *exits = NULL;
             size_t exit_count = 0, exit_cap = 0;
             bool has_default = false;
-            for (size_t i = 0; i < s->case_count; i = i + 1) {
+            for (size_t i = 0; i < s->cases.len; i = i + 1) {
                 SwitchCase *sc = &compact s->cases[i];
                 if (sc->is_default) has_default = true;
                 FlowState cs = flow_clone(c, &base);
