@@ -4238,13 +4238,13 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
 
         case STMT_BLOCK: {
             c->scope_depth = c->scope_depth + 1;
-            for (size_t i = 0; i < s->count; i = i + 1) check_stmt(c, s->stmts[i], fs);
+            for (size_t i = 0; i < s->stmts.len; i = i + 1) check_stmt(c, s->stmts[i], fs);
             pop_scope(c, fs, s->line, "end of block");
             return;
         }
 
         case STMT_MULTI_DECL: {
-            for (size_t i = 0; i < s->count; i = i + 1) check_stmt(c, s->stmts[i], fs);
+            for (size_t i = 0; i < s->stmts.len; i = i + 1) check_stmt(c, s->stmts[i], fs);
             return;
         }
 
@@ -4797,7 +4797,7 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
                         int slot = add_var_slot(c, fs, s->name, tr, false, 0, VSTATE_LIVE, 0, s->line);
                         c->vars[slot].tsym = sts;
                         if (s->stmt1 && s->stmt1->kind == STMT_BLOCK) {
-                            for (size_t wi = 0; wi < s->stmt1->count; wi = wi + 1) {
+                            for (size_t wi = 0; wi < s->stmt1->stmts.len; wi = wi + 1) {
                                 check_stmt(c, s->stmt1->stmts[wi], fs);
                             }
                         }
@@ -4974,7 +4974,7 @@ static int ce_check_with_scratch(CeArena *arena, CeArena *scratch, Program *prog
 
     int pack_depth = 0;
     const char *prev_origin = NULL;
-    for (size_t i = 0; i < prog->count; i = i + 1) {
+    for (size_t i = 0; i < prog->decls.len; i = i + 1) {
         Decl *d = prog->decls[i];
         if (d->origin_file != prev_origin) {
             pack_depth = 0;
@@ -5198,7 +5198,7 @@ static int ce_check_with_scratch(CeArena *arena, CeArena *scratch, Program *prog
     }
 
     /* Reject raw arrays and slices of linear types */
-    for (size_t i = 0; i < prog->count; i = i + 1) {
+    for (size_t i = 0; i < prog->decls.len; i = i + 1) {
         Decl *d = prog->decls[i];
         if (d->is_imported) continue;
         if (d->kind == DECL_STRUCT) {
@@ -5288,7 +5288,7 @@ static int ce_check_with_scratch(CeArena *arena, CeArena *scratch, Program *prog
     }
 
     c.track_uses = true;
-    for (size_t i = 0; i < prog->count; i = i + 1) {
+    for (size_t i = 0; i < prog->decls.len; i = i + 1) {
         Decl *d = prog->decls[i];
         if (d->is_imported) continue;
         if (d->kind == DECL_STRUCT) {
@@ -5313,7 +5313,7 @@ static int ce_check_with_scratch(CeArena *arena, CeArena *scratch, Program *prog
         }
     }
 
-    for (size_t i = 0; i < prog->count; i = i + 1) {
+    for (size_t i = 0; i < prog->decls.len; i = i + 1) {
         if (prog->decls[i]->kind == DECL_FUNC && prog->decls[i]->body) {
             check_function(&c, prog->decls[i]);
         }

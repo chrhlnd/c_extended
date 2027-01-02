@@ -859,9 +859,11 @@ static Stmt *parse_var_decl(Parser *p, bool consume_semi) {
 
     if (check(p, TOK_COMMA)) {
         Stmt *multi = new_stmt(p, STMT_MULTI_DECL, start);
-        multi->stmts = (Stmt **)arena_da_grow(p->arena, multi->stmts, multi->count, &multi->cap, sizeof(Stmt *));
-        multi->stmts[multi->count] = first;
-        multi->count = multi->count + 1;
+        {
+            linear Allocator al = Allocator { .ctx = (void *)p->arena, .grow = parser_arena_grow_cb, .free = NULL };
+            defer drop_parser_alloc(al);
+            list_push(al, &multi->stmts, first);
+        }
         while (match(p, TOK_COMMA)) {
             TypeRef *nty = typeref_clone(p->arena, base_ty);
             nty->pointer_depth = 0;
@@ -878,9 +880,11 @@ static Stmt *parse_var_decl(Parser *p, bool consume_semi) {
                 d2->borrow_owner = parse_optional_borrow_owner(p);
                 d2->expr1 = parse_expr(p);
             }
-            multi->stmts = (Stmt **)arena_da_grow(p->arena, multi->stmts, multi->count, &multi->cap, sizeof(Stmt *));
-            multi->stmts[multi->count] = d2;
-            multi->count = multi->count + 1;
+            {
+                linear Allocator al = Allocator { .ctx = (void *)p->arena, .grow = parser_arena_grow_cb, .free = NULL };
+                defer drop_parser_alloc(al);
+                list_push(al, &multi->stmts, d2);
+            }
         }
         if (consume_semi) expect(p, TOK_SEMI, "';' after variable declaration");
         return multi;
@@ -1275,9 +1279,11 @@ static Stmt *parse_block(Parser *p) {
         size_t before = p->pos;
         Stmt *st = parse_stmt(p);
         if (p->pos == before) recover_and_skip(p);
-        b->stmts = (Stmt **)arena_da_grow(p->arena, b->stmts, b->count, &b->cap, sizeof(Stmt *));
-        b->stmts[b->count] = st;
-        b->count = b->count + 1;
+        {
+            linear Allocator al = Allocator { .ctx = (void *)p->arena, .grow = parser_arena_grow_cb, .free = NULL };
+            defer drop_parser_alloc(al);
+            list_push(al, &b->stmts, st);
+        }
     }
     expect(p, TOK_RBRACE, "'}'");
     return b;
@@ -1471,9 +1477,9 @@ static Decl *parse_func_tail(Parser *p, const Token *start, bool is_extern, bool
 }
 
 static void push_decl(Parser *p, Program *prog, Decl *d) {
-    prog->decls = (Decl **)arena_da_grow(p->arena, prog->decls, prog->count, &prog->cap, sizeof(Decl *));
-    prog->decls[prog->count] = d;
-    prog->count = prog->count + 1;
+    linear Allocator al = Allocator { .ctx = (void *)p->arena, .grow = parser_arena_grow_cb, .free = NULL };
+    defer drop_parser_alloc(al);
+    list_push(al, &prog->decls, d);
 }
 
 static void parse_choice_or_fn_result(Parser *p, Program *prog, bool is_linear, bool is_compact,
@@ -1722,7 +1728,7 @@ static void handle_import(Parser *p, Program *prog, const Token *start) {
     }
     add_imported_path(p, prog, full_path);
 
-    for (size_t i = 0; i < iprog->count; i = i + 1) {
+    for (size_t i = 0; i < iprog->decls.len; i = i + 1) {
         Decl *d = iprog->decls[i];
         if (d->kind == DECL_PREPROC || d->kind == DECL_IMPORT) continue;
         if (d->kind == DECL_FUNC && d->is_static) continue;

@@ -294,9 +294,7 @@ compact struct Stmt {
     int line;
     int col;
 
-    Stmt **stmts;
-    size_t count;
-    size_t cap;
+    [..](Stmt *) stmts;
 
     TypeRef *type;
     char *name;
@@ -408,9 +406,7 @@ compact struct Decl {
 struct Program {
     const char *filename;
     const char *source;
-    Decl **decls;
-    size_t count;
-    size_t cap;
+    [..](Decl *) decls;
 
     [..](char *) imported_paths;
 };

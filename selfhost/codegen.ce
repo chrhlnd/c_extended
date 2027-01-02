@@ -556,7 +556,7 @@ static bool stmt_terminates(const Stmt *s, bool allow_break) {
         case STMT_BREAK:
             return allow_break;
         case STMT_BLOCK:
-            for (size_t i = 0; i < s->count; i = i + 1) {
+            for (size_t i = 0; i < s->stmts.len; i = i + 1) {
                 if (stmt_terminates(s->stmts[i], allow_break)) return true;
             }
             return false;
@@ -615,7 +615,7 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
             cg->indent = cg->indent + 1;
             cg->scope_depth = cg->scope_depth + 1;
             bool terminated = false;
-            for (size_t i = 0; i < s->count; i = i + 1) {
+            for (size_t i = 0; i < s->stmts.len; i = i + 1) {
                 emit_stmt(cg, s->stmts[i]);
                 if (stmt_terminates(s->stmts[i], true)) terminated = true;
             }
@@ -633,7 +633,7 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
         }
 
         case STMT_MULTI_DECL:
-            for (size_t i = 0; i < s->count; i = i + 1) {
+            for (size_t i = 0; i < s->stmts.len; i = i + 1) {
                 emit_stmt(cg, s->stmts[i]);
             }
             break;
@@ -1209,7 +1209,7 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
                     cg->with_alias_name = s->name;
                     cg->with_alias_expr = aexpr;
                     if (s->stmt1 && s->stmt1->kind == STMT_BLOCK) {
-                        for (size_t wi = 0; wi < s->stmt1->count; wi = wi + 1) {
+                        for (size_t wi = 0; wi < s->stmt1->stmts.len; wi = wi + 1) {
                             emit_stmt(cg, s->stmt1->stmts[wi]);
                         }
                     }
@@ -1453,7 +1453,7 @@ static int estimate_type_align(const Program *prog, const TypeRef *t, int depth)
         strcmp(b, "signed") == 0 || strcmp(b, "signed int") == 0 || strcmp(b, "float") == 0 ||
         strcmp(b, "int32_t") == 0 || strcmp(b, "uint32_t") == 0) return 4;
     if (prog && depth < 4) {
-        for (size_t i = 0; i < prog->count; i = i + 1) {
+        for (size_t i = 0; i < prog->decls.len; i = i + 1) {
             const Decl *d = prog->decls[i];
             if (d->kind == DECL_ENUM && d->name && strcmp(d->name, b) == 0) {
                 return 4;
@@ -1772,10 +1772,10 @@ static void collect_slices_stmt(SliceSet *ss, const Stmt *s) {
     if (!s) return;
     switch (s->kind) {
         case STMT_BLOCK:
-            for (size_t i = 0; i < s->count; i = i + 1) collect_slices_stmt(ss, s->stmts[i]);
+            for (size_t i = 0; i < s->stmts.len; i = i + 1) collect_slices_stmt(ss, s->stmts[i]);
             break;
         case STMT_MULTI_DECL:
-            for (size_t i = 0; i < s->count; i = i + 1) collect_slices_stmt(ss, s->stmts[i]);
+            for (size_t i = 0; i < s->stmts.len; i = i + 1) collect_slices_stmt(ss, s->stmts[i]);
             break;
         case STMT_VAR_DECL:
             collect_slice_type(ss, s->type);
@@ -1825,7 +1825,7 @@ static void collect_slices_stmt(SliceSet *ss, const Stmt *s) {
 }
 
 static void collect_slices_prog(SliceSet *ss, const Program *prog) {
-    for (size_t i = 0; i < prog->count; i = i + 1) {
+    for (size_t i = 0; i < prog->decls.len; i = i + 1) {
         const Decl *d = prog->decls[i];
         switch (d->kind) {
             case DECL_STRUCT:
@@ -1857,7 +1857,7 @@ static void collect_slices_prog(SliceSet *ss, const Program *prog) {
 
 static bool is_local_type_decl(const Program *prog, const char *name) {
     if (!name) return false;
-    for (size_t i = 0; i < prog->count; i = i + 1) {
+    for (size_t i = 0; i < prog->decls.len; i = i + 1) {
         const Decl *d = prog->decls[i];
         if (d->is_imported) continue;
         if ((d->kind == DECL_STRUCT || d->kind == DECL_CHOICE ||
@@ -1871,7 +1871,7 @@ static bool is_local_type_decl(const Program *prog, const char *name) {
 
 static bool has_local_struct_or_choice(const Program *prog, const char *name) {
     if (!name) return false;
-    for (size_t i = 0; i < prog->count; i = i + 1) {
+    for (size_t i = 0; i < prog->decls.len; i = i + 1) {
         const Decl *d = prog->decls[i];
         if (d->is_imported) continue;
         if ((d->kind == DECL_STRUCT || d->kind == DECL_CHOICE) &&
@@ -1905,7 +1905,7 @@ static void emit_one_slice_def(const TypeRef *tr, FILE *out) {
 
 static bool is_linear_type_name(const Program *prog, const char *name) {
     if (!prog || !name) return false;
-    for (size_t i = 0; i < prog->count; i = i + 1) {
+    for (size_t i = 0; i < prog->decls.len; i = i + 1) {
         const Decl *d = prog->decls[i];
         if ((d->kind == DECL_STRUCT || d->kind == DECL_CHOICE) && d->is_linear && d->name && strcmp(d->name, name) == 0) {
             return true;
@@ -2190,7 +2190,7 @@ static void ce_codegen_with_scratch(CeArena *scratch, const Program *prog, FILE 
      * forwards every non-imported preproc line); re-emitting them is harmless but
      * redundant, so skip when the header covers it. */
     if (!self_header) {
-        for (size_t i = 0; i < prog->count; i = i + 1) {
+        for (size_t i = 0; i < prog->decls.len; i = i + 1) {
             if (!prog->decls[i]->is_imported &&
                 (prog->decls[i]->kind == DECL_PREPROC || prog->decls[i]->kind == DECL_IMPORT)) {
                 emit_decl(&cg, prog->decls[i]);
@@ -2200,7 +2200,7 @@ static void ce_codegen_with_scratch(CeArena *scratch, const Program *prog, FILE 
     SliceSet ss = { .scratch = scratch };
     emit_slice_preamble(prog, &ss, out, true, !self_header);
 
-    for (size_t i = 0; i < prog->count; i = i + 1) {
+    for (size_t i = 0; i < prog->decls.len; i = i + 1) {
         const Decl *d = prog->decls[i];
         if (d->kind == DECL_PREPROC || d->kind == DECL_IMPORT) continue;
         /* With a sibling header, type definitions come from it (included
@@ -2241,7 +2241,7 @@ static void ce_codegen_header_with_scratch(CeArena *scratch, const Program *prog
     fprintf(out, "/* Generated header by ce from %s */\n", prog->filename);
     fputs("#pragma once\n\n", out);
 
-    for (size_t i = 0; i < prog->count; i = i + 1) {
+    for (size_t i = 0; i < prog->decls.len; i = i + 1) {
         const Decl *d = prog->decls[i];
         if (d->is_imported) continue;
         if (d->kind == DECL_PREPROC) {
@@ -2257,7 +2257,7 @@ static void ce_codegen_header_with_scratch(CeArena *scratch, const Program *prog
     SliceSet ss = { .scratch = scratch };
     emit_slice_preamble(prog, &ss, out, false, true);
 
-    for (size_t i = 0; i < prog->count; i = i + 1) {
+    for (size_t i = 0; i < prog->decls.len; i = i + 1) {
         const Decl *d = prog->decls[i];
         if (d->is_imported) continue;
         switch (d->kind) {
