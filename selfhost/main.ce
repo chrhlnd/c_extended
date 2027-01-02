@@ -345,32 +345,33 @@ static void extract_stem(const char *path, char *out, size_t outsz) {
 /* =========================================================================
  * Lightweight Import & Local C #include Scanner + Module Graph
  * ========================================================================= */
+static void *ce_arena_grow_cb(void *ctx, void *ptr, size_t old_bytes, size_t new_bytes) {
+    CeArena *a = (CeArena *)ctx;
+    void *np = arena_alloc(a, new_bytes);
+    if (ptr && old_bytes > 0) memcpy(np, ptr, old_bytes);
+    return np;
+}
+
+static void drop_arena_alloc(linear Allocator a) {
+    forget(a);
+}
+
 struct BuildModule {
     char *path;
     char *stem;
     uint64_t src_hash;
     bool src_ok;
 
-    size_t *deps;
-    size_t dep_count;
-    size_t dep_cap;
-
-    char **c_includes;
-    size_t c_inc_count;
-    size_t c_inc_cap;
+    [..](size_t) deps;
+    [..](char *) c_includes;
 
     uint64_t obj_hash;
 };
 
 struct BuildGraph {
     CeArena *arena;
-    BuildModule *mods;
-    size_t count;
-    size_t cap;
-
-    size_t *topo;
-    size_t topo_count;
-    size_t topo_cap;
+    [..](BuildModule) mods;
+    [..](size_t) topo;
 
     const char **inc_dirs;
     size_t inc_dir_count;
@@ -385,33 +386,31 @@ static bool is_ident_ch(char c) {
 }
 
 static void add_c_include(CeArena *arena, BuildModule *m, const char *path) {
-    for (size_t i = 0; i < m->c_inc_count; i = i + 1) {
+    for (size_t i = 0; i < m->c_includes.len; i = i + 1) {
         if (strcmp(m->c_includes[i], path) == 0) return;
     }
-    m->c_includes = (char **)arena_da_grow(arena, m->c_includes, m->c_inc_count, &m->c_inc_cap, sizeof(char *));
-    m->c_includes[m->c_inc_count] = arena_strdup(arena, path);
-    m->c_inc_count = m->c_inc_count + 1;
+    linear Allocator al = Allocator { .ctx = (void *)arena, .grow = ce_arena_grow_cb, .free = NULL };
+    defer drop_arena_alloc(al);
+    list_push(al, &m->c_includes, arena_strdup(arena, path));
 }
 
 static void add_dep_idx(CeArena *arena, BuildModule *m, size_t dep_idx) {
-    for (size_t i = 0; i < m->dep_count; i = i + 1) {
+    for (size_t i = 0; i < m->deps.len; i = i + 1) {
         if (m->deps[i] == dep_idx) return;
     }
-    m->deps = (size_t *)arena_da_grow(arena, m->deps, m->dep_count, &m->dep_cap, sizeof(size_t));
-    m->deps[m->dep_count] = dep_idx;
-    m->dep_count = m->dep_count + 1;
+    linear Allocator al = Allocator { .ctx = (void *)arena, .grow = ce_arena_grow_cb, .free = NULL };
+    defer drop_arena_alloc(al);
+    list_push(al, &m->deps, dep_idx);
 }
 
 struct ImportList {
-    char **items;
-    size_t count;
-    size_t cap;
+    [..](char *) items;
 };
 
 static ImportList scan_module_deps(CeArena *arena, const char *src, const char *mod_path,
                                    const char **inc_dirs, size_t inc_dir_count,
                                    BuildModule *m) {
-    ImportList out = { .items = NULL, .count = 0, .cap = 0 };
+    ImportList out = { 0 };
     size_t i = 0;
     bool at_line_start = true;
     while (src[i]) {
@@ -528,9 +527,11 @@ static ImportList scan_module_deps(CeArena *arena, const char *src, const char *
                         rel[j - sstart] = '\0';
                         char full_path[512];
                         resolve_relative_path(mod_path, rel, full_path, 512);
-                        out.items = (char **)arena_da_grow(arena, out.items, out.count, &out.cap, sizeof(char *));
-                        out.items[out.count] = arena_strdup(arena, full_path);
-                        out.count = out.count + 1;
+                        {
+                            linear Allocator al = Allocator { .ctx = (void *)arena, .grow = ce_arena_grow_cb, .free = NULL };
+                            defer drop_arena_alloc(al);
+                            list_push(al, &out.items, arena_strdup(arena, full_path));
+                        }
                         i = j + 1;
                     }
                 }
@@ -547,22 +548,25 @@ static size_t discover_module(BuildGraph *g, const char *raw_path) {
     snprintf(norm, 512, "%s", raw_path);
     normalize_path(norm);
 
-    for (size_t i = 0; i < g->count; i = i + 1) {
+    for (size_t i = 0; i < g->mods.len; i = i + 1) {
         if (strcmp(g->mods[i].path, norm) == 0) {
             return i;
         }
     }
 
-    size_t idx = g->count;
-    g->mods = (BuildModule *)arena_da_grow(g->arena, g->mods, g->count, &g->cap, sizeof(BuildModule));
-    memset(&g->mods[idx], 0, sizeof(BuildModule));
-    g->mods[idx].path = arena_strdup(g->arena, norm);
+    size_t idx = g->mods.len;
+    BuildModule new_mod = { 0 };
+    new_mod.path = arena_strdup(g->arena, norm);
     char stem_buf[128];
     extract_stem(norm, stem_buf, 128);
-    g->mods[idx].stem = arena_strdup(g->arena, stem_buf);
-    g->count = g->count + 1;
+    new_mod.stem = arena_strdup(g->arena, stem_buf);
+    {
+        linear Allocator al = Allocator { .ctx = (void *)g->arena, .grow = ce_arena_grow_cb, .free = NULL };
+        defer drop_arena_alloc(al);
+        list_push(al, &g->mods, new_mod);
+    }
 
-    ImportList direct_imports = { .items = NULL, .count = 0, .cap = 0 };
+    ImportList direct_imports = { 0 };
     switch (ce_read_file(g->arena, norm)) {
         case Ok(src):
             g->mods[idx].src_ok = true;
@@ -575,14 +579,16 @@ static size_t discover_module(BuildGraph *g, const char *raw_path) {
             break;
     }
 
-    for (size_t i = 0; i < direct_imports.count; i = i + 1) {
+    for (size_t i = 0; i < direct_imports.items.len; i = i + 1) {
         size_t dep_idx = discover_module(g, direct_imports.items[i]);
         add_dep_idx(g->arena, &g->mods[idx], dep_idx);
     }
 
-    g->topo = (size_t *)arena_da_grow(g->arena, g->topo, g->topo_count, &g->topo_cap, sizeof(size_t));
-    g->topo[g->topo_count] = idx;
-    g->topo_count = g->topo_count + 1;
+    {
+        linear Allocator al = Allocator { .ctx = (void *)g->arena, .grow = ce_arena_grow_cb, .free = NULL };
+        defer drop_arena_alloc(al);
+        list_push(al, &g->topo, idx);
+    }
     return idx;
 }
 
@@ -593,14 +599,14 @@ static void hash_ce_dfs(const BuildGraph *g, size_t idx, bool *seen, uint64_t *h
     *h = fnv1a_str(*h, m->path);
     *h = fnv1a_u64(*h, m->src_ok ? 1ULL : 0ULL);
     *h = fnv1a_u64(*h, m->src_hash);
-    for (size_t i = 0; i < m->dep_count; i = i + 1) {
+    for (size_t i = 0; i < m->deps.len; i = i + 1) {
         hash_ce_dfs(g, m->deps[i], seen, h);
     }
 }
 
 static uint64_t compute_module_ce_hash(const BuildGraph *g, size_t idx, uint64_t compiler_hash) {
-    bool *seen = (bool *)arena_alloc(g->arena, g->count * sizeof(bool));
-    memset(seen, 0, g->count * sizeof(bool));
+    bool *seen = (bool *)arena_alloc(g->arena, g->mods.len * sizeof(bool));
+    memset(seen, 0, g->mods.len * sizeof(bool));
     uint64_t h = compiler_hash;
     hash_ce_dfs(g, idx, seen, &h);
     return h;
@@ -616,10 +622,10 @@ static void hash_obj_deps_dfs(const BuildGraph *g, size_t root_idx, size_t idx,
         snprintf(mh, 512, "%s/%s.h", tmp_dir, m->stem);
         *h = fnv1a_file_tagged(*h, mh);
     }
-    for (size_t i = 0; i < m->c_inc_count; i = i + 1) {
+    for (size_t i = 0; i < m->c_includes.len; i = i + 1) {
         *h = fnv1a_file_tagged(*h, m->c_includes[i]);
     }
-    for (size_t i = 0; i < m->dep_count; i = i + 1) {
+    for (size_t i = 0; i < m->deps.len; i = i + 1) {
         hash_obj_deps_dfs(g, root_idx, m->deps[i], tmp_dir, seen, h);
     }
 }
@@ -631,8 +637,8 @@ static uint64_t compute_module_obj_hash(const BuildGraph *g, size_t idx,
     snprintf(mc, 512, "%s/%s.c", tmp_dir, m->stem);
     uint64_t h = fnv1a_file_tagged(compile_cfg_hash, mc);
 
-    bool *seen = (bool *)arena_alloc(g->arena, g->count * sizeof(bool));
-    memset(seen, 0, g->count * sizeof(bool));
+    bool *seen = (bool *)arena_alloc(g->arena, g->mods.len * sizeof(bool));
+    memset(seen, 0, g->mods.len * sizeof(bool));
     hash_obj_deps_dfs(g, idx, idx, tmp_dir, seen, &h);
     return h;
 }
@@ -756,17 +762,6 @@ static void usage(void) {
     fprintf(stderr, "  --cc <compiler>        C compiler for 'ce build' (default: gcc)\n");
     fprintf(stderr, "  --keep-c               Keep intermediate .ce_tmp/*.c and .h files (kept by default for caching)\n");
     fprintf(stderr, "  --no-cache             Ignore cached .ce_tmp/ lowering and .o files and force full rebuild\n");
-}
-
-static void *ce_arena_grow_cb(void *ctx, void *ptr, size_t old_bytes, size_t new_bytes) {
-    CeArena *a = (CeArena *)ctx;
-    void *np = arena_alloc(a, new_bytes);
-    if (ptr && old_bytes > 0) memcpy(np, ptr, old_bytes);
-    return np;
-}
-
-static void drop_arena_alloc(linear Allocator a) {
-    forget(a);
 }
 
 choice {
@@ -907,7 +902,7 @@ run_build_mode(CeArena *arena, int argc, char **argv) {
     uint64_t compiler_hash = compute_compiler_hash(argc > 0 ? argv[0] : NULL);
 
     /* 2. Lower each dirty .ce module into .ce_tmp/<stem>.c + .h (write-if-changed) */
-    for (size_t t = 0; t < g.topo_count; t = t + 1) {
+    for (size_t t = 0; t < g.topo.len; t = t + 1) {
         size_t idx = g.topo[t];
         BuildModule *m = &g.mods[idx];
         char mc[512];
@@ -939,7 +934,7 @@ run_build_mode(CeArena *arena, int argc, char **argv) {
     }
 
     bool any_obj_rebuilt = false;
-    for (size_t t = 0; t < g.topo_count; t = t + 1) {
+    for (size_t t = 0; t < g.topo.len; t = t + 1) {
         size_t idx = g.topo[t];
         BuildModule *m = &g.mods[idx];
         char mc[512];
@@ -977,7 +972,7 @@ run_build_mode(CeArena *arena, int argc, char **argv) {
     uint64_t link_hash = fnv1a_str(fnv1a_offset(), "ce-link-v1");
     link_hash = fnv1a_str(link_hash, cc);
     link_hash = fnv1a_str(link_hash, out_exe);
-    for (size_t t = 0; t < g.topo_count; t = t + 1) {
+    for (size_t t = 0; t < g.topo.len; t = t + 1) {
         size_t idx = g.topo[t];
         link_hash = fnv1a_str(link_hash, g.mods[idx].stem);
         link_hash = fnv1a_u64(link_hash, g.mods[idx].obj_hash);
@@ -1002,7 +997,7 @@ run_build_mode(CeArena *arena, int argc, char **argv) {
     if (!link_fresh) {
         char cmd[4096];
         snprintf(cmd, 4096, "%s", cc);
-        for (size_t t = 0; t < g.topo_count; t = t + 1) {
+        for (size_t t = 0; t < g.topo.len; t = t + 1) {
             size_t idx = g.topo[t];
             char mo[512];
             snprintf(mo, 512, "%s/%s.o", tmp_dir, g.mods[idx].stem);
