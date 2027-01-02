@@ -44,7 +44,4 @@ make sdk
 - **Cleanups:** Keep cleanup passes scoped to `selfhost/*.ce` unless explicitly asked to touch `src/`, `tests/`, or `examples/`.
 - **Known intentional `boundary` functions in `selfhost/`:**
   - `main` (top-level entrypoint returning process exit code)
-  - `ce_check`, `ce_codegen`, `ce_codegen_header` (internal `boundary int` entrypoints called by `ce_*_unit` linear wrappers)
-  - `ce_read_file` (returns `char *` or `NULL` across the arena-backed helper API)
-  - `str_list_push` (fatal OOM abort wrapper for `list_push`)
-  - OS/file I/O helpers in `main.ce` that cross the `file.ce` linear handle boundary — prefer returning `choice` where clean without unnecessary churn.
+  - `file_exists`, `files_equal` (pure `bool` predicates crossing the `file.ce` linear handle boundary)

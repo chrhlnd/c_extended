@@ -460,7 +460,7 @@ static int struct_find_field(const TypeSym *ts, const char *fname) {
  * FlowState Helpers
  * ========================================================================= */
 /* FlowState.slots is bump-allocated in c->scratch and freed in one shot
- * by `defer arena_destroy(scratch_owner)` in ce_check(), so clones need no per-state free. */
+ * by `defer arena_destroy(scratch_owner)` in ce_check_unit(), so clones need no per-state free. */
 static FlowState flow_clone(Checker *c, const FlowState *fs) {
     FlowState out = { .slots = NULL, .count = fs->count, .defer_active_mask = fs->defer_active_mask, .terminated = fs->terminated };
     if (fs->count > 0) {
@@ -5126,23 +5126,20 @@ static int ce_check_with_scratch(CeArena *arena, CeArena *scratch, Program *prog
     return c.err_count;
 }
 
-boundary int ce_check(CeArena *arena, Program *prog) {
-    Ok(scratch_owner) = arena_create() else {
-        case Error:
-            fprintf(stderr, "ce: out of memory\n");
-            return 1;
-    };
-    defer arena_destroy(scratch_owner);
-    CeArena *scratch = borrow(scratch_owner) arena_ptr(scratch_owner);
-    return ce_check_with_scratch(arena, scratch, prog);
-}
-
 linear choice {
     Ok    { CompileUnit<Checked> unit; };
     Error {};
 }
 ce_check_unit(CeArena *arena, linear CompileUnit<Parsed> unit, Program *prog) {
-    int errs = ce_check(arena, prog);
+    Ok(scratch_owner) = arena_create() else {
+        case Error:
+            fprintf(stderr, "ce: out of memory\n");
+            unit_release(unit);
+            return Error {};
+    };
+    defer arena_destroy(scratch_owner);
+    CeArena *scratch = borrow(scratch_owner) arena_ptr(scratch_owner);
+    int errs = ce_check_with_scratch(arena, scratch, prog);
     if (errs > 0) {
         fprintf(stderr, "ce: %d check error(s)\n", errs);
         unit_release(unit);

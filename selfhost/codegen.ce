@@ -2212,15 +2212,20 @@ static int ce_codegen_with_scratch(CeArena *scratch, const Program *prog, FILE *
     return 0;
 }
 
-boundary int ce_codegen(const Program *prog, FILE *out, const char *self_header) {
+linear choice {
+    Ok    { CompileUnit<Checked> unit; };
+    Error { CompileUnit<Checked> unit; };
+}
+ce_codegen_unit(linear CompileUnit<Checked> unit, const Program *prog, FILE *out, const char *self_header) {
     Ok(scratch_owner) = arena_create() else {
         case Error:
             fprintf(stderr, "ce: out of memory\n");
-            return 1;
+            return Error { .unit = unit };
     };
     defer arena_destroy(scratch_owner);
     CeArena *scratch = borrow(scratch_owner) arena_ptr(scratch_owner);
-    return ce_codegen_with_scratch(scratch, prog, out, self_header);
+    ce_codegen_with_scratch(scratch, prog, out, self_header);
+    return Ok { .unit = unit };
 }
 
 static int ce_codegen_header_with_scratch(CeArena *scratch, const Program *prog, FILE *out) {
@@ -2294,23 +2299,18 @@ static int ce_codegen_header_with_scratch(CeArena *scratch, const Program *prog,
     return 0;
 }
 
-boundary int ce_codegen_header(const Program *prog, FILE *out) {
+linear choice {
+    Ok    { CompileUnit<Checked> unit; };
+    Error { CompileUnit<Checked> unit; };
+}
+ce_codegen_header_unit(linear CompileUnit<Checked> unit, const Program *prog, FILE *out) {
     Ok(scratch_owner) = arena_create() else {
         case Error:
             fprintf(stderr, "ce: out of memory\n");
-            return 1;
+            return Error { .unit = unit };
     };
     defer arena_destroy(scratch_owner);
     CeArena *scratch = borrow(scratch_owner) arena_ptr(scratch_owner);
-    return ce_codegen_header_with_scratch(scratch, prog, out);
-}
-
-linear CompileUnit<Checked> ce_codegen_unit(linear CompileUnit<Checked> unit, const Program *prog, FILE *out, const char *self_header) {
-    ce_codegen(prog, out, self_header);
-    return unit;
-}
-
-linear CompileUnit<Checked> ce_codegen_header_unit(linear CompileUnit<Checked> unit, const Program *prog, FILE *out) {
-    ce_codegen_header(prog, out);
-    return unit;
+    ce_codegen_header_with_scratch(scratch, prog, out);
+    return Ok { .unit = unit };
 }
