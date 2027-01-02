@@ -93,16 +93,3 @@ char *arena_strndup(CeArena *a, const char *s, size_t n) {
 char *arena_strdup(CeArena *a, const char *s) {
     return arena_strndup(a, s, strlen(s));
 }
-
-void *arena_da_grow(CeArena *a, void *arr, size_t count, size_t *cap, size_t elem_size) {
-    if (count >= *cap) {
-        size_t new_cap = *cap ? (*cap * 2) : 8;
-        void *new_arr = arena_alloc(a, new_cap * elem_size);
-        if (arr && count > 0) {
-            memcpy(new_arr, arr, count * elem_size);
-        }
-        *cap = new_cap;
-        return new_arr;
-    }
-    return arr;
-}
