@@ -133,28 +133,42 @@ choice {
     Ok    {};
     Error {};
 }
+file_replace(const char *tmp_path, const char *dst_path) {
+    remove(dst_path);
+    if (rename(tmp_path, dst_path) != 0) {
+        return Error {};
+    }
+    return Ok {};
+}
+
+choice {
+    Ok    {};
+    Error {};
+}
 commit_if_changed(CeArena *arena, const char *tmp_path, const char *dst_path) {
     if (file_exists(dst_path) && files_equal(tmp_path, dst_path)) {
         remove(tmp_path);
         return Ok {};
     }
-    remove(dst_path);
-    if (rename(tmp_path, dst_path) != 0) {
-        Ok(data) = ce_read_file(arena, tmp_path) else {
-            case Error:
-                remove(tmp_path);
-                return Error {};
-        };
-        Ok(out) = file_open_write(dst_path) else {
-            case Error:
-                remove(tmp_path);
-                return Error {};
-        };
-        defer file_close(out);
-        FILE *fp = borrow(out) file_fp(out);
-        fwrite(data, 1, strlen(data), fp);
-        remove(tmp_path);
-    }
+    Ok() = file_replace(tmp_path, dst_path) else {
+        case Error: {
+            Ok(data) = ce_read_file(arena, tmp_path) else {
+                case Error:
+                    remove(tmp_path);
+                    return Error {};
+            };
+            Ok(out) = file_open_write(dst_path) else {
+                case Error:
+                    remove(tmp_path);
+                    return Error {};
+            };
+            defer file_close(out);
+            FILE *fp = borrow(out) file_fp(out);
+            fwrite(data, 1, strlen(data), fp);
+            remove(tmp_path);
+            return Ok {};
+        }
+    };
     return Ok {};
 }
 
@@ -388,10 +402,16 @@ static void add_dep_idx(CeArena *arena, BuildModule *m, size_t dep_idx) {
     m->dep_count = m->dep_count + 1;
 }
 
-static void scan_module_deps(CeArena *arena, const char *src, const char *mod_path,
-                             const char **inc_dirs, size_t inc_dir_count,
-                             char ***out_imports, size_t *out_imp_count, size_t *out_imp_cap,
-                             BuildModule *m) {
+struct ImportList {
+    char **items;
+    size_t count;
+    size_t cap;
+};
+
+static ImportList scan_module_deps(CeArena *arena, const char *src, const char *mod_path,
+                                   const char **inc_dirs, size_t inc_dir_count,
+                                   BuildModule *m) {
+    ImportList out = { .items = NULL, .count = 0, .cap = 0 };
     size_t i = 0;
     bool at_line_start = true;
     while (src[i]) {
@@ -508,10 +528,9 @@ static void scan_module_deps(CeArena *arena, const char *src, const char *mod_pa
                         rel[j - sstart] = '\0';
                         char full_path[512];
                         resolve_relative_path(mod_path, rel, full_path, 512);
-                        char **imps = (char **)arena_da_grow(arena, *out_imports, *out_imp_count, out_imp_cap, sizeof(char *));
-                        *out_imports = imps;
-                        imps[*out_imp_count] = arena_strdup(arena, full_path);
-                        *out_imp_count = *out_imp_count + 1;
+                        out.items = (char **)arena_da_grow(arena, out.items, out.count, &out.cap, sizeof(char *));
+                        out.items[out.count] = arena_strdup(arena, full_path);
+                        out.count = out.count + 1;
                         i = j + 1;
                     }
                 }
@@ -520,6 +539,7 @@ static void scan_module_deps(CeArena *arena, const char *src, const char *mod_pa
         }
         i = i + 1;
     }
+    return out;
 }
 
 static size_t discover_module(BuildGraph *g, const char *raw_path) {
@@ -542,23 +562,21 @@ static size_t discover_module(BuildGraph *g, const char *raw_path) {
     g->mods[idx].stem = arena_strdup(g->arena, stem_buf);
     g->count = g->count + 1;
 
-    char **direct_imports = NULL;
-    size_t imp_count = 0;
-    size_t imp_cap = 0;
+    ImportList direct_imports = { .items = NULL, .count = 0, .cap = 0 };
     switch (ce_read_file(g->arena, norm)) {
         case Ok(src):
             g->mods[idx].src_ok = true;
             uint64_t h = fnv1a_str(fnv1a_offset(), norm);
             g->mods[idx].src_hash = fnv1a_bytes(h, (const unsigned char *)src, strlen(src));
-            scan_module_deps(g->arena, src, norm, g->inc_dirs, g->inc_dir_count,
-                             &direct_imports, &imp_count, &imp_cap, &g->mods[idx]);
+            direct_imports = scan_module_deps(g->arena, src, norm, g->inc_dirs, g->inc_dir_count,
+                                              &g->mods[idx]);
             break;
         case Error:
             break;
     }
 
-    for (size_t i = 0; i < imp_count; i = i + 1) {
-        size_t dep_idx = discover_module(g, direct_imports[i]);
+    for (size_t i = 0; i < direct_imports.count; i = i + 1) {
+        size_t dep_idx = discover_module(g, direct_imports.items[i]);
         add_dep_idx(g->arena, &g->mods[idx], dep_idx);
     }
 

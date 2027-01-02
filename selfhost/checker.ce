@@ -1216,9 +1216,13 @@ static void check_borrow_alias_liveness(Checker *c, int slot_idx, const FlowStat
     }
 }
 
-static int validate_borrow_binding(Checker *c, const FlowState *fs, const char *var_name,
-                                   const char *borrow_owner, bool var_is_linear,
-                                   bool has_init, const ExprVal *init_val, int line) {
+choice {
+    Valid   { int owner_slot; };
+    Invalid {};
+}
+validate_borrow_binding(Checker *c, const FlowState *fs, const char *var_name,
+                        const char *borrow_owner, bool has_init,
+                        const ExprVal *init_val, int line) {
     int owner_slot = -1;
     switch (find_var_slot(c, borrow_owner)) {
         case Found(slot): owner_slot = slot; break;
@@ -1228,26 +1232,26 @@ static int validate_borrow_binding(Checker *c, const FlowState *fs, const char *
         fprintf(stderr, "%s:%d: error: unknown owner variable '%s' in borrow(%s)\n",
                 c->filename, line, borrow_owner, borrow_owner);
         err_done(c, line);
+        return Invalid {};
     } else if (!c->vars[owner_slot].is_linear) {
         fprintf(stderr, "%s:%d: error: borrow owner '%s' must be a linear variable\n",
                 c->filename, line, borrow_owner);
         err_done(c, line);
-        owner_slot = -1;
+        return Invalid {};
     } else if (fs->slots[owner_slot].status != VSTATE_LIVE) {
         fprintf(stderr, "%s:%d: error: cannot borrow from consumed or uninitialized owner '%s'\n",
                 c->filename, line, borrow_owner);
         err_done(c, line);
-        owner_slot = -1;
+        return Invalid {};
     }
-    (void)var_is_linear;
-    if (has_init && init_val->is_borrow_alias && owner_slot >= 0 &&
+    if (has_init && init_val->is_borrow_alias &&
         !expr_has_borrow_owner(c, init_val, owner_slot)) {
         fprintf(stderr, "%s:%d: error: borrow(%s) on '%s' does not match borrowed owner '%s'\n",
                 c->filename, line, borrow_owner, var_name,
                 init_val->borrow_var_name ? init_val->borrow_var_name : "?");
         err_done(c, line);
     }
-    return owner_slot;
+    return Valid { .owner_slot = owner_slot };
 }
 
 static void check_borrow_arg(Checker *c, const ExprVal *val, const FlowState *fs,
@@ -1618,18 +1622,22 @@ slot_get_list_elem_owner(Checker *c, const SlotState *st) {
     return Missing {};
 }
 
-static int resolve_list_elem_owner(Checker *c, const ExprVal *lv, const FlowState *fs) {
+choice {
+    Found   { int owner_slot; };
+    Missing {};
+}
+resolve_list_elem_owner(Checker *c, const ExprVal *lv, const FlowState *fs) {
     switch (expr_get_list_fidx_owner(c, lv, 1024)) {
         case Found(owner_slot):
-            return owner_slot;
+            return Found { .owner_slot = owner_slot };
         case Missing:
             if (lv->var_idx >= 0 && (size_t)lv->var_idx < fs->count) {
                 switch (slot_get_list_elem_owner(c, &fs->slots[lv->var_idx])) {
-                    case Found(owner_slot): return owner_slot;
-                    case Missing:           return -1;
+                    case Found(owner_slot): return Found { .owner_slot = owner_slot };
+                    case Missing:           return Missing {};
                 }
             }
-            return -1;
+            return Missing {};
     }
 }
 
@@ -2107,16 +2115,19 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                             c->filename, e->line, c->vars[lhs_idx].name);
                     err_done(c, e->line);
                 } else {
-                    int owner_slot = validate_borrow_binding(c, fs, c->vars[lhs_idx].name,
-                                                             e->borrow_owner,
-                                                             c->vars[lhs_idx].is_linear,
-                                                             true, &rv, e->line);
                     slot_clear_borrow_owners(&fs->slots[lhs_idx]);
                     if (expr_has_any_borrow_owner(&rv)) {
                         slot_copy_borrow_owners_from_expr(c, &fs->slots[lhs_idx], fs, &rv, e->line);
                     }
-                    if (owner_slot >= 0 && !slot_has_borrow_owner(c, &fs->slots[lhs_idx], owner_slot)) {
-                        slot_add_borrow_owner(c, &fs->slots[lhs_idx], fs, owner_slot, e->line);
+                    switch (validate_borrow_binding(c, fs, c->vars[lhs_idx].name,
+                                                    e->borrow_owner, true, &rv, e->line)) {
+                        case Valid(owner_slot):
+                            if (!slot_has_borrow_owner(c, &fs->slots[lhs_idx], owner_slot)) {
+                                slot_add_borrow_owner(c, &fs->slots[lhs_idx], fs, owner_slot, e->line);
+                            }
+                            break;
+                        case Invalid:
+                            break;
                     }
                 }
             } else {
@@ -2260,7 +2271,11 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                     return res;
                 }
                 bool elem_lin = is_list_of_linear(c, lv.type);
-                int elem_owner = resolve_list_elem_owner(c, &lv, fs);
+                int elem_owner = -1;
+                switch (resolve_list_elem_owner(c, &lv, fs)) {
+                    case Found(oslot): elem_owner = oslot; break;
+                    case Missing:      break;
+                }
                 if (elem_lin && !lv.type->is_linear_list) {
                     fprintf(stderr, "%s:%d: error: list of linear type '%s' must be declared with 'linear [..]%s'\n", c->filename, e->line, lv.type->base_name, lv.type->base_name);
                     err_done(c, e->line);
@@ -2322,7 +2337,11 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                     err_done(c, e->line);
                     return res;
                 }
-                int elem_owner = resolve_list_elem_owner(c, &lv, fs);
+                int elem_owner = -1;
+                switch (resolve_list_elem_owner(c, &lv, fs)) {
+                    case Found(oslot): elem_owner = oslot; break;
+                    case Missing:      break;
+                }
                 if (sav.var_idx >= 0 && (!lv.is_borrow_alias || !expr_has_borrow_owner(c, &lv, sav.var_idx))) {
                     fprintf(stderr, "%s:%d: error: argument 3 in call to 'list_move' must be borrowed from '%s'\n", c->filename, e->line, c->vars[sav.var_idx].name);
                     err_done(c, e->line);
@@ -2358,7 +2377,11 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                     err_done(c, e->line);
                     return res;
                 }
-                int elem_owner = resolve_list_elem_owner(c, &lv, fs);
+                int elem_owner = -1;
+                switch (resolve_list_elem_owner(c, &lv, fs)) {
+                    case Found(oslot): elem_owner = oslot; break;
+                    case Missing:      break;
+                }
                 consume_val(c, &lv, fs, 0, NULL, e->line, "list_pop()");
                 char mbuf[128];
                 ce_list_mangle(lv.type, mbuf, 128);
@@ -2388,7 +2411,11 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                     err_done(c, e->line);
                     return res;
                 }
-                int elem_owner = resolve_list_elem_owner(c, &lv, fs);
+                int elem_owner = -1;
+                switch (resolve_list_elem_owner(c, &lv, fs)) {
+                    case Found(oslot): elem_owner = oslot; break;
+                    case Missing:      break;
+                }
                 consume_val(c, &lv, fs, 0, NULL, e->line, "list_take()");
                 char mbuf[128];
                 ce_list_mangle(lv.type, mbuf, 128);
@@ -2477,7 +2504,11 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                     err_done(c, e->line);
                     return res;
                 }
-                int rel_elem_owner = resolve_list_elem_owner(c, &lv, fs);
+                int rel_elem_owner = -1;
+                switch (resolve_list_elem_owner(c, &lv, fs)) {
+                    case Found(oslot): rel_elem_owner = oslot; break;
+                    case Missing:      break;
+                }
                 if (lv.type->is_linear_list) {
                     if (av.var_idx >= 0 && (!lv.is_borrow_alias || !expr_has_borrow_owner(c, &lv, av.var_idx))) {
                         fprintf(stderr, "%s:%d: error: argument 2 in call to 'list_release' must be borrowed from '%s'\n", c->filename, e->line, c->vars[av.var_idx].name);
@@ -2538,7 +2569,11 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                     err_done(c, e->line);
                     return res;
                 }
-                int rsv_elem_owner = resolve_list_elem_owner(c, &lv, fs);
+                int rsv_elem_owner = -1;
+                switch (resolve_list_elem_owner(c, &lv, fs)) {
+                    case Found(oslot): rsv_elem_owner = oslot; break;
+                    case Missing:      break;
+                }
                 if (lv.type->is_linear_list) {
                     if (av.var_idx >= 0 && (!lv.is_borrow_alias || !expr_has_borrow_owner(c, &lv, av.var_idx))) {
                         fprintf(stderr, "%s:%d: error: argument 2 in call to 'list_reserve' must be borrowed from '%s'\n", c->filename, e->line, c->vars[av.var_idx].name);
@@ -2599,7 +2634,11 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                     err_done(c, e->line);
                     return res;
                 }
-                int cmp_elem_owner = resolve_list_elem_owner(c, &lv, fs);
+                int cmp_elem_owner = -1;
+                switch (resolve_list_elem_owner(c, &lv, fs)) {
+                    case Found(oslot): cmp_elem_owner = oslot; break;
+                    case Missing:      break;
+                }
                 if (lv.type->is_linear_list) {
                     if (av.var_idx >= 0 && (!lv.is_borrow_alias || !expr_has_borrow_owner(c, &lv, av.var_idx))) {
                         fprintf(stderr, "%s:%d: error: argument 2 in call to 'list_try_compact' must be borrowed from '%s'\n", c->filename, e->line, c->vars[av.var_idx].name);
@@ -3906,9 +3945,12 @@ static void check_choice_bind(Checker *c, Stmt *s, FlowState *fs) {
 
     int bind_owner_slot = -1;
     if (s->borrow_owner) {
-        bind_owner_slot = validate_borrow_binding(c, fs,
-                                                  s->bind_case.variant_name ? s->bind_case.variant_name : "choice",
-                                                  s->borrow_owner, true, true, &sv, s->line);
+        switch (validate_borrow_binding(c, fs,
+                                        s->bind_case.variant_name ? s->bind_case.variant_name : "choice",
+                                        s->borrow_owner, true, &sv, s->line)) {
+            case Valid(oslot): bind_owner_slot = oslot; break;
+            case Invalid:      break;
+        }
     } else if (sv.is_borrow_alias) {
         const char *oname = (sv.borrow_owner_slot >= 0 && (size_t)sv.borrow_owner_slot < c->var_count)
                             ? c->vars[sv.borrow_owner_slot].name
@@ -4340,8 +4382,11 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
 
             int owner_slot = -1;
             if (s->borrow_owner) {
-                owner_slot = validate_borrow_binding(c, fs, s->name, s->borrow_owner, lin,
-                                                     s->expr1 != NULL, &iv, s->line);
+                switch (validate_borrow_binding(c, fs, s->name, s->borrow_owner,
+                                                s->expr1 != NULL, &iv, s->line)) {
+                    case Valid(oslot): owner_slot = oslot; break;
+                    case Invalid:      break;
+                }
             }
 
             int slot_idx = add_var_slot(c, fs, s->name, ty, lin, dmask, init_st, init_mask, s->line);
