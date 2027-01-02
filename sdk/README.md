@@ -256,7 +256,7 @@ Distilled from wrapping real C APIs (such as SDL3 GPU/audio/windowing in `ce_sdl
 
 ### Keywords & Built-ins Reference
 - **Keywords:** `linear`, `choice`, `boundary`, `import`, `defer`, `cancel`, `forget`, `transition`, `borrow`, `compact`, `restrict`, contextual `extern [linear] type`
-- **Syntax:** `[]T`, `const []T`, `[](T)`, `restrict []T`, `linear [..]T`, `linear [..](T)`, blessed `linear struct Allocator`, `s[a..b]`, `<S1 | S2>`, `<?var>`, `<_>`, `<fn>.Result`, `linear Type x = ...;` / `linear Type fn(linear Type x)` (required on linear locals, struct fields, consuming params & linear returns), `Variant(x) = expr [else { case ... }];`, `defer return <expr>;`, `T x = borrow(owner) expr;`, `x = borrow(owner) expr;`, `borrow(param) [linear] RetType fn(...)`, `&compact expr`
+- **Syntax:** `[]T`, `const []T`, `[](T)`, `restrict []T`, `linear [..]T`, `linear [..](T)`, built-in `linear struct Allocator` (or any duck-typed linear/non-linear struct with `ce_i_ctx`, `ce_i_grow`, `ce_i_free`), `s[a..b]`, `<S1 | S2>`, `<?var>`, `<_>`, `<fn>.Result`, `linear Type x = ...;` / `linear Type fn(linear Type x)` (required on linear locals, struct fields, consuming params & linear returns), `Variant(x) = expr [else { case ... }];`, `defer return <expr>;`, `T x = borrow(owner) expr;`, `x = borrow(owner) expr;`, `borrow(param) [linear] RetType fn(...)`, `&compact expr`
 - **C99/GCC passthrough:** `volatile`, `inline`, wide/UTF literals (`L"..."`, `L'x'`, `u8"..."`), scientific float literals (`1e9`, `1e-3`), `__attribute__((...))` / `__declspec(...)` / calling conventions (`WINAPI`, `CALLBACK`, `__stdcall`, ...), inline assembly (`__asm__ [volatile] (...)`), variadic definitions (`...`, `va_list`, `va_start`/`va_arg`/`va_copy`/`va_end`) — see `examples/c99_passthrough_demo.ce`
 
 | Built-in | Usage | Description |
@@ -272,10 +272,17 @@ Distilled from wrapping real C APIs (such as SDL3 GPU/audio/windowing in `ce_sdl
 | **`list_pop(xs)`** | `Some(xs, item) = borrow(a) list_pop(xs) else { case Empty(xs): ... };` | Pops the last linear element (`value` inherits element owner if any). |
 | **`list_take(xs, idx)`** | `Some(xs, item) = borrow(a) list_take(xs, i) else { case Empty(xs): ... };` | O(1) swap-remove of element `idx` from a `linear [..]T` of linear elements. |
 | **`list_reserve(a, xs, min_cap)`** | `Ok(xs) = borrow(a) list_reserve(a, xs, 64) else { case Oom(kept): ... };` | Pre-allocates capacity for at least `min_cap` elements; always returns 1-field `Ok { list }` / `Oom { list }` (`&xs` returns `bool` on non-linear `[..]T`). |
-| **`list_try_compact(a, xs)`** | `xs = borrow(a) list_try_compact(a, xs);` | Best-effort shrink to fit `xs.len` via `a.grow` (or `a.free` if `len == 0`); leaves buffer untouched on `NULL` (`&xs` returns `bool`). |
-| **`list_release(a, xs)`** | `list_release(a, xs);` | Verifies owner `a`, consumes `xs`, calls `a.free` if non-`NULL`. Returns `Ok {}` / `NotEmpty { list }` for linear elements. |
-| **`list_release_with(a, xs, drop_fn)`** | `defer list_release_with(a, xs, handle_close);` | Drains remaining linear elements via `drop_fn`, then frees buffer. |
+| **`list_try_compact(a, xs)`** | `xs = borrow(a) list_try_compact(a, xs);` | Best-effort shrink to fit `xs.len` via `a.ce_i_grow` (or `a.ce_i_free` if `len == 0`); leaves buffer untouched on `NULL` (`&xs` returns `bool`). |
+| **`list_release(a, xs)`** | `list_release(a, xs);` | Verifies owner `a`, consumes `xs`, calls `a.ce_i_free` if non-`NULL`. Returns `Ok {}` / `NotEmpty { list }` for linear elements. |
+| **`list_release_with(a, xs, drop_fn)`** | `defer list_release_with(a, xs, handle_close);` | Drains remaining linear elements via `drop_fn`, then frees buffer via `a.ce_i_free`. |
 | **`forget(val)`** | `forget(h);` | Statically consumes a linear variable (private to defining module for encapsulated structs). |
 | **`transition(val, Type<S>)`** | `transition(s, Socket<Errored>)` | Zero-cost typestate transition (private to defining module for encapsulated structs). |
 | **`clone(owner.field)`** | `clone(s.ctrl)` | Strips borrow taint into a `linear struct`/`choice` field; requires `forget(owner)` on every path. |
 | **`cancel(name)`** | `cancel(rb);` | Statically deactivates a named `defer(name)` (zero runtime flag). |
+
+> **Duck-typed `Allocator` interface (`ce_i_*`):** Allocator-taking `list_*` built-ins accept any struct value (linear or non-linear, any name) defining the required bespoke fields:
+> - `void *ce_i_ctx;` (always required)
+> - `void *(*ce_i_grow)(void *ctx, void *ptr, size_t old_bytes, size_t new_bytes);` (`list_push`, `list_copy`, `list_reserve`, `list_move` dst, `list_try_compact`)
+> - `void (*ce_i_free)(void *ctx, void *ptr, size_t bytes);` (`list_release`, `list_release_with`, `list_move` src, `list_try_compact`)
+>
+> Linear allocator structs (such as the built-in `linear struct Allocator`) trigger full ownership/borrow checks; `linear [..]T` lists require a linear allocator. Non-linear structs work directly on non-linear `[..]T` lists.

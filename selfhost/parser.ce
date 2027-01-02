@@ -72,8 +72,8 @@ static bool expect(Parser *p, TokenKind k, const char *what) {
 
 /* Issue #23: error recovery must always make forward progress. When a
  * production fails without consuming the current token (e.g. a keyword in
- * type-name position), the enclosing recovery loop — which only stops at
- * ';', '}' or EOF — would spin forever, re-printing the same errors and
+ * type-name position), the enclosing recovery loop â€” which only stops at
+ * ';', '}' or EOF â€” would spin forever, re-printing the same errors and
  * burning CPU indefinitely. Skip the offending token and resync to the
  * next statement boundary. The underlying production already reported its
  * own diagnostic, so this stays silent. */
@@ -100,7 +100,7 @@ static void register_type(Parser *p, const char *name) {
     for (size_t i = 0; i < p->type_names.len; i = i + 1) {
         if (strcmp(p->type_names[i], name) == 0) return;
     }
-    linear Allocator a = Allocator { .ctx = (void *)p->arena, .grow = parser_arena_grow_cb, .free = NULL };
+    linear Allocator a = Allocator { .ce_i_ctx = (void *)p->arena, .ce_i_grow = parser_arena_grow_cb, .ce_i_free = NULL };
     defer drop_parser_alloc(a);
     list_push(a, &p->type_names, arena_strdup(p->arena, name));
 }
@@ -389,7 +389,7 @@ static TypeRef *parse_type(Parser *p) {
             advance(p);
             tr->state_wildcard = true;
         } else {
-            linear Allocator a = Allocator { .ctx = (void *)p->arena, .grow = parser_arena_grow_cb, .free = NULL };
+            linear Allocator a = Allocator { .ce_i_ctx = (void *)p->arena, .ce_i_grow = parser_arena_grow_cb, .ce_i_free = NULL };
             defer drop_parser_alloc(a);
             do {
                 if (match(p, TOK_QUESTION)) {
@@ -511,7 +511,7 @@ static FieldInitList parse_field_inits(Parser *p) {
         }
         fi.value = parse_assign_expr(p);
         {
-            linear Allocator al = Allocator { .ctx = (void *)p->arena, .grow = parser_arena_grow_cb, .free = NULL };
+            linear Allocator al = Allocator { .ce_i_ctx = (void *)p->arena, .ce_i_grow = parser_arena_grow_cb, .ce_i_free = NULL };
             defer drop_parser_alloc(al);
             list_push(al, &list.inits, fi);
         }
@@ -674,7 +674,7 @@ static Expr *parse_postfix(Parser *p) {
         if (match(p, TOK_LPAREN)) {
             ExprArgList args = { 0 };
             if (!check(p, TOK_RPAREN)) {
-                linear Allocator al = Allocator { .ctx = (void *)p->arena, .grow = parser_arena_grow_cb, .free = NULL };
+                linear Allocator al = Allocator { .ce_i_ctx = (void *)p->arena, .ce_i_grow = parser_arena_grow_cb, .ce_i_free = NULL };
                 defer drop_parser_alloc(al);
                 do {
                     Expr *arg = parse_assign_expr(p);
@@ -860,7 +860,7 @@ static Stmt *parse_var_decl(Parser *p, bool consume_semi) {
     if (check(p, TOK_COMMA)) {
         Stmt *multi = new_stmt(p, STMT_MULTI_DECL, start);
         {
-            linear Allocator al = Allocator { .ctx = (void *)p->arena, .grow = parser_arena_grow_cb, .free = NULL };
+            linear Allocator al = Allocator { .ce_i_ctx = (void *)p->arena, .ce_i_grow = parser_arena_grow_cb, .ce_i_free = NULL };
             defer drop_parser_alloc(al);
             list_push(al, &multi->stmts, first);
         }
@@ -881,7 +881,7 @@ static Stmt *parse_var_decl(Parser *p, bool consume_semi) {
                 d2->expr1 = parse_expr(p);
             }
             {
-                linear Allocator al = Allocator { .ctx = (void *)p->arena, .grow = parser_arena_grow_cb, .free = NULL };
+                linear Allocator al = Allocator { .ce_i_ctx = (void *)p->arena, .ce_i_grow = parser_arena_grow_cb, .ce_i_free = NULL };
                 defer drop_parser_alloc(al);
                 list_push(al, &multi->stmts, d2);
             }
@@ -946,7 +946,7 @@ static void parse_switch_cases(Parser *p, Stmt *s) {
                             const Token *b = peek(p);
                             if (expect(p, TOK_IDENT, "binding name")) {
                                 {
-                                    linear Allocator al = Allocator { .ctx = (void *)p->arena, .grow = parser_arena_grow_cb, .free = NULL };
+                                    linear Allocator al = Allocator { .ce_i_ctx = (void *)p->arena, .ce_i_grow = parser_arena_grow_cb, .ce_i_free = NULL };
                                     defer drop_parser_alloc(al);
                                     list_push(al, &sc.bindings, arena_strdup(p->arena, b->text));
                                     list_push(al, &sc.binding_ref_kind, is_ref ? 1 : 0);
@@ -972,7 +972,7 @@ static void parse_switch_cases(Parser *p, Stmt *s) {
                             const Token *b = peek(p);
                             if (expect(p, TOK_IDENT, "binding name")) {
                                 {
-                                    linear Allocator al = Allocator { .ctx = (void *)p->arena, .grow = parser_arena_grow_cb, .free = NULL };
+                                    linear Allocator al = Allocator { .ce_i_ctx = (void *)p->arena, .ce_i_grow = parser_arena_grow_cb, .ce_i_free = NULL };
                                     defer drop_parser_alloc(al);
                                     list_push(al, &sc.bindings, arena_strdup(p->arena, b->text));
                                     list_push(al, &sc.binding_ref_kind, is_ref ? 1 : 0);
@@ -993,7 +993,7 @@ static void parse_switch_cases(Parser *p, Stmt *s) {
                         const Token *b = peek(p);
                         if (expect(p, TOK_IDENT, "binding name")) {
                             {
-                                linear Allocator al = Allocator { .ctx = (void *)p->arena, .grow = parser_arena_grow_cb, .free = NULL };
+                                linear Allocator al = Allocator { .ce_i_ctx = (void *)p->arena, .ce_i_grow = parser_arena_grow_cb, .ce_i_free = NULL };
                                 defer drop_parser_alloc(al);
                                 list_push(al, &sc.bindings, arena_strdup(p->arena, b->text));
                                 list_push(al, &sc.binding_ref_kind, is_ref ? 1 : 0);
@@ -1019,14 +1019,14 @@ static void parse_switch_cases(Parser *p, Stmt *s) {
             Stmt *st = parse_stmt(p);
             if (p->pos == before) recover_and_skip(p);
             {
-                linear Allocator al = Allocator { .ctx = (void *)p->arena, .grow = parser_arena_grow_cb, .free = NULL };
+                linear Allocator al = Allocator { .ce_i_ctx = (void *)p->arena, .ce_i_grow = parser_arena_grow_cb, .ce_i_free = NULL };
                 defer drop_parser_alloc(al);
                 list_push(al, &sc.stmts, st);
             }
         }
 
         {
-            linear Allocator al = Allocator { .ctx = (void *)p->arena, .grow = parser_arena_grow_cb, .free = NULL };
+            linear Allocator al = Allocator { .ce_i_ctx = (void *)p->arena, .ce_i_grow = parser_arena_grow_cb, .ce_i_free = NULL };
             defer drop_parser_alloc(al);
             list_push(al, &s->cases, sc);
         }
@@ -1098,7 +1098,7 @@ static Stmt *parse_choice_bind(Parser *p) {
             const Token *b = peek(p);
             if (expect(p, TOK_IDENT, "binding name")) {
                 {
-                    linear Allocator al = Allocator { .ctx = (void *)p->arena, .grow = parser_arena_grow_cb, .free = NULL };
+                    linear Allocator al = Allocator { .ce_i_ctx = (void *)p->arena, .ce_i_grow = parser_arena_grow_cb, .ce_i_free = NULL };
                     defer drop_parser_alloc(al);
                     list_push(al, &s->bind_case.bindings, arena_strdup(p->arena, b->text));
                     list_push(al, &s->bind_case.binding_ref_kind, is_ref ? 1 : 0);
@@ -1280,7 +1280,7 @@ static Stmt *parse_block(Parser *p) {
         Stmt *st = parse_stmt(p);
         if (p->pos == before) recover_and_skip(p);
         {
-            linear Allocator al = Allocator { .ctx = (void *)p->arena, .grow = parser_arena_grow_cb, .free = NULL };
+            linear Allocator al = Allocator { .ce_i_ctx = (void *)p->arena, .ce_i_grow = parser_arena_grow_cb, .ce_i_free = NULL };
             defer drop_parser_alloc(al);
             list_push(al, &b->stmts, st);
         }
@@ -1294,7 +1294,7 @@ static Stmt *parse_block(Parser *p) {
  * ========================================================================= */
 static void parse_state_list(Parser *p, Decl *d) {
     if (match(p, TOK_LT)) {
-        linear Allocator a = Allocator { .ctx = (void *)p->arena, .grow = parser_arena_grow_cb, .free = NULL };
+        linear Allocator a = Allocator { .ce_i_ctx = (void *)p->arena, .ce_i_grow = parser_arena_grow_cb, .ce_i_free = NULL };
         defer drop_parser_alloc(a);
         do {
             const Token *st = peek(p);
@@ -1344,7 +1344,7 @@ static Decl *parse_struct_decl(Parser *p, bool is_linear, bool is_typedef, const
         fd.attrs = join_attrs(p, fpre, fpost);
         expect(p, TOK_SEMI, "';' after struct field");
         {
-            linear Allocator a = Allocator { .ctx = (void *)p->arena, .grow = parser_arena_grow_cb, .free = NULL };
+            linear Allocator a = Allocator { .ce_i_ctx = (void *)p->arena, .ce_i_grow = parser_arena_grow_cb, .ce_i_free = NULL };
             defer drop_parser_alloc(a);
             list_push(a, &d->fields, fd);
         }
@@ -1385,7 +1385,7 @@ static void parse_choice_variants(Parser *p, Decl *d) {
                 parse_optional_array_suffix(p, fd.type);
                 expect(p, TOK_SEMI, "';' after variant field");
                 {
-                    linear Allocator a = Allocator { .ctx = (void *)p->arena, .grow = parser_arena_grow_cb, .free = NULL };
+                    linear Allocator a = Allocator { .ce_i_ctx = (void *)p->arena, .ce_i_grow = parser_arena_grow_cb, .ce_i_free = NULL };
                     defer drop_parser_alloc(a);
                     list_push(a, &vd.fields, fd);
                 }
@@ -1395,7 +1395,7 @@ static void parse_choice_variants(Parser *p, Decl *d) {
         }
         match(p, TOK_SEMI);
         {
-            linear Allocator a = Allocator { .ctx = (void *)p->arena, .grow = parser_arena_grow_cb, .free = NULL };
+            linear Allocator a = Allocator { .ce_i_ctx = (void *)p->arena, .ce_i_grow = parser_arena_grow_cb, .ce_i_free = NULL };
             defer drop_parser_alloc(a);
             list_push(a, &d->variants, vd);
         }
@@ -1458,7 +1458,7 @@ static Decl *parse_func_tail(Parser *p, const Token *start, bool is_extern, bool
                 char *ppost = parse_attr_text(p);
                 pd.attrs = join_attrs(p, ppre, ppost);
                 {
-                    linear Allocator a = Allocator { .ctx = (void *)p->arena, .grow = parser_arena_grow_cb, .free = NULL };
+                    linear Allocator a = Allocator { .ce_i_ctx = (void *)p->arena, .ce_i_grow = parser_arena_grow_cb, .ce_i_free = NULL };
                     defer drop_parser_alloc(a);
                     list_push(a, &d->params, pd);
                 }
@@ -1477,7 +1477,7 @@ static Decl *parse_func_tail(Parser *p, const Token *start, bool is_extern, bool
 }
 
 static void push_decl(Parser *p, Program *prog, Decl *d) {
-    linear Allocator al = Allocator { .ctx = (void *)p->arena, .grow = parser_arena_grow_cb, .free = NULL };
+    linear Allocator al = Allocator { .ce_i_ctx = (void *)p->arena, .ce_i_grow = parser_arena_grow_cb, .ce_i_free = NULL };
     defer drop_parser_alloc(al);
     list_push(al, &prog->decls, d);
 }
@@ -1535,7 +1535,7 @@ static Decl *parse_enum_decl(Parser *p, bool is_typedef, const Token *start) {
         if (expect(p, TOK_IDENT, "enum item")) {
             Expr *val = NULL;
             if (match(p, TOK_ASSIGN)) val = parse_assign_expr(p);
-            linear Allocator a = Allocator { .ctx = (void *)p->arena, .grow = parser_arena_grow_cb, .free = NULL };
+            linear Allocator a = Allocator { .ce_i_ctx = (void *)p->arena, .ce_i_grow = parser_arena_grow_cb, .ce_i_free = NULL };
             defer drop_parser_alloc(a);
             list_push(a, &d->enum_items, arena_strdup(p->arena, it->text));
             list_push(a, &d->enum_values, val);
@@ -1640,7 +1640,7 @@ static bool already_imported(Parser *p, const char *path) {
 }
 
 /* Ancestor import chain: `import` is a visibility directive, so re-importing
- * a module already in the chain (a cycle) means "do nothing and move on" —
+ * a module already in the chain (a cycle) means "do nothing and move on" â€”
  * this guard exists purely to stop infinite parsing (issue #21). Each
  * recursive ce_parse() call gets a fresh Parser, so per-parser state cannot
  * see ancestors; track the chain process-wide instead. Push/pop are
@@ -1676,7 +1676,7 @@ static void add_imported_path(Parser *p, Program *prog, const char *path) {
     for (size_t i = 0; i < prog->imported_paths.len; i = i + 1) {
         if (strcmp(prog->imported_paths[i], path) == 0) return;
     }
-    linear Allocator a = Allocator { .ctx = (void *)p->arena, .grow = parser_arena_grow_cb, .free = NULL };
+    linear Allocator a = Allocator { .ce_i_ctx = (void *)p->arena, .ce_i_grow = parser_arena_grow_cb, .ce_i_free = NULL };
     defer drop_parser_alloc(a);
     list_push(a, &prog->imported_paths, arena_strdup(p->arena, path));
 }
@@ -1698,14 +1698,14 @@ static void handle_import(Parser *p, Program *prog, const Token *start) {
 
     /* `import` is a visibility directive: if the module is already in the
      * ancestor chain (a cycle), it is already being parsed and its public
-     * decls will be pulled in when it finishes — do nothing and move on
+     * decls will be pulled in when it finishes â€” do nothing and move on
      * (issue #21; the C side handles cycles via #pragma once headers and
      * the cycle-safe build graph) */
     if (import_in_chain(full_path)) return;
 
     if (already_imported(p, full_path)) return;
     {
-        linear Allocator a = Allocator { .ctx = (void *)p->arena, .grow = parser_arena_grow_cb, .free = NULL };
+        linear Allocator a = Allocator { .ce_i_ctx = (void *)p->arena, .ce_i_grow = parser_arena_grow_cb, .ce_i_free = NULL };
         defer drop_parser_alloc(a);
         list_push(a, &p->imported_files, arena_strdup(p->arena, full_path));
     }

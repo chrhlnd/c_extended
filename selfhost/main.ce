@@ -388,7 +388,7 @@ static void add_c_include(CeArena *arena, BuildModule *m, const char *path) {
     for (size_t i = 0; i < m->c_includes.len; i = i + 1) {
         if (strcmp(m->c_includes[i], path) == 0) return;
     }
-    linear Allocator al = Allocator { .ctx = (void *)arena, .grow = ce_arena_grow_cb, .free = NULL };
+    linear Allocator al = Allocator { .ce_i_ctx = (void *)arena, .ce_i_grow = ce_arena_grow_cb, .ce_i_free = NULL };
     defer drop_arena_alloc(al);
     list_push(al, &m->c_includes, arena_strdup(arena, path));
 }
@@ -397,7 +397,7 @@ static void add_dep_idx(CeArena *arena, BuildModule *m, size_t dep_idx) {
     for (size_t i = 0; i < m->deps.len; i = i + 1) {
         if (m->deps[i] == dep_idx) return;
     }
-    linear Allocator al = Allocator { .ctx = (void *)arena, .grow = ce_arena_grow_cb, .free = NULL };
+    linear Allocator al = Allocator { .ce_i_ctx = (void *)arena, .ce_i_grow = ce_arena_grow_cb, .ce_i_free = NULL };
     defer drop_arena_alloc(al);
     list_push(al, &m->deps, dep_idx);
 }
@@ -527,7 +527,7 @@ static ImportList scan_module_deps(CeArena *arena, const char *src, const char *
                         char full_path[512];
                         resolve_relative_path(mod_path, rel, full_path, 512);
                         {
-                            linear Allocator al = Allocator { .ctx = (void *)arena, .grow = ce_arena_grow_cb, .free = NULL };
+                            linear Allocator al = Allocator { .ce_i_ctx = (void *)arena, .ce_i_grow = ce_arena_grow_cb, .ce_i_free = NULL };
                             defer drop_arena_alloc(al);
                             list_push(al, &out.items, arena_strdup(arena, full_path));
                         }
@@ -560,7 +560,7 @@ static size_t discover_module(BuildGraph *g, const char *raw_path) {
     extract_stem(norm, stem_buf, 128);
     new_mod.stem = arena_strdup(g->arena, stem_buf);
     {
-        linear Allocator al = Allocator { .ctx = (void *)g->arena, .grow = ce_arena_grow_cb, .free = NULL };
+        linear Allocator al = Allocator { .ce_i_ctx = (void *)g->arena, .ce_i_grow = ce_arena_grow_cb, .ce_i_free = NULL };
         defer drop_arena_alloc(al);
         list_push(al, &g->mods, new_mod);
     }
@@ -584,7 +584,7 @@ static size_t discover_module(BuildGraph *g, const char *raw_path) {
     }
 
     {
-        linear Allocator al = Allocator { .ctx = (void *)g->arena, .grow = ce_arena_grow_cb, .free = NULL };
+        linear Allocator al = Allocator { .ce_i_ctx = (void *)g->arena, .ce_i_grow = ce_arena_grow_cb, .ce_i_free = NULL };
         defer drop_arena_alloc(al);
         list_push(al, &g->topo, idx);
     }
@@ -685,7 +685,7 @@ compile_unit(CeArena *arena, const char *in_path, const char *c_out,
     };
     defer unit_release(checked);
 
-    /* When a sibling header is emitted, the .c includes it (by basename —
+    /* When a sibling header is emitted, the .c includes it (by basename â€”
      * it sits next to the .h) and leaves type definitions to it; pragma
      * once dedupes import cycles. */
     char self_hdr[128];
@@ -773,7 +773,7 @@ run_build_mode(CeArena *arena, int argc, char **argv) {
     const char *cc = "gcc";
     bool no_cache = false;
 
-    linear Allocator alloc = Allocator { .ctx = (void *)arena, .grow = ce_arena_grow_cb, .free = NULL };
+    linear Allocator alloc = Allocator { .ce_i_ctx = (void *)arena, .ce_i_grow = ce_arena_grow_cb, .ce_i_free = NULL };
     defer drop_arena_alloc(alloc);
 
     linear [..](const char *) extra_flags = borrow(alloc) list_new();

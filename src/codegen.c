@@ -197,6 +197,30 @@ static const char *tok_op_str(TokenKind k) {
 }
 
 static void emit_expr(Codegen *cg, const Expr *e);
+
+static void emit_alloc_arg(Codegen *cg, const Expr *e, uint8_t kind) {
+    if (kind == 0) {
+        emit_expr(cg, e);
+        return;
+    }
+    fputs("((CeAllocator){ .ce_i_ctx = (", cg->out);
+    emit_expr(cg, e);
+    if (kind == 1) {
+        fputs(").ce_i_ctx, .ce_i_grow = (", cg->out);
+        emit_expr(cg, e);
+        fputs(").ce_i_grow, .ce_i_free = (", cg->out);
+        emit_expr(cg, e);
+        fputs(").ce_i_free })", cg->out);
+    } else if (kind == 2) {
+        fputs(").ce_i_ctx, .ce_i_grow = (", cg->out);
+        emit_expr(cg, e);
+        fputs(").ce_i_grow, .ce_i_free = NULL })", cg->out);
+    } else {
+        fputs(").ce_i_ctx, .ce_i_grow = NULL, .ce_i_free = (", cg->out);
+        emit_expr(cg, e);
+        fputs(").ce_i_free })", cg->out);
+    }
+}
 static void emit_stmt(Codegen *cg, const Stmt *s);
 
 static void emit_field_inits(Codegen *cg, const FieldInit *inits, size_t count) {
@@ -318,7 +342,7 @@ static void emit_expr_raw(Codegen *cg, const Expr *e) {
                 if (strcmp(fn, "list_push") == 0 && e->u.call.arg_count == 3 && e->u.call.resolved_slice_type) {
                     bool is_ptr_push = (e->u.call.args[1]->kind == EXPR_UNARY && e->u.call.args[1]->u.unary.op == TOK_AMP);
                     fprintf(cg->out, "%s_%s(", e->u.call.resolved_slice_type, is_ptr_push ? "push_ptr" : "push");
-                    emit_expr(cg, e->u.call.args[0]);
+                    emit_alloc_arg(cg, e->u.call.args[0], e->u.call.alloc_arg0_kind);
                     fputs(", ", cg->out);
                     emit_expr(cg, e->u.call.args[1]);
                     fputs(", ", cg->out);
@@ -328,7 +352,7 @@ static void emit_expr_raw(Codegen *cg, const Expr *e) {
                 }
                 if (strcmp(fn, "list_copy") == 0 && e->u.call.arg_count == 2 && e->u.call.resolved_slice_type) {
                     fprintf(cg->out, "%s_copy(", e->u.call.resolved_slice_type);
-                    emit_expr(cg, e->u.call.args[0]);
+                    emit_alloc_arg(cg, e->u.call.args[0], e->u.call.alloc_arg0_kind);
                     fputs(", ", cg->out);
                     emit_expr(cg, e->u.call.args[1]);
                     fputc(')', cg->out);
@@ -336,7 +360,7 @@ static void emit_expr_raw(Codegen *cg, const Expr *e) {
                 }
                 if (strcmp(fn, "list_release") == 0 && e->u.call.arg_count == 2 && e->u.call.resolved_slice_type) {
                     fprintf(cg->out, "%s_release(", e->u.call.resolved_slice_type);
-                    emit_expr(cg, e->u.call.args[0]);
+                    emit_alloc_arg(cg, e->u.call.args[0], e->u.call.alloc_arg0_kind);
                     fputs(", ", cg->out);
                     emit_expr(cg, e->u.call.args[1]);
                     fputc(')', cg->out);
@@ -358,7 +382,7 @@ static void emit_expr_raw(Codegen *cg, const Expr *e) {
                 }
                 if (strcmp(fn, "list_release_with") == 0 && e->u.call.arg_count == 3 && e->u.call.resolved_slice_type) {
                     fprintf(cg->out, "%s_release_with(", e->u.call.resolved_slice_type);
-                    emit_expr(cg, e->u.call.args[0]);
+                    emit_alloc_arg(cg, e->u.call.args[0], e->u.call.alloc_arg0_kind);
                     fputs(", ", cg->out);
                     emit_expr(cg, e->u.call.args[1]);
                     fputs(", ", cg->out);
@@ -368,9 +392,9 @@ static void emit_expr_raw(Codegen *cg, const Expr *e) {
                 }
                 if (strcmp(fn, "list_move") == 0 && e->u.call.arg_count == 3 && e->u.call.resolved_slice_type) {
                     fprintf(cg->out, "%s_move(", e->u.call.resolved_slice_type);
-                    emit_expr(cg, e->u.call.args[0]);
+                    emit_alloc_arg(cg, e->u.call.args[0], e->u.call.alloc_arg0_kind);
                     fputs(", ", cg->out);
-                    emit_expr(cg, e->u.call.args[1]);
+                    emit_alloc_arg(cg, e->u.call.args[1], e->u.call.alloc_arg1_kind);
                     fputs(", ", cg->out);
                     emit_expr(cg, e->u.call.args[2]);
                     fputc(')', cg->out);
@@ -379,7 +403,7 @@ static void emit_expr_raw(Codegen *cg, const Expr *e) {
                 if (strcmp(fn, "list_reserve") == 0 && e->u.call.arg_count == 3 && e->u.call.resolved_slice_type) {
                     bool is_ptr_reserve = (e->u.call.args[1]->kind == EXPR_UNARY && e->u.call.args[1]->u.unary.op == TOK_AMP);
                     fprintf(cg->out, "%s_%s(", e->u.call.resolved_slice_type, is_ptr_reserve ? "reserve_ptr" : "reserve");
-                    emit_expr(cg, e->u.call.args[0]);
+                    emit_alloc_arg(cg, e->u.call.args[0], e->u.call.alloc_arg0_kind);
                     fputs(", ", cg->out);
                     emit_expr(cg, e->u.call.args[1]);
                     fputs(", ", cg->out);
@@ -390,7 +414,7 @@ static void emit_expr_raw(Codegen *cg, const Expr *e) {
                 if (strcmp(fn, "list_try_compact") == 0 && e->u.call.arg_count == 2 && e->u.call.resolved_slice_type) {
                     bool is_ptr_compact = (e->u.call.args[1]->kind == EXPR_UNARY && e->u.call.args[1]->u.unary.op == TOK_AMP);
                     fprintf(cg->out, "%s_%s(", e->u.call.resolved_slice_type, is_ptr_compact ? "try_compact_ptr" : "try_compact");
-                    emit_expr(cg, e->u.call.args[0]);
+                    emit_alloc_arg(cg, e->u.call.args[0], e->u.call.alloc_arg0_kind);
                     fputs(", ", cg->out);
                     emit_expr(cg, e->u.call.args[1]);
                     fputc(')', cg->out);
@@ -1973,7 +1997,7 @@ static void emit_one_list_def(const Program *prog, const TypeRef *tr, FILE *out)
     fprintf(out, "        memcpy(out.ptr, xs.ptr, xs.len * sizeof(%s%s%s%s%s));\n",
             cqual, vqual, squal, tr->base_name, stars);
     fprintf(out, "        out.len = xs.len;\n    }\n");
-    fprintf(out, "    if (src.free && xs.ptr) src.free(src.ctx, xs.ptr, xs.cap * sizeof(%s%s%s%s%s));\n",
+    fprintf(out, "    if (src.ce_i_free && xs.ptr) src.ce_i_free(src.ce_i_ctx, xs.ptr, xs.cap * sizeof(%s%s%s%s%s));\n",
             cqual, vqual, squal, tr->base_name, stars);
     fprintf(out, "    r.tag = %s_MoveResult_Ok; r.as.Ok.list = out; return r;\n}\n", mbuf);
     fprintf(out, "static inline %s %s_try_compact(CeAllocator a, %s xs) {\n", mbuf, mbuf, mbuf);
@@ -1995,12 +2019,12 @@ static void emit_one_list_def(const Program *prog, const TypeRef *tr, FILE *out)
         fprintf(out, "static inline void %s_release_with(CeAllocator a, %s xs, void (*drop_fn)(%s%s%s%s%s)) {\n",
                 mbuf, mbuf, cqual, vqual, squal, tr->base_name, stars);
         fprintf(out, "    for (size_t i = 0; i < xs.len; i++) drop_fn(xs.ptr[i]);\n");
-        fprintf(out, "    if (a.free && xs.ptr) a.free(a.ctx, xs.ptr, xs.cap * sizeof(%s%s%s%s%s));\n}\n",
+        fprintf(out, "    if (a.ce_i_free && xs.ptr) a.ce_i_free(a.ce_i_ctx, xs.ptr, xs.cap * sizeof(%s%s%s%s%s));\n}\n",
                 cqual, vqual, squal, tr->base_name, stars);
         fprintf(out, "static inline %s_ReleaseResult %s_release(CeAllocator a, %s xs) {\n", mbuf, mbuf, mbuf);
         fprintf(out, "    %s_ReleaseResult r;\n", mbuf);
         fprintf(out, "    if (xs.len != 0) { r.tag = %s_ReleaseResult_NotEmpty; r.as.NotEmpty.list = xs; return r; }\n", mbuf);
-        fprintf(out, "    if (a.free && xs.ptr) a.free(a.ctx, xs.ptr, xs.cap * sizeof(%s%s%s%s%s));\n",
+        fprintf(out, "    if (a.ce_i_free && xs.ptr) a.ce_i_free(a.ce_i_ctx, xs.ptr, xs.cap * sizeof(%s%s%s%s%s));\n",
                 cqual, vqual, squal, tr->base_name, stars);
         fprintf(out, "    r.tag = %s_ReleaseResult_Ok; return r;\n}\n", mbuf);
     } else {
@@ -2008,7 +2032,7 @@ static void emit_one_list_def(const Program *prog, const TypeRef *tr, FILE *out)
         fprintf(out, "    return ce_list_compact_raw(a, (void **)&xs->ptr, &xs->cap, sizeof(%s%s%s%s%s), xs->len);\n}\n",
                 cqual, vqual, squal, tr->base_name, stars);
         fprintf(out, "static inline void %s_release(CeAllocator a, %s xs) {\n", mbuf, mbuf);
-        fprintf(out, "    if (a.free && xs.ptr) a.free(a.ctx, xs.ptr, xs.cap * sizeof(%s%s%s%s%s));\n}\n",
+        fprintf(out, "    if (a.ce_i_free && xs.ptr) a.ce_i_free(a.ce_i_ctx, xs.ptr, xs.cap * sizeof(%s%s%s%s%s));\n}\n",
                 cqual, vqual, squal, tr->base_name, stars);
     }
     fputs("#endif\n", out);
@@ -2077,14 +2101,14 @@ static void emit_slice_preamble(const Program *prog, SliceSet *ss, FILE *out, bo
               "#include <stdbool.h>\n"
               "#include <string.h>\n"
               "typedef struct CeAllocator {\n"
-              "    void *ctx;\n"
-              "    void *(*grow)(void *ctx, void *ptr, size_t old_bytes, size_t new_bytes);\n"
-              "    void (*free)(void *ctx, void *ptr, size_t bytes);\n"
+              "    void *ce_i_ctx;\n"
+              "    void *(*ce_i_grow)(void *ctx, void *ptr, size_t old_bytes, size_t new_bytes);\n"
+              "    void (*ce_i_free)(void *ctx, void *ptr, size_t bytes);\n"
               "} CeAllocator;\n"
               "static inline bool ce_list_grow_raw(CeAllocator a, void **ptr, size_t *cap, size_t elem_size, size_t min_cap) {\n"
               "    size_t new_cap = (*cap == 0) ? 8 : (*cap * 2);\n"
               "    if (new_cap < min_cap) new_cap = min_cap;\n"
-              "    void *np = a.grow(a.ctx, *ptr, (*cap) * elem_size, new_cap * elem_size);\n"
+              "    void *np = a.ce_i_grow(a.ce_i_ctx, *ptr, (*cap) * elem_size, new_cap * elem_size);\n"
               "    if (!np) return false;\n"
               "    *ptr = np;\n"
               "    *cap = new_cap;\n"
@@ -2093,13 +2117,13 @@ static void emit_slice_preamble(const Program *prog, SliceSet *ss, FILE *out, bo
               "static inline bool ce_list_compact_raw(CeAllocator a, void **ptr, size_t *cap, size_t elem_size, size_t len) {\n"
               "    if (len >= *cap) return true;\n"
               "    if (len == 0) {\n"
-              "        if (a.free && *ptr) a.free(a.ctx, *ptr, (*cap) * elem_size);\n"
+              "        if (a.ce_i_free && *ptr) a.ce_i_free(a.ce_i_ctx, *ptr, (*cap) * elem_size);\n"
               "        *ptr = NULL;\n"
               "        *cap = 0;\n"
               "        return true;\n"
               "    }\n"
-              "    if (!a.grow) return false;\n"
-              "    void *np = a.grow(a.ctx, *ptr, (*cap) * elem_size, len * elem_size);\n"
+              "    if (!a.ce_i_grow) return false;\n"
+              "    void *np = a.ce_i_grow(a.ce_i_ctx, *ptr, (*cap) * elem_size, len * elem_size);\n"
               "    if (!np) return false;\n"
               "    *ptr = np;\n"
               "    *cap = len;\n"

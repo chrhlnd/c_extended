@@ -1861,16 +1861,51 @@ static TypeSym *ensure_list_release_result_type(Checker *c, const TypeRef *list_
     return &c->types[c->types.len - 1];
 }
 
-static void check_allocator_arg(Checker *c, const ExprVal *av, int line, const char *what) {
-    if (!av->type || !av->type->base_name || strcmp(av->type->base_name, "Allocator") != 0 || av->type->pointer_depth > 0) {
-        fprintf(stderr, "%s:%d: error: %s expects a linear 'Allocator' as argument 1\n", c->filename, line, what);
+static uint8_t check_allocator_arg(Checker *c, const ExprVal *av, int line, const char *what, bool need_grow, bool need_free) {
+    if (!av->type || !av->type->base_name || av->type->pointer_depth > 0) {
+        fprintf(stderr, "%s:%d: error: %s expects an allocator struct value as argument\n", c->filename, line, what);
         err_done(c, line);
-        return;
+        return 0;
     }
-    if (av->var_idx < 0) {
-        fprintf(stderr, "%s:%d: error: allocator argument in %s must be a live variable\n", c->filename, line, what);
+    TypeSym *ats = find_type(c, av->type->base_name);
+    if (!ats || ats->kind != TSYM_STRUCT || !ats->decl) {
+        fprintf(stderr, "%s:%d: error: %s expects a struct allocator (got '%s')\n", c->filename, line, what, av->type->base_name);
         err_done(c, line);
+        return 0;
     }
+    bool has_ctx = false, has_grow = false, has_free = false;
+    Decl *ad = ats->decl;
+    for (size_t i = 0; i < ad->fields.len; i = i + 1) {
+        FieldDecl *fd = &ad->fields[i];
+        if (!fd->name || !fd->type) continue;
+        if (strcmp(fd->name, "ce_i_ctx") == 0 && fd->type->pointer_depth >= 1) has_ctx = true;
+        else if (strcmp(fd->name, "ce_i_grow") == 0 && fd->type->is_fn_ptr) has_grow = true;
+        else if (strcmp(fd->name, "ce_i_free") == 0 && fd->type->is_fn_ptr) has_free = true;
+    }
+    if (!has_ctx) {
+        fprintf(stderr, "%s:%d: error: allocator '%s' in %s is missing pointer field 'ce_i_ctx'\n", c->filename, line, av->type->base_name, what);
+        err_done(c, line);
+        return 0;
+    }
+    if (need_grow && !has_grow) {
+        fprintf(stderr, "%s:%d: error: allocator '%s' in %s is missing function pointer field 'ce_i_grow'\n", c->filename, line, av->type->base_name, what);
+        err_done(c, line);
+        return 0;
+    }
+    if (need_free && !has_free) {
+        fprintf(stderr, "%s:%d: error: allocator '%s' in %s is missing function pointer field 'ce_i_free'\n", c->filename, line, av->type->base_name, what);
+        err_done(c, line);
+        return 0;
+    }
+    if (av->is_linear && av->var_idx < 0) {
+        fprintf(stderr, "%s:%d: error: linear allocator argument in %s must be a live variable\n", c->filename, line, what);
+        err_done(c, line);
+        return 0;
+    }
+    if (strcmp(av->type->base_name, "Allocator") == 0) return 0;
+    if (has_grow && has_free) return 1;
+    if (has_grow) return 2;
+    return 3;
 }
 
 static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
@@ -2265,7 +2300,7 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                     return res;
                 }
                 ExprVal av = check_expr(c, args[0], fs);
-                check_allocator_arg(c, &av, e->line, "list_push()");
+                e->alloc_arg0_kind = check_allocator_arg(c, &av, e->line, "list_push()", true, false);
                 Expr *amp_op = expr_amp_operand(args[1]);
                 bool is_ptr_push = (amp_op != NULL);
                 ExprVal lv = check_expr(c, is_ptr_push ? amp_op : args[1], fs);
@@ -2323,7 +2358,10 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                     }
                 }
                 if (lv.type->is_linear_list) {
-                    if (av.var_idx >= 0 && (!lv.is_borrow_alias || !expr_has_borrow_owner(c, &lv, av.var_idx))) {
+                    if (!av.is_linear) {
+                        fprintf(stderr, "%s:%d: error: list_push() on linear '[..]%s' requires a linear allocator\n", c->filename, e->line, lv.type->base_name);
+                        err_done(c, e->line);
+                    } else if (av.var_idx >= 0 && (!lv.is_borrow_alias || !expr_has_borrow_owner(c, &lv, av.var_idx))) {
                         fprintf(stderr, "%s:%d: error: argument 2 in call to 'list_push' must be borrowed from '%s'\n", c->filename, e->line, c->vars[av.var_idx].name);
                         err_done(c, e->line);
                     }
@@ -2352,9 +2390,9 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                     return res;
                 }
                 ExprVal sav = check_expr(c, args[0], fs);
-                check_allocator_arg(c, &sav, e->line, "list_move()");
+                e->alloc_arg0_kind = check_allocator_arg(c, &sav, e->line, "list_move()", false, true);
                 ExprVal dav = check_expr(c, args[1], fs);
-                check_allocator_arg(c, &dav, e->line, "list_move()");
+                e->alloc_arg1_kind = check_allocator_arg(c, &dav, e->line, "list_move()", true, false);
                 ExprVal lv = check_expr(c, args[2], fs);
                 if (!lv.type || !lv.type->is_list || lv.type->pointer_depth > 0 || !lv.type->is_linear_list) {
                     fprintf(stderr, "%s:%d: error: list_move() argument 3 must be a 'linear [..]T' list\n", c->filename, e->line);
@@ -2366,7 +2404,10 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                     case Found(oslot): elem_owner = oslot; break;
                     case Missing:      break;
                 }
-                if (sav.var_idx >= 0 && (!lv.is_borrow_alias || !expr_has_borrow_owner(c, &lv, sav.var_idx))) {
+                if (!sav.is_linear || !dav.is_linear) {
+                    fprintf(stderr, "%s:%d: error: list_move() on linear '[..]%s' requires linear allocators\n", c->filename, e->line, lv.type->base_name);
+                    err_done(c, e->line);
+                } else if (sav.var_idx >= 0 && (!lv.is_borrow_alias || !expr_has_borrow_owner(c, &lv, sav.var_idx))) {
                     fprintf(stderr, "%s:%d: error: argument 3 in call to 'list_move' must be borrowed from '%s'\n", c->filename, e->line, c->vars[sav.var_idx].name);
                     err_done(c, e->line);
                 }
@@ -2463,12 +2504,16 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                     return res;
                 }
                 ExprVal av = check_expr(c, args[0], fs);
-                check_allocator_arg(c, &av, e->line, "list_copy()");
+                e->alloc_arg0_kind = check_allocator_arg(c, &av, e->line, "list_copy()", true, false);
                 ExprVal lv = check_expr(c, args[1], fs);
                 if (!lv.type || !lv.type->is_list || lv.type->pointer_depth > 0) {
                     fprintf(stderr, "%s:%d: error: list_copy() argument 2 must be a '[..]T' list\n", c->filename, e->line);
                     err_done(c, e->line);
                     return res;
+                }
+                if (lv.type->is_linear_list && !av.is_linear) {
+                    fprintf(stderr, "%s:%d: error: list_copy() on linear '[..]%s' requires a linear allocator\n", c->filename, e->line, lv.type->base_name);
+                    err_done(c, e->line);
                 }
                 if (is_list_of_linear(c, lv.type)) {
                     fprintf(stderr, "%s:%d: error: cannot copy list of linear type '%s' (use list_move in Phase 2b)\n", c->filename, e->line, lv.type->base_name);
@@ -2497,14 +2542,17 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                     return res;
                 }
                 ExprVal av = check_expr(c, args[0], fs);
-                check_allocator_arg(c, &av, e->line, "list_release_with()");
+                e->alloc_arg0_kind = check_allocator_arg(c, &av, e->line, "list_release_with()", false, true);
                 ExprVal lv = check_expr(c, args[1], fs);
                 if (!lv.type || !lv.type->is_list || lv.type->pointer_depth > 0 || !lv.type->is_linear_list || !is_list_of_linear(c, lv.type)) {
                     fprintf(stderr, "%s:%d: error: list_release_with() argument 2 must be a 'linear [..]T' list of linear elements\n", c->filename, e->line);
                     err_done(c, e->line);
                     return res;
                 }
-                if (av.var_idx >= 0 && (!lv.is_borrow_alias || !expr_has_borrow_owner(c, &lv, av.var_idx))) {
+                if (!av.is_linear) {
+                    fprintf(stderr, "%s:%d: error: list_release_with() on linear '[..]%s' requires a linear allocator\n", c->filename, e->line, lv.type->base_name);
+                    err_done(c, e->line);
+                } else if (av.var_idx >= 0 && (!lv.is_borrow_alias || !expr_has_borrow_owner(c, &lv, av.var_idx))) {
                     fprintf(stderr, "%s:%d: error: argument 2 in call to 'list_release_with' must be borrowed from '%s'\n", c->filename, e->line, c->vars[av.var_idx].name);
                     err_done(c, e->line);
                 }
@@ -2521,7 +2569,7 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                     return res;
                 }
                 ExprVal av = check_expr(c, args[0], fs);
-                check_allocator_arg(c, &av, e->line, "list_release()");
+                e->alloc_arg0_kind = check_allocator_arg(c, &av, e->line, "list_release()", false, true);
                 ExprVal lv = check_expr(c, args[1], fs);
                 if (!lv.type || !lv.type->is_list || lv.type->pointer_depth > 0) {
                     fprintf(stderr, "%s:%d: error: list_release() argument 2 must be a '[..]T' list\n", c->filename, e->line);
@@ -2534,7 +2582,10 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                     case Missing:      break;
                 }
                 if (lv.type->is_linear_list) {
-                    if (av.var_idx >= 0 && (!lv.is_borrow_alias || !expr_has_borrow_owner(c, &lv, av.var_idx))) {
+                    if (!av.is_linear) {
+                        fprintf(stderr, "%s:%d: error: list_release() on linear '[..]%s' requires a linear allocator\n", c->filename, e->line, lv.type->base_name);
+                        err_done(c, e->line);
+                    } else if (av.var_idx >= 0 && (!lv.is_borrow_alias || !expr_has_borrow_owner(c, &lv, av.var_idx))) {
                         fprintf(stderr, "%s:%d: error: argument 2 in call to 'list_release' must be borrowed from '%s'\n", c->filename, e->line, c->vars[av.var_idx].name);
                         err_done(c, e->line);
                     }
@@ -2564,7 +2615,7 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                     return res;
                 }
                 ExprVal av = check_expr(c, args[0], fs);
-                check_allocator_arg(c, &av, e->line, "list_reserve()");
+                e->alloc_arg0_kind = check_allocator_arg(c, &av, e->line, "list_reserve()", true, false);
                 Expr *amp_op = expr_amp_operand(args[1]);
                 bool is_ptr_reserve = (amp_op != NULL);
                 ExprVal lv = check_expr(c, is_ptr_reserve ? amp_op : args[1], fs);
@@ -2599,7 +2650,10 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                     case Missing:      break;
                 }
                 if (lv.type->is_linear_list) {
-                    if (av.var_idx >= 0 && (!lv.is_borrow_alias || !expr_has_borrow_owner(c, &lv, av.var_idx))) {
+                    if (!av.is_linear) {
+                        fprintf(stderr, "%s:%d: error: list_reserve() on linear '[..]%s' requires a linear allocator\n", c->filename, e->line, lv.type->base_name);
+                        err_done(c, e->line);
+                    } else if (av.var_idx >= 0 && (!lv.is_borrow_alias || !expr_has_borrow_owner(c, &lv, av.var_idx))) {
                         fprintf(stderr, "%s:%d: error: argument 2 in call to 'list_reserve' must be borrowed from '%s'\n", c->filename, e->line, c->vars[av.var_idx].name);
                         err_done(c, e->line);
                     }
@@ -2630,7 +2684,7 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                     return res;
                 }
                 ExprVal av = check_expr(c, args[0], fs);
-                check_allocator_arg(c, &av, e->line, "list_try_compact()");
+                e->alloc_arg0_kind = check_allocator_arg(c, &av, e->line, "list_try_compact()", true, true);
                 Expr *amp_op = expr_amp_operand(args[1]);
                 bool is_ptr_compact = (amp_op != NULL);
                 ExprVal lv = check_expr(c, is_ptr_compact ? amp_op : args[1], fs);
@@ -2664,7 +2718,10 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                     case Missing:      break;
                 }
                 if (lv.type->is_linear_list) {
-                    if (av.var_idx >= 0 && (!lv.is_borrow_alias || !expr_has_borrow_owner(c, &lv, av.var_idx))) {
+                    if (!av.is_linear) {
+                        fprintf(stderr, "%s:%d: error: list_try_compact() on linear '[..]%s' requires a linear allocator\n", c->filename, e->line, lv.type->base_name);
+                        err_done(c, e->line);
+                    } else if (av.var_idx >= 0 && (!lv.is_borrow_alias || !expr_has_borrow_owner(c, &lv, av.var_idx))) {
                         fprintf(stderr, "%s:%d: error: argument 2 in call to 'list_try_compact' must be borrowed from '%s'\n", c->filename, e->line, c->vars[av.var_idx].name);
                         err_done(c, e->line);
                     }
@@ -5145,20 +5202,20 @@ static int ce_check_with_scratch(CeArena *arena, CeArena *scratch, Program *prog
             linear Allocator al = Allocator { .ctx = (void *)c.arena, .grow = checker_arena_grow_cb, .free = NULL };
             defer drop_checker_alloc(al);
             FieldDecl f0 = { 0 };
-            f0.name = arena_strdup(c.arena, "ctx");
+            f0.name = arena_strdup(c.arena, "ce_i_ctx");
             f0.type = (TypeRef *)arena_alloc(c.arena, sizeof(TypeRef));
             f0.type->base_name = arena_strdup(c.arena, "void");
             f0.type->pointer_depth = 1;
             list_push(al, &ad->fields, f0);
             FieldDecl f1 = { 0 };
-            f1.name = arena_strdup(c.arena, "grow");
+            f1.name = arena_strdup(c.arena, "ce_i_grow");
             f1.type = (TypeRef *)arena_alloc(c.arena, sizeof(TypeRef));
             f1.type->base_name = arena_strdup(c.arena, "void");
             f1.type->pointer_depth = 1;
             f1.type->is_fn_ptr = true;
             list_push(al, &ad->fields, f1);
             FieldDecl f2 = { 0 };
-            f2.name = arena_strdup(c.arena, "free");
+            f2.name = arena_strdup(c.arena, "ce_i_free");
             f2.type = (TypeRef *)arena_alloc(c.arena, sizeof(TypeRef));
             f2.type->base_name = arena_strdup(c.arena, "void");
             f2.type->is_fn_ptr = true;

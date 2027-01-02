@@ -35,7 +35,7 @@ static void heap_free(void *ctx, void *ptr, size_t bytes) {
 }
 
 static linear Allocator heap_alloc_create(void) {
-    return Allocator { .ctx = NULL, .grow = heap_grow, .free = heap_free };
+    return Allocator { .ce_i_ctx = NULL, .ce_i_grow = heap_grow, .ce_i_free = heap_free };
 }
 
 static void heap_alloc_destroy(linear Allocator a) {

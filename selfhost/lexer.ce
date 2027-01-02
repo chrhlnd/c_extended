@@ -67,7 +67,7 @@ static void drop_lexer_alloc(linear Allocator a) {
 }
 
 static void push_tok(CeArena *arena, TokenList *list, TokenKind kind, const char *start, size_t len, int line, int col) {
-    linear Allocator al = Allocator { .ctx = (void *)arena, .grow = lexer_arena_grow_cb, .free = NULL };
+    linear Allocator al = Allocator { .ce_i_ctx = (void *)arena, .ce_i_grow = lexer_arena_grow_cb, .ce_i_free = NULL };
     defer drop_lexer_alloc(al);
     Token t = Token { .kind = kind, .text = arena_strndup(arena, start, len), .line = line, .col = col };
     list_push(al, &list->items, t);

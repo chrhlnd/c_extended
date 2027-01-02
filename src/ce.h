@@ -252,6 +252,8 @@ struct Expr {
             size_t arg_count;
             size_t arg_cap;
             char *resolved_slice_type; /* set by checker for slice()/str()/slice_array() */
+            uint8_t alloc_arg0_kind;   /* 0=Allocator, 1=grow+free, 2=grow, 3=free */
+            uint8_t alloc_arg1_kind;   /* used by list_move dst allocator */
         } call;
         struct {
             Expr *obj;

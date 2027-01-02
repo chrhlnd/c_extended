@@ -225,7 +225,7 @@ Distilled from wrapping real C APIs (such as SDL3 GPU/audio/windowing in `ce_sdl
 ## Language Reference (Additions Over C99)
 
 - **Keywords:** `linear`, `choice`, `boundary`, `import`, `defer`, `cancel`, `forget`, `transition`, `borrow`, `compact`, `restrict` (plus contextual `extern [linear] type Name[<S1, S2>];`)
-- **Types:** `[]T` / `const []T` (fat slice `{ ptr, len }`), `[](T)` (slice of pointer/qualified element), `[..]T` / `[..](T)` (non-linear growable list `{ ptr, len, cap }`), `linear [..]T` / `linear [..](T)` (linear owning growable list), blessed `linear struct Allocator` (`ctx`, `grow`, `free`)
+- **Types:** `[]T` / `const []T` (fat slice `{ ptr, len }`), `[](T)` (slice of pointer/qualified element), `[..]T` / `[..](T)` (non-linear growable list `{ ptr, len, cap }`), `linear [..]T` / `linear [..](T)` (linear owning growable list), built-in `linear struct Allocator` (and any duck-typed linear or non-linear struct implementing the `ce_i_*` allocator interface)
 - **Typestate Syntax:** `<S1, S2>` on decls, `<S1 | S2>` union states, `<?var>` state-preserving polymorphism, `<_>` wildcard sink, `<fn>.Result` for inline function-scoped choices
 - **C99 Interop:** `#include` / `#define` / `#ifdef` passthrough (the canonical way C declarations reach the compiler — see [interop guidance](#8-c-like-file-modules-import--encapsulation)), checker-only `extern` prototypes for C stdlib/OS APIs (not emitted; the `#include` supplies the real declaration), `volatile`, `inline`, wide/UTF string & char literals (`L"..."`, `L'x'`), scientific-notation float literals (`1e9`, `1e-3`), GCC/Clang/MSVC attributes & calling conventions (`__attribute__((...))`, `__declspec(...)`, `WINAPI`/`CALLBACK`/`__stdcall`), inline assembly (`__asm__ [volatile] (...)`), variadic CE definitions (`...`, `va_list`, `va_start`/`va_arg`/`va_copy`/`va_end`), `do/while`, bitwise/modulo assignments, multi-variable declarations, function pointers, forward `typedef struct Foo Foo;`
 
@@ -244,15 +244,23 @@ Distilled from wrapping real C APIs (such as SDL3 GPU/audio/windowing in `ce_sdl
 | **`list_pop(xs)`** | `Some(xs, item) = borrow(a) list_pop(xs) else { case Empty(xs): ... };` | Pops the last element from a `linear [..]T` of linear elements (no allocator arg). Returns `Some { list, value }` or `Empty { list }`; `value` inherits the list's element owner if any. |
 | **`list_take(xs, idx)`** | `Some(xs, item) = borrow(a) list_take(xs, i) else { case Empty(xs): ... };` | O(1) swap-remove of element `idx` from a `linear [..]T` of linear elements (returns `Empty { list }` if `idx >= len`). |
 | **`list_reserve(a, xs, min_cap)`** | `Ok(xs) = borrow(a) list_reserve(a, xs, 64) else { case Oom(kept): ... };` | Pre-allocates capacity for at least `min_cap` elements. Always returns 1-field `Ok { list }` / `Oom { list }` (including for linear element types). Supports `&xs` returning `bool` on non-linear `[..]T`. |
-| **`list_try_compact(a, xs)`** | `xs = borrow(a) list_try_compact(a, xs);` | Best-effort shrink to fit `xs.len` via `a.grow(ctx, ptr, old, new)` (or `a.free` if `len == 0`). Returns list unchanged if allocator returns `NULL` (non-linear `&xs` returns `bool`). |
-| **`list_release(a, xs)`** | `list_release(a, xs);` | Verifies `xs` is borrowed from `a`, consumes `xs`, and calls `a.free` if non-`NULL`. For linear element types, returns `Ok {}` / `NotEmpty { list }` instead of dropping non-empty elements. |
-| **`list_release_with(a, xs, drop_fn)`** | `defer list_release_with(a, xs, handle_close);` | Drains all remaining elements in a `linear [..]T` of linear elements by calling `drop_fn(elem)`, then frees the backing buffer via `a.free`. |
+| **`list_try_compact(a, xs)`** | `xs = borrow(a) list_try_compact(a, xs);` | Best-effort shrink to fit `xs.len` via `a.ce_i_grow(a.ce_i_ctx, ptr, old, new)` (or `a.ce_i_free` if `len == 0`). Returns list unchanged if allocator returns `NULL` (non-linear `&xs` returns `bool`). |
+| **`list_release(a, xs)`** | `list_release(a, xs);` | Verifies `xs` is borrowed from `a`, consumes `xs`, and calls `a.ce_i_free` if non-`NULL`. For linear element types, returns `Ok {}` / `NotEmpty { list }` instead of dropping non-empty elements. |
+| **`list_release_with(a, xs, drop_fn)`** | `defer list_release_with(a, xs, handle_close);` | Drains all remaining elements in a `linear [..]T` of linear elements by calling `drop_fn(elem)`, then frees the backing buffer via `a.ce_i_free`. |
 | **`forget(val)`** | `forget(h);` | Statically consumes a linear variable (destructor/sink, private to defining `.ce` module for encapsulated structs). |
 | **`transition(val, Type<S>)`** | `transition(s, Socket<Errored>)` | Zero-cost compile-time typestate transition (private to defining `.ce` module for encapsulated structs). |
 | **`clone(owner.field)`** | `clone(s.ctrl)` | Strips borrow taint only into a `linear struct` or `linear choice` field; requires sacrificing `owner` via `forget(owner)` on every path. |
 | **`cancel(name)`** | `cancel(rb);` | Statically deactivates a named `defer(name)` (zero runtime flag). |
 
-> **Dynamic lists (`linear [..]T` / `linear [..](T)`) & `Allocator`:** Use parentheses for pointer/qualified element types (`linear [..](const char *) names;`, `linear [..](char **) list;`) so outer pointers (`linear [..](char *) *out;`) stay unambiguous. Sub-slicing `xs[a..b]` yields a borrowed `[]T` view, and `xs[i]` is bounds-checked (opt out with `-DCE_NO_BOUNDS_CHECK`). See [examples/list_demo.ce](examples/list_demo.ce) and [examples/list_linear_demo.ce](examples/list_linear_demo.ce).
+> **Dynamic lists (`linear [..]T` / `linear [..](T)`) & the duck-typed `Allocator` interface:** All allocator-taking `list_*` built-ins accept **any struct value** (linear or non-linear, regardless of struct name) implementing the subset of the `ce_i_*` allocator interface that the operation requires:
+>
+> ```c
+> void *ce_i_ctx;                                                          // always required
+> void *(*ce_i_grow)(void *ctx, void *ptr, size_t old_bytes, size_t new_bytes); // list_push, list_copy, list_reserve, list_move (dst), list_try_compact
+> void (*ce_i_free)(void *ctx, void *ptr, size_t bytes);                   // list_release, list_release_with, list_move (src), list_try_compact
+> ```
+>
+> Passing a **linear** allocator struct (including the built-in `linear struct Allocator`) enables full ownership and borrow-owner enforcement; `linear [..]T` lists require a linear allocator. Passing a **non-linear** struct (e.g., a bump arena wrapper with only `ce_i_ctx` and `ce_i_grow`) works directly on non-linear `[..]T` lists without `defer` drop boilerplate. Use parentheses for pointer/qualified element types (`linear [..](const char *) names;`, `linear [..](char **) list;`) so outer pointers (`linear [..](char *) *out;`) stay unambiguous. Sub-slicing `xs[a..b]` yields a borrowed `[]T` view, and `xs[i]` is bounds-checked (opt out with `-DCE_NO_BOUNDS_CHECK`). See [examples/list_demo.ce](examples/list_demo.ce) and [examples/list_linear_demo.ce](examples/list_linear_demo.ce).
 
 ---
 

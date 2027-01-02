@@ -21,9 +21,9 @@ static void free_blk(borrow Allocator a, borrow(a) linear Block b) {
 }
 
 boundary int main(void) {
-    linear Allocator a1 = Allocator { .ctx = NULL, .grow = dummy_grow, .free = dummy_free };
-    linear Allocator a2 = Allocator { .ctx = NULL, .grow = dummy_grow, .free = dummy_free };
-    linear Allocator a3 = Allocator { .ctx = NULL, .grow = dummy_grow, .free = dummy_free };
+    linear Allocator a1 = Allocator { .ce_i_ctx = NULL, .ce_i_grow = dummy_grow, .ce_i_free = dummy_free };
+    linear Allocator a2 = Allocator { .ce_i_ctx = NULL, .ce_i_grow = dummy_grow, .ce_i_free = dummy_free };
+    linear Allocator a3 = Allocator { .ce_i_ctx = NULL, .ce_i_grow = dummy_grow, .ce_i_free = dummy_free };
 
     linear [..]Block xs = borrow(a1) list_new(Block);
 

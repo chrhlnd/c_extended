@@ -185,6 +185,8 @@ compact struct Expr {
     bool is_slice_index;
     bool is_compact_addr;
     char *resolved_name; /* resolved_slice_type (Call/SliceOp) or resolved choice_name (ChoiceLit) */
+    uint8_t alloc_arg0_kind; /* 0=Allocator, 1=grow+free, 2=grow, 3=free */
+    uint8_t alloc_arg1_kind; /* used by list_move dst allocator */
     char *borrow_owner;  /* non-NULL on Assign for: x = borrow(owner) expr */
     const char *wrap_state_type;
     int wrap_state_tag;
@@ -464,7 +466,7 @@ TypeRef *typeref_clone(CeArena *a, const TypeRef *t) {
     c->has_state_args = t->has_state_args;
     c->state_wildcard = t->state_wildcard;
     if (t->state_names.len > 0) {
-        linear Allocator al = Allocator { .ctx = (void *)a, .grow = ast_arena_grow_cb, .free = NULL };
+        linear Allocator al = Allocator { .ce_i_ctx = (void *)a, .ce_i_grow = ast_arena_grow_cb, .ce_i_free = NULL };
         defer drop_ast_alloc(al);
         for (size_t i = 0; i < t->state_names.len; i = i + 1) {
             list_push(al, &c->state_names, arena_strdup(a, t->state_names[i]));

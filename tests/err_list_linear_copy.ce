@@ -12,7 +12,7 @@ static void handle_close(linear Handle h) { forget(h); }
 static void drop_alloc(linear Allocator a) { forget(a); }
 
 boundary int main(void) {
-    linear Allocator a = Allocator { .ctx = NULL, .grow = dummy_grow, .free = dummy_free };
+    linear Allocator a = Allocator { .ce_i_ctx = NULL, .ce_i_grow = dummy_grow, .ce_i_free = dummy_free };
     defer drop_alloc(a);
     linear [..]Handle xs = borrow(a) list_new(Handle);
     defer list_release_with(a, xs, handle_close);

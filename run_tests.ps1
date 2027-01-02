@@ -331,7 +331,7 @@ static void lo_drop(linear Allocator a) {
 }
 
 int main(void) {
-    linear Allocator a = Allocator { .ctx = NULL, .grow = lo_grow, .free = lo_free };
+    linear Allocator a = Allocator { .ce_i_ctx = NULL, .ce_i_grow = lo_grow, .ce_i_free = lo_free };
     MeshBuilder mb = { 0 };
     Vertex3D v = Vertex3D { .px = 1.0f, .py = 2.0f, .pz = 3.0f };
     if (!list_push(a, &mb.verts, v)) {
