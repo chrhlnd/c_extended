@@ -78,11 +78,13 @@ boundary static bool file_exists(const char *path) {
     return true;
 }
 
-boundary static uint64_t fnv1a_file(uint64_t h, const char *path, bool *ok) {
+choice {
+    Ok    { uint64_t hash; };
+    Error {};
+}
+fnv1a_file(uint64_t h, const char *path) {
     Ok(fh) = file_open_read(path) else {
-        case Error:
-            if (ok) *ok = false;
-            return h;
+        case Error: return Error {};
     };
     defer file_close(fh);
     FILE *fp = borrow(fh) file_fp(fh);
@@ -92,8 +94,15 @@ boundary static uint64_t fnv1a_file(uint64_t h, const char *path, bool *ok) {
         if (n == 0) break;
         h = fnv1a_bytes(h, buf, n);
     }
-    if (ok) *ok = true;
-    return h;
+    return Ok { .hash = h };
+}
+
+static uint64_t fnv1a_file_tagged(uint64_t h, const char *path) {
+    h = fnv1a_str(h, path);
+    Ok(next_h) = fnv1a_file(h, path) else {
+        case Error: return fnv1a_u64(h, 0ULL);
+    };
+    return fnv1a_u64(next_h, 1ULL);
 }
 
 boundary static bool files_equal(const char *path_a, const char *path_b) {
@@ -120,10 +129,10 @@ boundary static bool files_equal(const char *path_a, const char *path_b) {
     return true;
 }
 
-boundary static bool commit_if_changed(CeArena *arena, const char *tmp_path, const char *dst_path) {
+boundary static void commit_if_changed(CeArena *arena, const char *tmp_path, const char *dst_path) {
     if (file_exists(dst_path) && files_equal(tmp_path, dst_path)) {
         remove(tmp_path);
-        return false;
+        return;
     }
     remove(dst_path);
     if (rename(tmp_path, dst_path) != 0) {
@@ -132,7 +141,7 @@ boundary static bool commit_if_changed(CeArena *arena, const char *tmp_path, con
             Ok(out) = file_open_write(dst_path) else {
                 case Error:
                     remove(tmp_path);
-                    return true;
+                    return;
             };
             defer file_close(out);
             FILE *fp = borrow(out) file_fp(out);
@@ -140,18 +149,21 @@ boundary static bool commit_if_changed(CeArena *arena, const char *tmp_path, con
         }
         remove(tmp_path);
     }
-    return true;
 }
 
-boundary static bool read_hash_file(const char *path, uint64_t *out_hash) {
+choice {
+    Ok    { uint64_t hash; };
+    Error {};
+}
+read_hash_file(const char *path) {
     Ok(fh) = file_open_read(path) else {
-        case Error: return false;
+        case Error: return Error {};
     };
     defer file_close(fh);
     FILE *fp = borrow(fh) file_fp(fh);
     char buf[32];
     size_t n = fread(buf, 1, 31, fp);
-    if (n < 16) return false;
+    if (n < 16) return Error {};
     buf[n] = '\0';
     uint64_t val = 0;
     for (int i = 0; i < 16; i = i + 1) {
@@ -160,11 +172,17 @@ boundary static bool read_hash_file(const char *path, uint64_t *out_hash) {
         if (c >= '0' && c <= '9') d = (uint64_t)(c - '0');
         else if (c >= 'a' && c <= 'f') d = (uint64_t)(c - 'a' + 10);
         else if (c >= 'A' && c <= 'F') d = (uint64_t)(c - 'A' + 10);
-        else return false;
+        else return Error {};
         val = (val << 4) | d;
     }
-    *out_hash = val;
-    return true;
+    return Ok { .hash = val };
+}
+
+static bool hash_file_matches(const char *path, uint64_t expected) {
+    Ok(cached) = read_hash_file(path) else {
+        case Error: return false;
+    };
+    return cached == expected;
 }
 
 boundary static void write_hash_file(const char *path, uint64_t hash) {
@@ -178,17 +196,18 @@ boundary static void write_hash_file(const char *path, uint64_t hash) {
 
 static uint64_t compute_compiler_hash(const char *argv0) {
     uint64_t h = fnv1a_str(fnv1a_offset(), "ce-cache-v1");
-    bool ok = false;
     if (argv0 && argv0[0]) {
-        h = fnv1a_file(h, argv0, &ok);
-        if (!ok) {
-            char exe_path[512];
-            snprintf(exe_path, 512, "%s.exe", argv0);
-            h = fnv1a_file(h, exe_path, &ok);
-        }
-        if (!ok) {
-            h = fnv1a_str(h, argv0);
-        }
+        Ok(h1) = fnv1a_file(h, argv0) else {
+            case Error: {
+                char exe_path[512];
+                snprintf(exe_path, 512, "%s.exe", argv0);
+                Ok(h2) = fnv1a_file(h, exe_path) else {
+                    case Error: return fnv1a_str(h, argv0);
+                };
+                return h2;
+            }
+        };
+        return h1;
     }
     return h;
 }
@@ -562,16 +581,10 @@ static void hash_obj_deps_dfs(const BuildGraph *g, size_t root_idx, size_t idx,
     if (idx != root_idx) {
         char mh[512];
         snprintf(mh, 512, "%s/%s.h", tmp_dir, m->stem);
-        bool ok = false;
-        *h = fnv1a_str(*h, mh);
-        *h = fnv1a_file(*h, mh, &ok);
-        *h = fnv1a_u64(*h, ok ? 1ULL : 0ULL);
+        *h = fnv1a_file_tagged(*h, mh);
     }
     for (size_t i = 0; i < m->c_inc_count; i = i + 1) {
-        bool ok = false;
-        *h = fnv1a_str(*h, m->c_includes[i]);
-        *h = fnv1a_file(*h, m->c_includes[i], &ok);
-        *h = fnv1a_u64(*h, ok ? 1ULL : 0ULL);
+        *h = fnv1a_file_tagged(*h, m->c_includes[i]);
     }
     for (size_t i = 0; i < m->dep_count; i = i + 1) {
         hash_obj_deps_dfs(g, root_idx, m->deps[i], tmp_dir, seen, h);
@@ -583,10 +596,7 @@ static uint64_t compute_module_obj_hash(const BuildGraph *g, size_t idx,
     const BuildModule *m = &g->mods[idx];
     char mc[512];
     snprintf(mc, 512, "%s/%s.c", tmp_dir, m->stem);
-    bool ok = false;
-    uint64_t h = fnv1a_str(compile_cfg_hash, mc);
-    h = fnv1a_file(h, mc, &ok);
-    h = fnv1a_u64(h, ok ? 1ULL : 0ULL);
+    uint64_t h = fnv1a_file_tagged(compile_cfg_hash, mc);
 
     bool *seen = (bool *)arena_alloc(g->arena, g->count * sizeof(bool));
     memset(seen, 0, g->count * sizeof(bool));
@@ -611,7 +621,7 @@ static bool is_linker_only_flag(const char *arg) {
  * Single Unit Compilation (with Write-If-Changed)
  * ========================================================================= */
 boundary static int compile_unit(CeArena *arena, const char *in_path, const char *c_out,
-                                 const char *h_out, bool emit_stdout, Program **out_prog) {
+                                 const char *h_out, bool emit_stdout) {
     char *src = ce_read_file(arena, in_path);
     if (!src) {
         fprintf(stderr, "ce: cannot open '%s'\n", in_path);
@@ -633,22 +643,23 @@ boundary static int compile_unit(CeArena *arena, const char *in_path, const char
     };
     defer unit_release(checked);
 
+    /* When a sibling header is emitted, the .c includes it (by basename —
+     * it sits next to the .h) and leaves type definitions to it; pragma
+     * once dedupes import cycles. */
+    char self_hdr[128];
+    const char *self_hdr_arg = NULL;
+    if (h_out) {
+        const char *hs1 = strrchr(h_out, '/');
+        const char *hs2 = strrchr(h_out, '\\');
+        const char *hbase = (hs1 > hs2 ? hs1 : hs2);
+        hbase = hbase ? hbase + 1 : h_out;
+        snprintf(self_hdr, 128, "%s", hbase);
+        self_hdr_arg = self_hdr;
+    }
+
     if (c_out) {
         char tmp_c[560];
         snprintf(tmp_c, 560, "%s.ce_tmp_out", c_out);
-        /* When a sibling header is emitted, the .c includes it (by basename —
-         * it sits next to the .h) and leaves type definitions to it; pragma
-         * once dedupes import cycles. */
-        char self_hdr[128];
-        const char *self_hdr_arg = NULL;
-        if (h_out) {
-            const char *hs1 = strrchr(h_out, '/');
-            const char *hs2 = strrchr(h_out, '\\');
-            const char *hbase = (hs1 > hs2 ? hs1 : hs2);
-            hbase = hbase ? hbase + 1 : h_out;
-            snprintf(self_hdr, 128, "%s", hbase);
-            self_hdr_arg = self_hdr;
-        }
         {
             Ok(fh) = file_open_write(tmp_c) else {
                 case Error:
@@ -661,16 +672,6 @@ boundary static int compile_unit(CeArena *arena, const char *in_path, const char
         }
         commit_if_changed(arena, tmp_c, c_out);
     } else if (emit_stdout) {
-        char self_hdr[128];
-        const char *self_hdr_arg = NULL;
-        if (h_out) {
-            const char *hs1 = strrchr(h_out, '/');
-            const char *hs2 = strrchr(h_out, '\\');
-            const char *hbase = (hs1 > hs2 ? hs1 : hs2);
-            hbase = hbase ? hbase + 1 : h_out;
-            snprintf(self_hdr, 128, "%s", hbase);
-            self_hdr_arg = self_hdr;
-        }
         checked = ce_codegen_unit(checked, prog, stdout, self_hdr_arg);
     }
 
@@ -690,9 +691,6 @@ boundary static int compile_unit(CeArena *arena, const char *in_path, const char
         commit_if_changed(arena, tmp_h, h_out);
     }
 
-    if (out_prog) {
-        *out_prog = prog;
-    }
     return 0;
 }
 
@@ -839,11 +837,10 @@ static int run_build_mode(CeArena *arena, int argc, char **argv) {
         snprintf(mhash, 512, "%s/%s.ce.hash", tmp_dir, m->stem);
 
         uint64_t ce_hash = compute_module_ce_hash(&g, idx, compiler_hash);
-        uint64_t cached_hash = 0;
         bool fresh = !no_cache && m->src_ok && file_exists(mc) && file_exists(mh) &&
-                     read_hash_file(mhash, &cached_hash) && cached_hash == ce_hash;
+                     hash_file_matches(mhash, ce_hash);
         if (!fresh) {
-            if (compile_unit(arena, m->path, mc, mh, false, NULL) != 0) {
+            if (compile_unit(arena, m->path, mc, mh, false) != 0) {
                 return 1;
             }
             write_hash_file(mhash, ce_hash);
@@ -870,9 +867,8 @@ static int run_build_mode(CeArena *arena, int argc, char **argv) {
 
         uint64_t obj_hash = compute_module_obj_hash(&g, idx, tmp_dir, compile_cfg_hash);
         m->obj_hash = obj_hash;
-        uint64_t cached_hash = 0;
         bool fresh = !no_cache && file_exists(mo) &&
-                     read_hash_file(ohash, &cached_hash) && cached_hash == obj_hash;
+                     hash_file_matches(ohash, obj_hash);
         if (!fresh) {
             char cmd[4096];
             snprintf(cmd, 4096, "%s -std=c99 -Wall -Wextra -Werror -I%s -c \"%s\" -o \"%s\"",
@@ -902,16 +898,20 @@ static int run_build_mode(CeArena *arena, int argc, char **argv) {
     for (size_t i = 0; i < extra_flags.len; i = i + 1) {
         link_hash = fnv1a_str(link_hash, extra_flags[i]);
         if (extra_flags[i][0] != '-' && file_exists(extra_flags[i])) {
-            bool ok = false;
-            link_hash = fnv1a_file(link_hash, extra_flags[i], &ok);
+            switch (fnv1a_file(link_hash, extra_flags[i])) {
+                case Ok(next_h):
+                    link_hash = next_h;
+                    break;
+                case Error:
+                    break;
+            }
         }
     }
 
     char lhash[512];
     snprintf(lhash, 512, "%s/%s.link.hash", tmp_dir, g.mods[entry_idx].stem);
-    uint64_t cached_link = 0;
     bool link_fresh = !no_cache && !any_obj_rebuilt && file_exists(out_exe) &&
-                      read_hash_file(lhash, &cached_link) && cached_link == link_hash;
+                      hash_file_matches(lhash, link_hash);
     if (!link_fresh) {
         char cmd[4096];
         snprintf(cmd, 4096, "%s", cc);
@@ -987,11 +987,11 @@ boundary int main(int argc, char **argv) {
     }
 
     if (check_only) {
-        return compile_unit(arena, in_path, NULL, NULL, false, NULL);
+        return compile_unit(arena, in_path, NULL, NULL, false);
     }
 
     if (!out_path) {
-        return compile_unit(arena, in_path, NULL, hdr_path, true, NULL);
+        return compile_unit(arena, in_path, NULL, hdr_path, true);
     }
 
     char auto_hdr[512];
@@ -1005,5 +1005,5 @@ boundary int main(int argc, char **argv) {
         }
     }
 
-    return compile_unit(arena, in_path, out_path, target_hdr, false, NULL);
+    return compile_unit(arena, in_path, out_path, target_hdr, false);
 }
