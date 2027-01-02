@@ -376,7 +376,7 @@ static uint64_t resolve_state_mask(Checker *c, const TypeRef *tr, const TypeSym 
         return all_states_mask(ts);
     }
     uint64_t mask = 0;
-    for (size_t i = 0; i < tr->state_count; i = i + 1) {
+    for (size_t i = 0; i < tr->state_names.len; i = i + 1) {
         if (is_state_var_name(tr->state_names[i])) {
             int vid = intern_state_var(c, tr->state_names[i], line);
             mask |= ((uint64_t)1) << (38 + vid);
@@ -679,7 +679,7 @@ state_mask_first_bit(uint64_t mask) {
 }
 
 static bool typeref_is_explicit_union(const TypeRef *tr) {
-    return tr && tr->has_state_args && !tr->state_wildcard && tr->state_count > 1;
+    return tr && tr->has_state_args && !tr->state_wildcard && tr->state_names.len > 1;
 }
 
 static void maybe_annotate_state_wrap(Expr *e, const TypeSym *ts, const TypeRef *expected_tr,

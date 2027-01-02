@@ -73,7 +73,7 @@ static void emit_line_directive(Codegen *cg, int line) {
 
 static bool typeref_is_union_state(const TypeRef *tr) {
     if (!tr || !tr->has_state_args || tr->state_wildcard) return false;
-    return tr->state_count > 1;
+    return tr->state_names.len > 1;
 }
 
 static void emit_type(Codegen *cg, const TypeRef *tr) {

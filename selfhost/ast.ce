@@ -144,9 +144,7 @@ compact struct TypeRef {
 
     bool has_state_args;
     bool state_wildcard;
-    char **state_names;
-    size_t state_count;
-    size_t state_cap;
+    [..](char *) state_names;
 };
 
 /* =========================================================================
@@ -457,6 +455,17 @@ void unit_release(linear CompileUnit<_> u) {
 /* =========================================================================
  * Shared AST Utilities
  * ========================================================================= */
+static void *ast_arena_grow_cb(void *ctx, void *ptr, size_t old_bytes, size_t new_bytes) {
+    CeArena *a = (CeArena *)ctx;
+    void *np = arena_alloc(a, new_bytes);
+    if (ptr && old_bytes > 0) memcpy(np, ptr, old_bytes);
+    return np;
+}
+
+static void drop_ast_alloc(linear Allocator a) {
+    forget(a);
+}
+
 TypeRef *typeref_clone(CeArena *a, const TypeRef *t) {
     if (!t) return NULL;
     TypeRef *c = (TypeRef *)arena_alloc(a, sizeof(TypeRef));
@@ -476,10 +485,12 @@ TypeRef *typeref_clone(CeArena *a, const TypeRef *t) {
     c->fn_ptr_params = t->fn_ptr_params ? arena_strdup(a, t->fn_ptr_params) : NULL;
     c->has_state_args = t->has_state_args;
     c->state_wildcard = t->state_wildcard;
-    for (size_t i = 0; i < t->state_count; i = i + 1) {
-        c->state_names = (char **)arena_da_grow(a, c->state_names, c->state_count, &c->state_cap, sizeof(char *));
-        c->state_names[c->state_count] = arena_strdup(a, t->state_names[i]);
-        c->state_count = c->state_count + 1;
+    if (t->state_names.len > 0) {
+        linear Allocator al = Allocator { .ctx = (void *)a, .grow = ast_arena_grow_cb, .free = NULL };
+        defer drop_ast_alloc(al);
+        for (size_t i = 0; i < t->state_names.len; i = i + 1) {
+            list_push(al, &c->state_names, arena_strdup(a, t->state_names[i]));
+        }
     }
     return c;
 }

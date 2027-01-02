@@ -389,22 +389,20 @@ static TypeRef *parse_type(Parser *p) {
             advance(p);
             tr->state_wildcard = true;
         } else {
+            linear Allocator a = Allocator { .ctx = (void *)p->arena, .grow = parser_arena_grow_cb, .free = NULL };
+            defer drop_parser_alloc(a);
             do {
                 if (match(p, TOK_QUESTION)) {
                     const Token *st = peek(p);
                     if (expect(p, TOK_IDENT, "state variable name after '?'")) {
                         char vbuf[128];
                         snprintf(vbuf, 128, "?%s", st->text);
-                        tr->state_names = (char **)arena_da_grow(p->arena, tr->state_names, tr->state_count, &tr->state_cap, sizeof(char *));
-                        tr->state_names[tr->state_count] = arena_strdup(p->arena, vbuf);
-                        tr->state_count = tr->state_count + 1;
+                        list_push(a, &tr->state_names, arena_strdup(p->arena, vbuf));
                     }
                 } else {
                     const Token *st = peek(p);
                     if (expect(p, TOK_IDENT, "state name")) {
-                        tr->state_names = (char **)arena_da_grow(p->arena, tr->state_names, tr->state_count, &tr->state_cap, sizeof(char *));
-                        tr->state_names[tr->state_count] = arena_strdup(p->arena, st->text);
-                        tr->state_count = tr->state_count + 1;
+                        list_push(a, &tr->state_names, arena_strdup(p->arena, st->text));
                     }
                 }
             } while (match(p, TOK_PIPE));
