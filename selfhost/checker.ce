@@ -593,13 +593,6 @@ find_var_slot(Checker *c, const char *name) {
     return Missing {};
 }
 
-static int find_var_slot_or_neg(Checker *c, const char *name) {
-    switch (find_var_slot(c, name)) {
-        case Found(slot): return slot;
-        case Missing:     return -1;
-    }
-}
-
 static void check_stmt(Checker *c, Stmt *s, FlowState *fs);
 
 static void check_scope_leaks(Checker *c, const FlowState *fs, int min_depth, int line, const char *reason) {
@@ -1226,7 +1219,11 @@ static void check_borrow_alias_liveness(Checker *c, int slot_idx, const FlowStat
 static int validate_borrow_binding(Checker *c, const FlowState *fs, const char *var_name,
                                    const char *borrow_owner, bool var_is_linear,
                                    bool has_init, const ExprVal *init_val, int line) {
-    int owner_slot = find_var_slot_or_neg(c, borrow_owner);
+    int owner_slot = -1;
+    switch (find_var_slot(c, borrow_owner)) {
+        case Found(slot): owner_slot = slot; break;
+        case Missing:     break;
+    }
     if (owner_slot < 0) {
         fprintf(stderr, "%s:%d: error: unknown owner variable '%s' in borrow(%s)\n",
                 c->filename, line, borrow_owner, borrow_owner);
@@ -1475,11 +1472,14 @@ static SliceBound eval_slice_bound(Checker *c, const Expr *e) {
             return b;
         }
         case Ident(lit): {
-            int idx = find_var_slot_or_neg(c, lit);
-            if (idx >= 0) {
-                b.kind = BOUND_SYM;
-                b.var_slot = idx;
-                b.val = 0;
+            switch (find_var_slot(c, lit)) {
+                case Found(idx):
+                    b.kind = BOUND_SYM;
+                    b.var_slot = idx;
+                    b.val = 0;
+                    break;
+                case Missing:
+                    break;
             }
             return b;
         }
@@ -1569,7 +1569,11 @@ static const char *slice_root_name(Checker *c, int root_id) {
 
 static ExprVal ident_val_no_err(Checker *c, const char *name, const FlowState *fs) {
     ExprVal av = { .var_idx = -1, .field_idx = -1, .borrow_owner_slot = -1 };
-    int idx = find_var_slot_or_neg(c, name);
+    int idx = -1;
+    switch (find_var_slot(c, name)) {
+        case Found(slot): idx = slot; break;
+        case Missing:     break;
+    }
     if (idx >= 0) {
         VarSlot *v = &c->vars[idx];
         av.type = v->type;
@@ -1853,7 +1857,11 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
             return res;
 
         case Ident(lit): {
-            int idx = find_var_slot_or_neg(c, lit);
+            int idx = -1;
+            switch (find_var_slot(c, lit)) {
+                case Found(slot): idx = slot; break;
+                case Missing:     break;
+            }
             if (idx >= 0) {
                 VarSlot *v = &c->vars[idx];
                 res.type = v->type;
@@ -1999,7 +2007,11 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                 case Member(mobj, mmember, is_arrow): {
                     const char *mobj_name = !is_arrow ? expr_ident_name(mobj) : NULL;
                     if (mobj_name) {
-                        int lhs_idx = find_var_slot_or_neg(c, mobj_name);
+                        int lhs_idx = -1;
+                        switch (find_var_slot(c, mobj_name)) {
+                            case Found(slot): lhs_idx = slot; break;
+                            case Missing:     break;
+                        }
                         if (lhs_idx >= 0 && c->vars[lhs_idx].tsym && c->vars[lhs_idx].tsym->kind == TSYM_STRUCT) {
                             VarSlot *v = &c->vars[lhs_idx];
                             if (v->is_borrowed) {
@@ -2071,7 +2083,10 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
             int lhs_idx = -1;
             const char *lhs_ident = expr_ident_name(lhs);
             if (lhs_ident) {
-                lhs_idx = find_var_slot_or_neg(c, lhs_ident);
+                switch (find_var_slot(c, lhs_ident)) {
+                    case Found(slot): lhs_idx = slot; break;
+                    case Missing:     break;
+                }
             } else {
                 check_expr(c, lhs, fs);
             }
@@ -2745,7 +2760,11 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
 
             FuncSym *fsym = find_func(c, fname);
             if (!fsym) {
-                int vidx = find_var_slot_or_neg(c, fname);
+                int vidx = -1;
+                switch (find_var_slot(c, fname)) {
+                    case Found(slot): vidx = slot; break;
+                    case Missing:     break;
+                }
                 bool is_fp = (vidx >= 0 && c->vars[vidx].type &&
                               (c->vars[vidx].type->is_fn_ptr ||
                                (c->vars[vidx].tsym && c->vars[vidx].tsym->kind == TSYM_TYPEDEF &&
@@ -2961,7 +2980,11 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
         case Member(obj, member, is_arrow): {
             const char *obj_name = !is_arrow ? expr_ident_name(obj) : NULL;
             if (obj_name) {
-                int idx = find_var_slot_or_neg(c, obj_name);
+                int idx = -1;
+                switch (find_var_slot(c, obj_name)) {
+                    case Found(slot): idx = slot; break;
+                    case Missing:     break;
+                }
                 if (idx >= 0 && c->vars[idx].tsym && c->vars[idx].tsym->kind == TSYM_STRUCT) {
                     VarSlot *v = &c->vars[idx];
                     if (is_encapsulated_external(v->tsym)) {
@@ -3622,7 +3645,11 @@ static void check_state_switch(Checker *c, Stmt *s, ExprVal *sv, FlowState *fs) 
             case Member(mobj, mmem, is_arr): {
                 const char *oname = expr_ident_name(mobj);
                 if (oname) {
-                    int oslot = find_var_slot_or_neg(c, oname);
+                    int oslot = -1;
+                    switch (find_var_slot(c, oname)) {
+                        case Found(slot): oslot = slot; break;
+                        case Missing:     break;
+                    }
                     if (oslot >= 0) {
                         VarSlot *ov = &c->vars[oslot];
                         if (ov->is_borrowed) {
@@ -3824,7 +3851,11 @@ static bool bind_or_reassign_choice_var(Checker *c, FlowState *fs, const char *n
         apply_borrow = (list_elem_owner >= 0) && flin;
     }
 
-    int existing = find_var_slot_or_neg(c, name);
+    int existing = -1;
+    switch (find_var_slot(c, name)) {
+        case Found(slot): existing = slot; break;
+        case Missing:     break;
+    }
     if (existing >= 0 && types_same_c_type(c->vars[existing].type, fd->type)) {
         VarSlot *v = &c->vars[existing];
         if (v->is_linear) {
@@ -4043,9 +4074,14 @@ static void check_choice_bind(Checker *c, Stmt *s, FlowState *fs) {
                             sc->binding_is_reassign[b] = bind_or_reassign_choice_var(c, &cstate, sc->bindings[b], fd, &sv.subst, arm_owner_slot, is_list_choice, list_elem_owner, sc->line);
                         }
                         if (is_list_choice && fd->type->is_list && list_elem_owner >= 0) {
-                            int bslot = find_var_slot_or_neg(c, sc->bindings[b]);
-                            if (bslot >= 0 && (size_t)bslot < cstate.count) {
-                                slot_set_list_elem_owner(c, &cstate.slots[bslot], &cstate, list_elem_owner, sc->line);
+                            switch (find_var_slot(c, sc->bindings[b])) {
+                                case Found(bslot):
+                                    if ((size_t)bslot < cstate.count) {
+                                        slot_set_list_elem_owner(c, &cstate.slots[bslot], &cstate, list_elem_owner, sc->line);
+                                    }
+                                    break;
+                                case Missing:
+                                    break;
                             }
                         }
                     }
@@ -4112,9 +4148,14 @@ static void check_choice_bind(Checker *c, Stmt *s, FlowState *fs) {
                 bc->binding_is_reassign[b] = bind_or_reassign_choice_var(c, fs, bc->bindings[b], fd, &sv.subst, bind_owner_slot, is_list_choice, list_elem_owner, bc->line);
             }
             if (is_list_choice && fd->type->is_list && list_elem_owner >= 0) {
-                int bslot = find_var_slot_or_neg(c, bc->bindings[b]);
-                if (bslot >= 0 && (size_t)bslot < fs->count) {
-                    slot_set_list_elem_owner(c, &fs->slots[bslot], fs, list_elem_owner, bc->line);
+                switch (find_var_slot(c, bc->bindings[b])) {
+                    case Found(bslot):
+                        if ((size_t)bslot < fs->count) {
+                            slot_set_list_elem_owner(c, &fs->slots[bslot], fs, list_elem_owner, bc->line);
+                        }
+                        break;
+                    case Missing:
+                        break;
                 }
             }
         }
@@ -4378,7 +4419,11 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
                 err_done(c, s->line);
                 return;
             }
-            int idx = find_var_slot_or_neg(c, fname);
+            int idx = -1;
+            switch (find_var_slot(c, fname)) {
+                case Found(slot): idx = slot; break;
+                case Missing:     break;
+            }
             if (idx < 0 || !c->vars[idx].is_linear) {
                 fprintf(stderr, "%s:%d: error: forget() target '%s' is not a linear variable\n",
                         c->filename, s->line, fname);
@@ -4799,7 +4844,11 @@ static void check_function(Checker *c, Decl *fd) {
         int pidx = add_var_slot(c, &fs, pd->name, pd->type, lin, mask, VSTATE_LIVE, mask, pd->line);
         c->vars[pidx].is_borrowed = pd->is_borrow;
         if (pd->borrow_owner) {
-            int ow = find_var_slot_or_neg(c, pd->borrow_owner);
+            int ow = -1;
+            switch (find_var_slot(c, pd->borrow_owner)) {
+                case Found(slot): ow = slot; break;
+                case Missing:     break;
+            }
             if (ow < 0 || !c->vars[ow].is_linear) {
                 fprintf(stderr, "%s:%d: error: unknown or non-linear owner parameter '%s' in borrow(%s)\n",
                         c->filename, pd->line, pd->borrow_owner, pd->borrow_owner);
