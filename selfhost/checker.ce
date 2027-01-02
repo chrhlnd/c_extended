@@ -445,7 +445,7 @@ static bool is_list_of_linear(Checker *c, const TypeRef *tr) {
 static uint64_t struct_linear_fields_mask(Checker *c, const TypeSym *ts) {
     if (!ts || ts->kind != TSYM_STRUCT || !ts->decl) return 0;
     uint64_t mask = 0;
-    size_t n = ts->decl->field_count;
+    size_t n = ts->decl->fields.len;
     if (n > 64) n = 64;
     for (size_t i = 0; i < n; i = i + 1) {
         if (is_type_linear(c, ts->decl->fields[i].type, false)) {
@@ -466,7 +466,7 @@ choice {
 }
 struct_find_field(const TypeSym *ts, const char *fname) {
     if (!ts || ts->kind != TSYM_STRUCT || !ts->decl || !fname) return Missing {};
-    for (size_t i = 0; i < ts->decl->field_count; i = i + 1) {
+    for (size_t i = 0; i < ts->decl->fields.len; i = i + 1) {
         if (strcmp(ts->decl->fields[i].name, fname) == 0) return Found { .idx = (int)i };
     }
     return Missing {};
@@ -608,7 +608,7 @@ static void check_scope_leaks(Checker *c, const FlowState *fs, int min_depth, in
             }
             uint64_t full = struct_linear_fields_mask(c, v->tsym);
             if (full != 0 && fs->slots[i].field_live_mask != full) {
-                for (size_t f = 0; f < v->tsym->decl->field_count && f < 64; f = f + 1) {
+                for (size_t f = 0; f < v->tsym->decl->fields.len && f < 64; f = f + 1) {
                     if (fs->slots[i].field_live_mask & (((uint64_t)1) << f)) {
                         fprintf(stderr, "%s:%d: error: linear field '%s.%s' leaked at %s\n",
                                 c->filename, line, v->name, v->tsym->decl->fields[f].name, reason);
@@ -902,7 +902,7 @@ static void expand_compact_struct_inits(const TypeSym *ts, FieldInit *inits, siz
         const char *lit = expr_int_lit(inits[0].value);
         if (lit && strcmp(lit, "0") == 0) return; /* preserve C99 {0} zero-initializer */
     }
-    size_t fcount = ts->decl->field_count;
+    size_t fcount = ts->decl->fields.len;
     for (size_t i = 0; i < init_count; i = i + 1) {
         if (!inits[i].field_name && i < fcount) {
             inits[i].field_name = ts->decl->fields[i].name;
@@ -1389,7 +1389,7 @@ static void consume_val(Checker *c, const ExprVal *val, FlowState *fs,
         uint64_t full = struct_linear_fields_mask(c, v->tsym);
         if (full != 0 && st->field_live_mask != full) {
             uint64_t missing = full & ~st->field_live_mask;
-            for (size_t f = 0; f < v->tsym->decl->field_count && f < 64; f = f + 1) {
+            for (size_t f = 0; f < v->tsym->decl->fields.len && f < 64; f = f + 1) {
                 if (missing & (((uint64_t)1) << f)) {
                     fprintf(stderr, "%s:%d: error: cannot consume partially-moved struct '%s' (missing field '%s.%s')\n",
                             c->filename, line, v->name, v->name, v->tsym->decl->fields[f].name);
@@ -1700,15 +1700,15 @@ static TypeSym *ensure_list_move_result_type(Checker *c, const TypeRef *list_ty)
     for (int i = 0; i < 2; i = i + 1) {
         VariantDecl vd = { 0 };
         vd.name = arena_strdup(c->arena, vnames[i]);
-        vd.field_count = 1;
-        vd.fields = (FieldDecl *)arena_alloc(c->arena, sizeof(FieldDecl));
-        vd.fields[0].name = arena_strdup(c->arena, "list");
-        vd.fields[0].is_borrow = true;
-        vd.fields[0].type = (TypeRef *)arena_alloc(c->arena, sizeof(TypeRef));
-        *vd.fields[0].type = *list_ty;
-        vd.fields[0].type->base_name = arena_strdup(c->arena, list_ty->base_name);
-        vd.fields[0].type->pointer_depth = 0;
-        vd.fields[0].type->is_list = true;
+        FieldDecl f0 = { 0 };
+        f0.name = arena_strdup(c->arena, "list");
+        f0.is_borrow = true;
+        f0.type = (TypeRef *)arena_alloc(c->arena, sizeof(TypeRef));
+        *f0.type = *list_ty;
+        f0.type->base_name = arena_strdup(c->arena, list_ty->base_name);
+        f0.type->pointer_depth = 0;
+        f0.type->is_list = true;
+        list_push(al, &vd.fields, f0);
         list_push(al, &cd->variants, vd);
     }
 
@@ -1738,24 +1738,26 @@ static TypeSym *ensure_list_result_type(Checker *c, const TypeRef *list_ty) {
     for (int i = 0; i < 2; i = i + 1) {
         VariantDecl vd = { 0 };
         vd.name = arena_strdup(c->arena, vnames[i]);
-        vd.field_count = (elem_lin && i == 1) ? 2 : 1;
-        vd.fields = (FieldDecl *)arena_alloc(c->arena, vd.field_count * sizeof(FieldDecl));
-        vd.fields[0].name = arena_strdup(c->arena, "list");
-        vd.fields[0].is_borrow = list_ty->is_linear_list;
-        vd.fields[0].type = (TypeRef *)arena_alloc(c->arena, sizeof(TypeRef));
-        *vd.fields[0].type = *list_ty;
-        vd.fields[0].type->base_name = arena_strdup(c->arena, list_ty->base_name);
-        vd.fields[0].type->pointer_depth = 0;
-        vd.fields[0].type->is_list = true;
+        FieldDecl f0 = { 0 };
+        f0.name = arena_strdup(c->arena, "list");
+        f0.is_borrow = list_ty->is_linear_list;
+        f0.type = (TypeRef *)arena_alloc(c->arena, sizeof(TypeRef));
+        *f0.type = *list_ty;
+        f0.type->base_name = arena_strdup(c->arena, list_ty->base_name);
+        f0.type->pointer_depth = 0;
+        f0.type->is_list = true;
+        list_push(al, &vd.fields, f0);
         if (elem_lin && i == 1) {
-            vd.fields[1].name = arena_strdup(c->arena, "value");
-            vd.fields[1].is_borrow = false;
-            vd.fields[1].type = (TypeRef *)arena_alloc(c->arena, sizeof(TypeRef));
-            vd.fields[1].type->base_name = arena_strdup(c->arena, list_ty->base_name);
-            vd.fields[1].type->is_const = list_ty->is_const;
-            vd.fields[1].type->is_volatile = list_ty->is_volatile;
-            vd.fields[1].type->is_struct_kw = list_ty->is_struct_kw;
-            vd.fields[1].type->pointer_depth = list_ty->elem_ptr_depth;
+            FieldDecl f1 = { 0 };
+            f1.name = arena_strdup(c->arena, "value");
+            f1.is_borrow = false;
+            f1.type = (TypeRef *)arena_alloc(c->arena, sizeof(TypeRef));
+            f1.type->base_name = arena_strdup(c->arena, list_ty->base_name);
+            f1.type->is_const = list_ty->is_const;
+            f1.type->is_volatile = list_ty->is_volatile;
+            f1.type->is_struct_kw = list_ty->is_struct_kw;
+            f1.type->pointer_depth = list_ty->elem_ptr_depth;
+            list_push(al, &vd.fields, f1);
         }
         list_push(al, &cd->variants, vd);
     }
@@ -1785,24 +1787,26 @@ static TypeSym *ensure_list_pop_result_type(Checker *c, const TypeRef *list_ty) 
     for (int i = 0; i < 2; i = i + 1) {
         VariantDecl vd = { 0 };
         vd.name = arena_strdup(c->arena, vnames[i]);
-        vd.field_count = (i == 0) ? 2 : 1;
-        vd.fields = (FieldDecl *)arena_alloc(c->arena, vd.field_count * sizeof(FieldDecl));
-        vd.fields[0].name = arena_strdup(c->arena, "list");
-        vd.fields[0].is_borrow = true;
-        vd.fields[0].type = (TypeRef *)arena_alloc(c->arena, sizeof(TypeRef));
-        *vd.fields[0].type = *list_ty;
-        vd.fields[0].type->base_name = arena_strdup(c->arena, list_ty->base_name);
-        vd.fields[0].type->pointer_depth = 0;
-        vd.fields[0].type->is_list = true;
+        FieldDecl f0 = { 0 };
+        f0.name = arena_strdup(c->arena, "list");
+        f0.is_borrow = true;
+        f0.type = (TypeRef *)arena_alloc(c->arena, sizeof(TypeRef));
+        *f0.type = *list_ty;
+        f0.type->base_name = arena_strdup(c->arena, list_ty->base_name);
+        f0.type->pointer_depth = 0;
+        f0.type->is_list = true;
+        list_push(al, &vd.fields, f0);
         if (i == 0) {
-            vd.fields[1].name = arena_strdup(c->arena, "value");
-            vd.fields[1].is_borrow = false;
-            vd.fields[1].type = (TypeRef *)arena_alloc(c->arena, sizeof(TypeRef));
-            vd.fields[1].type->base_name = arena_strdup(c->arena, list_ty->base_name);
-            vd.fields[1].type->is_const = list_ty->is_const;
-            vd.fields[1].type->is_volatile = list_ty->is_volatile;
-            vd.fields[1].type->is_struct_kw = list_ty->is_struct_kw;
-            vd.fields[1].type->pointer_depth = list_ty->elem_ptr_depth;
+            FieldDecl f1 = { 0 };
+            f1.name = arena_strdup(c->arena, "value");
+            f1.is_borrow = false;
+            f1.type = (TypeRef *)arena_alloc(c->arena, sizeof(TypeRef));
+            f1.type->base_name = arena_strdup(c->arena, list_ty->base_name);
+            f1.type->is_const = list_ty->is_const;
+            f1.type->is_volatile = list_ty->is_volatile;
+            f1.type->is_struct_kw = list_ty->is_struct_kw;
+            f1.type->pointer_depth = list_ty->elem_ptr_depth;
+            list_push(al, &vd.fields, f1);
         }
         list_push(al, &cd->variants, vd);
     }
@@ -1831,20 +1835,19 @@ static TypeSym *ensure_list_release_result_type(Checker *c, const TypeRef *list_
 
     VariantDecl v0 = { 0 };
     v0.name = arena_strdup(c->arena, "Ok");
-    v0.field_count = 0;
     list_push(al, &cd->variants, v0);
 
     VariantDecl v1 = { 0 };
     v1.name = arena_strdup(c->arena, "NotEmpty");
-    v1.field_count = 1;
-    v1.fields = (FieldDecl *)arena_alloc(c->arena, sizeof(FieldDecl));
-    v1.fields[0].name = arena_strdup(c->arena, "list");
-    v1.fields[0].is_borrow = true;
-    v1.fields[0].type = (TypeRef *)arena_alloc(c->arena, sizeof(TypeRef));
-    *v1.fields[0].type = *list_ty;
-    v1.fields[0].type->base_name = arena_strdup(c->arena, list_ty->base_name);
-    v1.fields[0].type->pointer_depth = 0;
-    v1.fields[0].type->is_list = true;
+    FieldDecl f0 = { 0 };
+    f0.name = arena_strdup(c->arena, "list");
+    f0.is_borrow = true;
+    f0.type = (TypeRef *)arena_alloc(c->arena, sizeof(TypeRef));
+    *f0.type = *list_ty;
+    f0.type->base_name = arena_strdup(c->arena, list_ty->base_name);
+    f0.type->pointer_depth = 0;
+    f0.type->is_list = true;
+    list_push(al, &v1.fields, f0);
     list_push(al, &cd->variants, v1);
 
     c->types = (TypeSym *)arena_da_grow(c->scratch, c->types, c->type_count, &c->type_cap, sizeof(TypeSym));
@@ -3273,7 +3276,7 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                                 case Found(found): target_fd = &ts->decl->fields[found]; break;
                                 case Missing: break;
                             }
-                        } else if (i < ts->decl->field_count) {
+                        } else if (i < ts->decl->fields.len) {
                             target_fd = &ts->decl->fields[i];
                         }
                     }
@@ -3336,7 +3339,7 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                 FieldInit *fi = &inits[i];
                 FieldDecl *target_fd = NULL;
                 if (fi->field_name) {
-                    for (size_t j = 0; j < vd->field_count; j = j + 1) {
+                    for (size_t j = 0; j < vd->fields.len; j = j + 1) {
                         if (strcmp(vd->fields[j].name, fi->field_name) == 0) {
                             target_fd = &vd->fields[j];
                             break;
@@ -3347,7 +3350,7 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                                 c->filename, e->line, fi->field_name, cs->name, vd->name);
                         err_done(c, e->line);
                     }
-                } else if (i < vd->field_count) {
+                } else if (i < vd->fields.len) {
                     target_fd = &vd->fields[i];
                     if (cs->decl->is_compact) {
                         fi->field_name = target_fd->name;
@@ -3519,14 +3522,14 @@ static void check_choice_switch(Checker *c, Stmt *s, ExprVal *sv, FlowState *fs)
                     sc->variant_name = arena_strdup(c->arena, vd->name);
                 }
 
-                if (sc->binding_count != vd->field_count) {
+                if (sc->binding_count != vd->fields.len) {
                     fprintf(stderr, "%s:%d: error: case '%s::%s' expects %zu binding(s), got %zu\n",
-                            c->filename, sc->line, cs->name, vd->name, vd->field_count, sc->binding_count);
+                            c->filename, sc->line, cs->name, vd->name, vd->fields.len, sc->binding_count);
                     err_done(c, sc->line);
-                } else if (vd->field_count > 0) {
-                    sc->binding_field_names = (char **)arena_alloc(c->arena, vd->field_count * sizeof(char *));
-                    sc->binding_types = (TypeRef **)arena_alloc(c->arena, vd->field_count * sizeof(TypeRef *));
-                    for (size_t b = 0; b < vd->field_count; b = b + 1) {
+                } else if (vd->fields.len > 0) {
+                    sc->binding_field_names = (char **)arena_alloc(c->arena, vd->fields.len * sizeof(char *));
+                    sc->binding_types = (TypeRef **)arena_alloc(c->arena, vd->fields.len * sizeof(TypeRef *));
+                    for (size_t b = 0; b < vd->fields.len; b = b + 1) {
                         FieldDecl *fd = &vd->fields[b];
                         sc->binding_field_names[b] = arena_strdup(c->arena, fd->name);
                         TypeRef *bty = typeref_clone(c->arena, fd->type);
@@ -3585,7 +3588,7 @@ static void check_choice_switch(Checker *c, Stmt *s, ExprVal *sv, FlowState *fs)
                         c->filename, s->line, cs->name, cs->name, vd->name);
                 err_done(c, s->line);
             } else {
-                for (size_t f = 0; f < vd->field_count; f = f + 1) {
+                for (size_t f = 0; f < vd->fields.len; f = f + 1) {
                     if (is_type_linear(c, vd->fields[f].type, false)) {
                         fprintf(stderr, "%s:%d: error: default case in switch on '%s' would leak linear field '%s' of variant '%s'\n",
                                 c->filename, s->line, cs->name, vd->fields[f].name, vd->name);
@@ -4007,15 +4010,15 @@ static void check_choice_bind(Checker *c, Stmt *s, FlowState *fs) {
         if (!bc->variant_name || strcmp(bc->variant_name, happy_vd->name) != 0) {
             bc->variant_name = arena_strdup(c->arena, happy_vd->name);
         }
-        if (bc->binding_count != happy_vd->field_count) {
+        if (bc->binding_count != happy_vd->fields.len) {
             fprintf(stderr, "%s:%d: error: variant '%s::%s' expects %zu binding(s), got %zu\n",
-                    c->filename, bc->line, cs->name, happy_vd->name, happy_vd->field_count, bc->binding_count);
+                    c->filename, bc->line, cs->name, happy_vd->name, happy_vd->fields.len, bc->binding_count);
             err_done(c, bc->line);
-        } else if (happy_vd->field_count > 0) {
-            bc->binding_field_names = (char **)arena_alloc(c->arena, happy_vd->field_count * sizeof(char *));
-            bc->binding_types = (TypeRef **)arena_alloc(c->arena, happy_vd->field_count * sizeof(TypeRef *));
-            bc->binding_is_reassign = (bool *)arena_alloc(c->arena, happy_vd->field_count * sizeof(bool));
-            for (size_t b = 0; b < happy_vd->field_count; b = b + 1) {
+        } else if (happy_vd->fields.len > 0) {
+            bc->binding_field_names = (char **)arena_alloc(c->arena, happy_vd->fields.len * sizeof(char *));
+            bc->binding_types = (TypeRef **)arena_alloc(c->arena, happy_vd->fields.len * sizeof(TypeRef *));
+            bc->binding_is_reassign = (bool *)arena_alloc(c->arena, happy_vd->fields.len * sizeof(bool));
+            for (size_t b = 0; b < happy_vd->fields.len; b = b + 1) {
                 FieldDecl *fd = &happy_vd->fields[b];
                 bc->binding_field_names[b] = arena_strdup(c->arena, fd->name);
                 TypeRef *bty = typeref_clone(c->arena, fd->type);
@@ -4075,14 +4078,14 @@ static void check_choice_bind(Checker *c, Stmt *s, FlowState *fs) {
                     sc->variant_name = arena_strdup(c->arena, vd->name);
                 }
 
-                if (sc->binding_count != vd->field_count) {
+                if (sc->binding_count != vd->fields.len) {
                     fprintf(stderr, "%s:%d: error: case '%s::%s' expects %zu binding(s), got %zu\n",
-                            c->filename, sc->line, cs->name, vd->name, vd->field_count, sc->binding_count);
+                            c->filename, sc->line, cs->name, vd->name, vd->fields.len, sc->binding_count);
                     err_done(c, sc->line);
-                } else if (vd->field_count > 0) {
-                    sc->binding_field_names = (char **)arena_alloc(c->arena, vd->field_count * sizeof(char *));
-                    sc->binding_types = (TypeRef **)arena_alloc(c->arena, vd->field_count * sizeof(TypeRef *));
-                    sc->binding_is_reassign = (bool *)arena_alloc(c->arena, vd->field_count * sizeof(bool));
+                } else if (vd->fields.len > 0) {
+                    sc->binding_field_names = (char **)arena_alloc(c->arena, vd->fields.len * sizeof(char *));
+                    sc->binding_types = (TypeRef **)arena_alloc(c->arena, vd->fields.len * sizeof(TypeRef *));
+                    sc->binding_is_reassign = (bool *)arena_alloc(c->arena, vd->fields.len * sizeof(bool));
                     bool is_list_choice = (strncmp(cs->name, "ce_list_", 8) == 0);
                     int list_elem_owner = -1;
                     if (is_list_choice) {
@@ -4101,7 +4104,7 @@ static void check_choice_bind(Checker *c, Stmt *s, FlowState *fs) {
                                 break;
                         }
                     }
-                    for (size_t b = 0; b < vd->field_count; b = b + 1) {
+                    for (size_t b = 0; b < vd->fields.len; b = b + 1) {
                         FieldDecl *fd = &vd->fields[b];
                         sc->binding_field_names[b] = arena_strdup(c->arena, fd->name);
                         TypeRef *bty = typeref_clone(c->arena, fd->type);
@@ -4172,7 +4175,7 @@ static void check_choice_bind(Checker *c, Stmt *s, FlowState *fs) {
                         c->filename, s->line, cs->name, cs->name, vd->name);
                 err_done(c, s->line);
             } else {
-                for (size_t f = 0; f < vd->field_count; f = f + 1) {
+                for (size_t f = 0; f < vd->fields.len; f = f + 1) {
                     if (is_type_linear(c, vd->fields[f].type, false)) {
                         fprintf(stderr, "%s:%d: error: default case in choice destructuring on '%s' would leak linear field '%s' of variant '%s'\n",
                                 c->filename, s->line, cs->name, vd->fields[f].name, vd->name);
@@ -4184,7 +4187,7 @@ static void check_choice_bind(Checker *c, Stmt *s, FlowState *fs) {
     }
 
 
-    if (happy_vd && bc->binding_count == happy_vd->field_count) {
+    if (happy_vd && bc->binding_count == happy_vd->fields.len) {
         bool is_list_choice = (strncmp(cs->name, "ce_list_", 8) == 0);
         int list_elem_owner = -1;
         if (is_list_choice) {
@@ -4193,7 +4196,7 @@ static void check_choice_bind(Checker *c, Stmt *s, FlowState *fs) {
                 case Missing:           break;
             }
         }
-        for (size_t b = 0; b < happy_vd->field_count; b = b + 1) {
+        for (size_t b = 0; b < happy_vd->fields.len; b = b + 1) {
             FieldDecl *fd = &happy_vd->fields[b];
             if (strcmp(bc->bindings[b], "_") == 0 && !is_type_linear(c, bc->binding_types[b], false)) {
                 bc->binding_is_reassign[b] = false;
@@ -4365,7 +4368,7 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
                                             case Found(found): tfd = &ts->decl->fields[found]; break;
                                             case Missing: break;
                                         }
-                                    } else if (fi < ts->decl->field_count) {
+                                    } else if (fi < ts->decl->fields.len) {
                                         tfd = &ts->decl->fields[fi];
                                     }
                                     if (tfd) {
@@ -4779,7 +4782,6 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
                         sd->kind = DECL_STRUCT;
                         sd->name = arena_strdup(c->arena, vd->name);
                         sd->fields = vd->fields;
-                        sd->field_count = vd->field_count;
                         TypeSym *sts = (TypeSym *)arena_alloc(c->arena, sizeof(TypeSym));
                         sts->name = sd->name;
                         sts->kind = TSYM_STRUCT;
@@ -5133,7 +5135,7 @@ static int ce_check_with_scratch(CeArena *arena, CeArena *scratch, Program *prog
             TypeSym *ts = &c.types[i];
             if (ts->is_linear) continue;
             if (ts->kind == TSYM_STRUCT) {
-                for (size_t f = 0; f < ts->decl->field_count; f = f + 1) {
+                for (size_t f = 0; f < ts->decl->fields.len; f = f + 1) {
                     if (is_type_linear(&c, ts->decl->fields[f].type, false)) {
                         ts->is_linear = true;
                         changed = true;
@@ -5143,7 +5145,7 @@ static int ce_check_with_scratch(CeArena *arena, CeArena *scratch, Program *prog
             } else if (ts->kind == TSYM_CHOICE) {
                 for (size_t v = 0; v < ts->decl->variants.len; v = v + 1) {
                     VariantDecl *vd = &ts->decl->variants[v];
-                    for (size_t f = 0; f < vd->field_count; f = f + 1) {
+                    for (size_t f = 0; f < vd->fields.len; f = f + 1) {
                         if (is_type_linear(&c, vd->fields[f].type, false)) {
                             ts->is_linear = true;
                             changed = true;
@@ -5161,21 +5163,29 @@ static int ce_check_with_scratch(CeArena *arena, CeArena *scratch, Program *prog
         ad->kind = DECL_STRUCT;
         ad->name = arena_strdup(c.arena, "Allocator");
         ad->is_linear = true;
-        ad->field_count = 3;
-        ad->fields = (FieldDecl *)arena_alloc(c.arena, 3 * sizeof(FieldDecl));
-        ad->fields[0].name = arena_strdup(c.arena, "ctx");
-        ad->fields[0].type = (TypeRef *)arena_alloc(c.arena, sizeof(TypeRef));
-        ad->fields[0].type->base_name = arena_strdup(c.arena, "void");
-        ad->fields[0].type->pointer_depth = 1;
-        ad->fields[1].name = arena_strdup(c.arena, "grow");
-        ad->fields[1].type = (TypeRef *)arena_alloc(c.arena, sizeof(TypeRef));
-        ad->fields[1].type->base_name = arena_strdup(c.arena, "void");
-        ad->fields[1].type->pointer_depth = 1;
-        ad->fields[1].type->is_fn_ptr = true;
-        ad->fields[2].name = arena_strdup(c.arena, "free");
-        ad->fields[2].type = (TypeRef *)arena_alloc(c.arena, sizeof(TypeRef));
-        ad->fields[2].type->base_name = arena_strdup(c.arena, "void");
-        ad->fields[2].type->is_fn_ptr = true;
+        {
+            linear Allocator al = Allocator { .ctx = (void *)c.arena, .grow = checker_arena_grow_cb, .free = NULL };
+            defer drop_checker_alloc(al);
+            FieldDecl f0 = { 0 };
+            f0.name = arena_strdup(c.arena, "ctx");
+            f0.type = (TypeRef *)arena_alloc(c.arena, sizeof(TypeRef));
+            f0.type->base_name = arena_strdup(c.arena, "void");
+            f0.type->pointer_depth = 1;
+            list_push(al, &ad->fields, f0);
+            FieldDecl f1 = { 0 };
+            f1.name = arena_strdup(c.arena, "grow");
+            f1.type = (TypeRef *)arena_alloc(c.arena, sizeof(TypeRef));
+            f1.type->base_name = arena_strdup(c.arena, "void");
+            f1.type->pointer_depth = 1;
+            f1.type->is_fn_ptr = true;
+            list_push(al, &ad->fields, f1);
+            FieldDecl f2 = { 0 };
+            f2.name = arena_strdup(c.arena, "free");
+            f2.type = (TypeRef *)arena_alloc(c.arena, sizeof(TypeRef));
+            f2.type->base_name = arena_strdup(c.arena, "void");
+            f2.type->is_fn_ptr = true;
+            list_push(al, &ad->fields, f2);
+        }
         c.types = (TypeSym *)arena_da_grow(c.scratch, c.types, c.type_count, &c.type_cap, sizeof(TypeSym));
         TypeSym ats = { .name = ad->name, .kind = TSYM_STRUCT, .is_linear = true, .is_explicit_linear = true, .decl = ad };
         c.types[c.type_count] = ats;
@@ -5187,7 +5197,7 @@ static int ce_check_with_scratch(CeArena *arena, CeArena *scratch, Program *prog
         Decl *d = prog->decls[i];
         if (d->is_imported) continue;
         if (d->kind == DECL_STRUCT) {
-            for (size_t f = 0; f < d->field_count; f = f + 1) {
+            for (size_t f = 0; f < d->fields.len; f = f + 1) {
                 FieldDecl *fd = &d->fields[f];
                 bool flin = is_type_linear(&c, fd->type, false);
                 if (fd->type->is_array && flin) {
@@ -5277,12 +5287,12 @@ static int ce_check_with_scratch(CeArena *arena, CeArena *scratch, Program *prog
         Decl *d = prog->decls[i];
         if (d->is_imported) continue;
         if (d->kind == DECL_STRUCT) {
-            for (size_t f = 0; f < d->field_count; f = f + 1) {
+            for (size_t f = 0; f < d->fields.len; f = f + 1) {
                 if (d->fields[f].type) find_type(&c, d->fields[f].type->base_name);
             }
         } else if (d->kind == DECL_CHOICE) {
             for (size_t v = 0; v < d->variants.len; v = v + 1) {
-                for (size_t f = 0; f < d->variants[v].field_count; f = f + 1) {
+                for (size_t f = 0; f < d->variants[v].fields.len; f = f + 1) {
                     if (d->variants[v].fields[f].type) find_type(&c, d->variants[v].fields[f].type->base_name);
                 }
             }

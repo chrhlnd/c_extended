@@ -1331,9 +1331,11 @@ static Decl *parse_struct_decl(Parser *p, bool is_linear, bool is_typedef, const
         char *fpost = parse_attr_text(p);
         fd.attrs = join_attrs(p, fpre, fpost);
         expect(p, TOK_SEMI, "';' after struct field");
-        d->fields = (FieldDecl *)arena_da_grow(p->arena, d->fields, d->field_count, &d->field_cap, sizeof(FieldDecl));
-        d->fields[d->field_count] = fd;
-        d->field_count = d->field_count + 1;
+        {
+            linear Allocator a = Allocator { .ctx = (void *)p->arena, .grow = parser_arena_grow_cb, .free = NULL };
+            defer drop_parser_alloc(a);
+            list_push(a, &d->fields, fd);
+        }
         if (p->pos == before) recover_and_skip(p);
     }
     expect(p, TOK_RBRACE, "'}' after struct");
@@ -1370,9 +1372,11 @@ static void parse_choice_variants(Parser *p, Decl *d) {
                 if (expect(p, TOK_IDENT, "variant field name")) fd.name = arena_strdup(p->arena, fn->text);
                 parse_optional_array_suffix(p, fd.type);
                 expect(p, TOK_SEMI, "';' after variant field");
-                vd.fields = (FieldDecl *)arena_da_grow(p->arena, vd.fields, vd.field_count, &vd.field_cap, sizeof(FieldDecl));
-                vd.fields[vd.field_count] = fd;
-                vd.field_count = vd.field_count + 1;
+                {
+                    linear Allocator a = Allocator { .ctx = (void *)p->arena, .grow = parser_arena_grow_cb, .free = NULL };
+                    defer drop_parser_alloc(a);
+                    list_push(a, &vd.fields, fd);
+                }
                 if (p->pos == fbefore) recover_and_skip(p);
             }
             expect(p, TOK_RBRACE, "'}' after variant fields");

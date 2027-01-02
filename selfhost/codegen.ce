@@ -1460,7 +1460,7 @@ static int estimate_type_align(const Program *prog, const TypeRef *t, int depth)
             }
             if (d->kind == DECL_STRUCT && d->name && strcmp(d->name, b) == 0) {
                 int max_a = 1;
-                for (size_t f = 0; f < d->field_count; f = f + 1) {
+                for (size_t f = 0; f < d->fields.len; f = f + 1) {
                     int fa = estimate_type_align(prog, d->fields[f].type, depth + 1);
                     if (fa > max_a) max_a = fa;
                 }
@@ -1469,7 +1469,7 @@ static int estimate_type_align(const Program *prog, const TypeRef *t, int depth)
             if (d->kind == DECL_CHOICE && d->name && strcmp(d->name, b) == 0) {
                 int max_a = 4;
                 for (size_t v = 0; v < d->variants.len; v = v + 1) {
-                    for (size_t f = 0; f < d->variants[v].field_count; f = f + 1) {
+                    for (size_t f = 0; f < d->variants[v].fields.len; f = f + 1) {
                         int fa = estimate_type_align(prog, d->variants[v].fields[f].type, depth + 1);
                         if (fa > max_a) max_a = fa;
                     }
@@ -1550,7 +1550,7 @@ static void emit_decl(Codegen *cg, const Decl *d) {
             if (d->prefix_attrs) fprintf(cg->out, "%s ", d->prefix_attrs);
             fprintf(cg->out, "%s {\n", d->name ? d->name : "");
             cg->indent = 1;
-            emit_fields_ordered(cg, d->fields, d->field_count, d->is_compact);
+            emit_fields_ordered(cg, d->fields.ptr, d->fields.len, d->is_compact);
             cg->indent = 0;
             fputc('}', cg->out);
             if (d->suffix_attrs) fprintf(cg->out, " %s", d->suffix_attrs);
@@ -1589,7 +1589,7 @@ static void emit_decl(Codegen *cg, const Decl *d) {
 
             bool any_fields = false;
             for (size_t i = 0; i < d->variants.len; i = i + 1) {
-                if (d->variants[i].field_count > 0) {
+                if (d->variants[i].fields.len > 0) {
                     any_fields = true;
                     break;
                 }
@@ -1605,10 +1605,10 @@ static void emit_decl(Codegen *cg, const Decl *d) {
                 fprintf(cg->out, "    union {\n");
                 for (size_t i = 0; i < d->variants.len; i = i + 1) {
                     const VariantDecl *vd = &d->variants[i];
-                    if (vd->field_count == 0) continue;
+                    if (vd->fields.len == 0) continue;
                     fprintf(cg->out, "        struct {\n");
                     cg->indent = 3;
-                    emit_fields_ordered(cg, vd->fields, vd->field_count, d->is_compact);
+                    emit_fields_ordered(cg, vd->fields.ptr, vd->fields.len, d->is_compact);
                     cg->indent = 0;
                     fprintf(cg->out, "        } %s;\n", vd->name);
                 }
@@ -1827,12 +1827,12 @@ static void collect_slices_prog(SliceSet *ss, const Program *prog) {
         const Decl *d = prog->decls[i];
         switch (d->kind) {
             case DECL_STRUCT:
-                for (size_t f = 0; f < d->field_count; f = f + 1)
+                for (size_t f = 0; f < d->fields.len; f = f + 1)
                     collect_slice_type(ss, d->fields[f].type);
                 break;
             case DECL_CHOICE:
                 for (size_t v = 0; v < d->variants.len; v = v + 1)
-                    for (size_t f = 0; f < d->variants[v].field_count; f = f + 1)
+                    for (size_t f = 0; f < d->variants[v].fields.len; f = f + 1)
                         collect_slice_type(ss, d->variants[v].fields[f].type);
                 break;
             case DECL_FUNC:

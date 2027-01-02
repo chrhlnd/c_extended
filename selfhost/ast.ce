@@ -345,9 +345,7 @@ struct FieldDecl {
 
 struct VariantDecl {
     char *name;
-    FieldDecl *fields;
-    size_t field_count;
-    size_t field_cap;
+    [..](FieldDecl) fields;
     int line;
 };
 
@@ -405,9 +403,7 @@ compact struct Decl {
 
     [..](char *) states;
 
-    FieldDecl *fields;
-    size_t field_count;
-    size_t field_cap;
+    [..](FieldDecl) fields;
 
     [..](VariantDecl) variants;
 
