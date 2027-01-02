@@ -45,3 +45,5 @@ make sdk
 - **Known intentional `boundary` functions in `selfhost/`:**
   - `main` (top-level entrypoint returning process exit code)
   - `file_exists`, `files_equal` (pure `bool` predicates crossing the `file.ce` linear handle boundary)
+- **Known intentional fatal-OOM panic:**
+  - `arena_alloc` in `selfhost/arena.ce` aborts with `exit(1)` on `malloc` failure rather than threading `Oom` through 317 compiler call sites.
