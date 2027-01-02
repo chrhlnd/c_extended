@@ -175,9 +175,7 @@ struct Checker {
     size_t func_count;
     size_t func_cap;
 
-    GlobalSym *globals;
-    size_t global_count;
-    size_t global_cap;
+    [..](GlobalSym) globals;
 
     Decl *cur_func;
     VarSlot *vars;
@@ -189,24 +187,14 @@ struct Checker {
     size_t ctx_count;
     size_t ctx_cap;
 
-    GotoRecord *gotos;
-    size_t goto_count;
-    size_t goto_cap;
-
-    LabelRecord *labels;
-    size_t label_count;
-    size_t label_cap;
-
-    DeferEntry *defers;
-    size_t defer_count;
-    size_t defer_cap;
+    [..](GotoRecord) gotos;
+    [..](LabelRecord) labels;
+    [..](DeferEntry) defers;
 
     char *state_var_names[26];
     int state_var_count;
 
-    FieldBorrowList *field_borrows;
-    size_t field_borrow_count;
-    size_t field_borrow_cap;
+    [..](FieldBorrowList) field_borrows;
 
     bool called_choice_fn;
     bool track_uses;
@@ -263,6 +251,17 @@ static void err_done(Checker *c, int line) {
     c->err_count = c->err_count + 1;
 }
 
+static void *checker_arena_grow_cb(void *ctx, void *ptr, size_t old_bytes, size_t new_bytes) {
+    CeArena *a = (CeArena *)ctx;
+    void *np = arena_alloc(a, new_bytes);
+    if (ptr && old_bytes > 0) memcpy(np, ptr, old_bytes);
+    return np;
+}
+
+static void drop_checker_alloc(linear Allocator a) {
+    forget(a);
+}
+
 static TypeSym *find_type(Checker *c, const char *name) {
     if (!name) return NULL;
     for (size_t i = 0; i < c->type_count; i = i + 1) {
@@ -296,7 +295,7 @@ choice {
 }
 find_global_idx(Checker *c, const char *name) {
     if (!name) return Missing {};
-    for (size_t i = 0; i < c->global_count; i = i + 1) {
+    for (size_t i = 0; i < c->globals.len; i = i + 1) {
         if (strcmp(c->globals[i].name, name) == 0) return Found { .idx = (int)i };
     }
     return Missing {};
@@ -631,7 +630,7 @@ static void check_scope_leaks(Checker *c, const FlowState *fs, int min_depth, in
 }
 
 static void run_defers_down_to(Checker *c, FlowState *fs, int min_depth) {
-    size_t saved_count = c->defer_count;
+    size_t saved_count = c->defers.len;
     for (int i = (int)saved_count - 1; i >= 0; i = i - 1) {
         if (c->defers[i].scope_depth < min_depth) break;
         if (i < 64) {
@@ -647,10 +646,10 @@ static void pop_scope(Checker *c, FlowState *fs, int line, const char *reason) {
         run_defers_down_to(c, fs, c->scope_depth);
         check_scope_leaks(c, fs, c->scope_depth, line, reason);
     }
-    while (c->defer_count > 0 && c->defers[c->defer_count - 1].scope_depth == c->scope_depth) {
-        c->defer_count = c->defer_count - 1;
-        if (c->defer_count < 64) {
-            fs->defer_active_mask &= ~(((uint64_t)1) << c->defer_count);
+    while (c->defers.len > 0 && c->defers[c->defers.len - 1].scope_depth == c->scope_depth) {
+        c->defers.len = c->defers.len - 1;
+        if (c->defers.len < 64) {
+            fs->defer_active_mask &= ~(((uint64_t)1) << c->defers.len);
         }
     }
     for (size_t i = 0; i < c->var_count; i = i + 1) {
@@ -850,7 +849,7 @@ static void check_loop_rebind_borrows(Checker *c, const FlowState *entry, const 
                 err_done(c, v->last_borrow_use_line);
             }
         }
-        if (bb.field_borrow_id > 0 && (size_t)(bb.field_borrow_id - 1) < c->field_borrow_count) {
+        if (bb.field_borrow_id > 0 && (size_t)(bb.field_borrow_id - 1) < c->field_borrows.len) {
             const FieldBorrowList *fl = &c->field_borrows[bb.field_borrow_id - 1];
             for (int k = 0; k < fl->count; k = k + 1) {
                 int oslot = fl->entries[k].owner_slot;
@@ -914,10 +913,12 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs);
 
 static int field_borrow_alloc(Checker *c, const FieldBorrowList *list) {
     if (list->count <= 0) return 0;
-    c->field_borrows = (FieldBorrowList *)arena_da_grow(c->scratch, c->field_borrows, c->field_borrow_count, &c->field_borrow_cap, sizeof(FieldBorrowList));
-    c->field_borrows[c->field_borrow_count] = *list;
-    c->field_borrow_count = c->field_borrow_count + 1;
-    return (int)c->field_borrow_count;
+    {
+        linear Allocator al = Allocator { .ctx = (void *)c->scratch, .grow = checker_arena_grow_cb, .free = NULL };
+        defer drop_checker_alloc(al);
+        list_push(al, &c->field_borrows, *list);
+    }
+    return (int)c->field_borrows.len;
 }
 
 static bool field_list_has_pair(const FieldBorrowList *list, int fidx, int owner_slot) {
@@ -955,7 +956,7 @@ static bool slot_has_any_borrow_owner(const SlotState *st) {
 static bool slot_has_borrow_owner(const Checker *c, const SlotState *st, int owner_slot) {
     if (owner_slot < 0) return false;
     if (st->borrow_owner_slot == owner_slot) return true;
-    if (st->field_borrow_id > 0 && (size_t)(st->field_borrow_id - 1) < c->field_borrow_count) {
+    if (st->field_borrow_id > 0 && (size_t)(st->field_borrow_id - 1) < c->field_borrows.len) {
         const FieldBorrowList *fl = &c->field_borrows[st->field_borrow_id - 1];
         for (int k = 0; k < fl->count; k = k + 1) {
             if (fl->entries[k].owner_slot == owner_slot) return true;
@@ -966,14 +967,14 @@ static bool slot_has_borrow_owner(const Checker *c, const SlotState *st, int own
 
 static bool slot_same_borrow_owners(const Checker *c, const SlotState *a, const SlotState *b) {
     if (a->borrow_owner_slot >= 0 && !slot_has_borrow_owner(c, b, a->borrow_owner_slot)) return false;
-    if (a->field_borrow_id > 0 && (size_t)(a->field_borrow_id - 1) < c->field_borrow_count) {
+    if (a->field_borrow_id > 0 && (size_t)(a->field_borrow_id - 1) < c->field_borrows.len) {
         const FieldBorrowList *fl = &c->field_borrows[a->field_borrow_id - 1];
         for (int k = 0; k < fl->count; k = k + 1) {
             if (!slot_has_borrow_owner(c, b, fl->entries[k].owner_slot)) return false;
         }
     }
     if (b->borrow_owner_slot >= 0 && !slot_has_borrow_owner(c, a, b->borrow_owner_slot)) return false;
-    if (b->field_borrow_id > 0 && (size_t)(b->field_borrow_id - 1) < c->field_borrow_count) {
+    if (b->field_borrow_id > 0 && (size_t)(b->field_borrow_id - 1) < c->field_borrows.len) {
         const FieldBorrowList *fl = &c->field_borrows[b->field_borrow_id - 1];
         for (int k = 0; k < fl->count; k = k + 1) {
             if (!slot_has_borrow_owner(c, a, fl->entries[k].owner_slot)) return false;
@@ -990,7 +991,7 @@ static void slot_add_borrow_owner(Checker *c, SlotState *st, const FlowState *fs
         st->borrow_owner_version = fs->slots[owner_slot].version;
     } else {
         FieldBorrowList next = { .count = 0 };
-        if (st->field_borrow_id > 0 && (size_t)(st->field_borrow_id - 1) < c->field_borrow_count) {
+        if (st->field_borrow_id > 0 && (size_t)(st->field_borrow_id - 1) < c->field_borrows.len) {
             next = c->field_borrows[st->field_borrow_id - 1];
         }
         field_list_add(c, &next, -1, owner_slot, fs->slots[owner_slot].version, line);
@@ -999,7 +1000,7 @@ static void slot_add_borrow_owner(Checker *c, SlotState *st, const FlowState *fs
 }
 
 static void slot_remove_field_borrow(Checker *c, SlotState *st, int fidx) {
-    if (st->field_borrow_id <= 0 || (size_t)(st->field_borrow_id - 1) >= c->field_borrow_count) return;
+    if (st->field_borrow_id <= 0 || (size_t)(st->field_borrow_id - 1) >= c->field_borrows.len) return;
     const FieldBorrowList *old = &c->field_borrows[st->field_borrow_id - 1];
     FieldBorrowList next = { .count = 0 };
     bool changed = false;
@@ -1018,7 +1019,7 @@ static void slot_remove_field_borrow(Checker *c, SlotState *st, int fidx) {
 
 static void expr_collapse_single_owner(const Checker *c, ExprVal *ev) {
     if (!ev->is_borrow_alias || ev->field_borrow_id <= 0) return;
-    if ((size_t)(ev->field_borrow_id - 1) >= c->field_borrow_count) return;
+    if ((size_t)(ev->field_borrow_id - 1) >= c->field_borrows.len) return;
     const FieldBorrowList *fl = &c->field_borrows[ev->field_borrow_id - 1];
     if (fl->count <= 0) {
         ev->field_borrow_id = 0;
@@ -1040,7 +1041,7 @@ static bool expr_has_any_borrow_owner(const ExprVal *ev) {
 static bool expr_has_borrow_owner(const Checker *c, const ExprVal *ev, int owner_slot) {
     if (owner_slot < 0 || !ev->is_borrow_alias) return false;
     if (ev->borrow_owner_slot == owner_slot) return true;
-    if (ev->field_borrow_id > 0 && (size_t)(ev->field_borrow_id - 1) < c->field_borrow_count) {
+    if (ev->field_borrow_id > 0 && (size_t)(ev->field_borrow_id - 1) < c->field_borrows.len) {
         const FieldBorrowList *fl = &c->field_borrows[ev->field_borrow_id - 1];
         for (int k = 0; k < fl->count; k = k + 1) {
             if (fl->entries[k].owner_slot == owner_slot) return true;
@@ -1059,7 +1060,7 @@ static void expr_add_field_borrow_owner(Checker *c, ExprVal *ev, int fidx, int o
         ev->borrow_var_name = c->vars[owner_slot].name;
     }
     FieldBorrowList next = { .count = 0 };
-    if (ev->field_borrow_id > 0 && (size_t)(ev->field_borrow_id - 1) < c->field_borrow_count) {
+    if (ev->field_borrow_id > 0 && (size_t)(ev->field_borrow_id - 1) < c->field_borrows.len) {
         next = c->field_borrows[ev->field_borrow_id - 1];
     }
     field_list_add(c, &next, fidx, owner_slot, version, line);
@@ -1082,7 +1083,7 @@ static void expr_add_borrow_owner(Checker *c, ExprVal *ev, int owner_slot, int l
 
 static void slot_set_field_borrow_from_expr(Checker *c, SlotState *st, const FlowState *fs, int fidx, const ExprVal *ev, int line) {
     FieldBorrowList next = { .count = 0 };
-    if (st->field_borrow_id > 0 && (size_t)(st->field_borrow_id - 1) < c->field_borrow_count) {
+    if (st->field_borrow_id > 0 && (size_t)(st->field_borrow_id - 1) < c->field_borrows.len) {
         const FieldBorrowList *old = &c->field_borrows[st->field_borrow_id - 1];
         for (int k = 0; k < old->count; k = k + 1) {
             if (old->entries[k].field_idx == fidx) continue;
@@ -1094,7 +1095,7 @@ static void slot_set_field_borrow_from_expr(Checker *c, SlotState *st, const Flo
         if (ev->borrow_owner_slot >= 0 && (size_t)ev->borrow_owner_slot < fs->count) {
             field_list_add(c, &next, fidx, ev->borrow_owner_slot, fs->slots[ev->borrow_owner_slot].version, line);
         }
-        if (ev->field_borrow_id > 0 && (size_t)(ev->field_borrow_id - 1) < c->field_borrow_count) {
+        if (ev->field_borrow_id > 0 && (size_t)(ev->field_borrow_id - 1) < c->field_borrows.len) {
             const FieldBorrowList *fl = &c->field_borrows[ev->field_borrow_id - 1];
             for (int k = 0; k < fl->count; k = k + 1) {
                 int os = fl->entries[k].owner_slot;
@@ -1109,10 +1110,10 @@ static void slot_set_field_borrow_from_expr(Checker *c, SlotState *st, const Flo
 
 static void slot_copy_borrow_owners_from_expr(Checker *c, SlotState *st, const FlowState *fs, const ExprVal *ev, int line) {
     if (!ev->is_borrow_alias) return;
-    if (ev->field_borrow_id > 0 && (size_t)(ev->field_borrow_id - 1) < c->field_borrow_count) {
+    if (ev->field_borrow_id > 0 && (size_t)(ev->field_borrow_id - 1) < c->field_borrows.len) {
         const FieldBorrowList *fl = &c->field_borrows[ev->field_borrow_id - 1];
         FieldBorrowList next = { .count = 0 };
-        if (st->field_borrow_id > 0 && (size_t)(st->field_borrow_id - 1) < c->field_borrow_count) {
+        if (st->field_borrow_id > 0 && (size_t)(st->field_borrow_id - 1) < c->field_borrows.len) {
             next = c->field_borrows[st->field_borrow_id - 1];
         }
         for (int k = 0; k < fl->count; k = k + 1) {
@@ -1132,7 +1133,7 @@ static void expr_copy_borrow_owners_from_slot(Checker *c, ExprVal *ev, const Slo
     if (st->borrow_owner_slot >= 0) {
         expr_add_borrow_owner(c, ev, st->borrow_owner_slot, line);
     }
-    if (st->field_borrow_id > 0 && (size_t)(st->field_borrow_id - 1) < c->field_borrow_count) {
+    if (st->field_borrow_id > 0 && (size_t)(st->field_borrow_id - 1) < c->field_borrows.len) {
         const FieldBorrowList *fl = &c->field_borrows[st->field_borrow_id - 1];
         for (int k = 0; k < fl->count; k = k + 1) {
             expr_add_field_borrow_owner(c, ev, fl->entries[k].field_idx, fl->entries[k].owner_slot, fl->entries[k].owner_version, line);
@@ -1142,7 +1143,7 @@ static void expr_copy_borrow_owners_from_slot(Checker *c, ExprVal *ev, const Slo
 
 static void expr_extract_field_borrow_from_slot(Checker *c, ExprVal *ev, const SlotState *st, int fidx, int line) {
     bool found_exact = false;
-    if (st->field_borrow_id > 0 && (size_t)(st->field_borrow_id - 1) < c->field_borrow_count) {
+    if (st->field_borrow_id > 0 && (size_t)(st->field_borrow_id - 1) < c->field_borrows.len) {
         const FieldBorrowList *fl = &c->field_borrows[st->field_borrow_id - 1];
         for (int k = 0; k < fl->count; k = k + 1) {
             if (fl->entries[k].field_idx == fidx) {
@@ -1154,7 +1155,7 @@ static void expr_extract_field_borrow_from_slot(Checker *c, ExprVal *ev, const S
     if (!found_exact && st->borrow_owner_slot >= 0) {
         expr_add_borrow_owner(c, ev, st->borrow_owner_slot, line);
     }
-    if (!found_exact && st->field_borrow_id > 0 && (size_t)(st->field_borrow_id - 1) < c->field_borrow_count) {
+    if (!found_exact && st->field_borrow_id > 0 && (size_t)(st->field_borrow_id - 1) < c->field_borrows.len) {
         const FieldBorrowList *fl = &c->field_borrows[st->field_borrow_id - 1];
         for (int k = 0; k < fl->count; k = k + 1) {
             if (fl->entries[k].field_idx < 0) {
@@ -1169,7 +1170,7 @@ static void expr_copy_borrow_owners_from_expr(Checker *c, ExprVal *dst, const Ex
     if (src->borrow_owner_slot >= 0) {
         expr_add_borrow_owner(c, dst, src->borrow_owner_slot, line);
     }
-    if (src->field_borrow_id > 0 && (size_t)(src->field_borrow_id - 1) < c->field_borrow_count) {
+    if (src->field_borrow_id > 0 && (size_t)(src->field_borrow_id - 1) < c->field_borrows.len) {
         const FieldBorrowList *fl = &c->field_borrows[src->field_borrow_id - 1];
         for (int k = 0; k < fl->count; k = k + 1) {
             expr_add_field_borrow_owner(c, dst, fl->entries[k].field_idx, fl->entries[k].owner_slot, fl->entries[k].owner_version, line);
@@ -1196,7 +1197,7 @@ static void check_borrow_alias_liveness(Checker *c, int slot_idx, const FlowStat
             err_done(c, line);
         }
     }
-    if (st.field_borrow_id > 0 && (size_t)(st.field_borrow_id - 1) < c->field_borrow_count) {
+    if (st.field_borrow_id > 0 && (size_t)(st.field_borrow_id - 1) < c->field_borrows.len) {
         const FieldBorrowList *fl = &c->field_borrows[st.field_borrow_id - 1];
         for (int k = 0; k < fl->count; k = k + 1) {
             int oslot = fl->entries[k].owner_slot;
@@ -1564,7 +1565,7 @@ static const char *slice_root_name(Checker *c, int root_id) {
     if (root_id > 0 && (size_t)(root_id - 1) < c->var_count) {
         return c->vars[root_id - 1].name;
     }
-    if (root_id < 0 && (size_t)((-root_id) - 1) < c->global_count) {
+    if (root_id < 0 && (size_t)((-root_id) - 1) < c->globals.len) {
         return c->globals[(-root_id) - 1].name;
     }
     return "?";
@@ -1600,7 +1601,7 @@ choice {
     Missing {};
 }
 expr_get_list_fidx_owner(Checker *c, const ExprVal *ev, int fidx) {
-    if (!ev || ev->field_borrow_id <= 0 || (size_t)ev->field_borrow_id > c->field_borrow_count) return Missing {};
+    if (!ev || ev->field_borrow_id <= 0 || (size_t)ev->field_borrow_id > c->field_borrows.len) return Missing {};
     const FieldBorrowList *fbl = &c->field_borrows[ev->field_borrow_id - 1];
     for (int i = 0; i < fbl->count; i = i + 1) {
         if (fbl->entries[i].field_idx == fidx) return Found { .owner_slot = fbl->entries[i].owner_slot };
@@ -1613,7 +1614,7 @@ choice {
     Missing {};
 }
 slot_get_list_elem_owner(Checker *c, const SlotState *st) {
-    if (!st || st->field_borrow_id <= 0 || (size_t)st->field_borrow_id > c->field_borrow_count) return Missing {};
+    if (!st || st->field_borrow_id <= 0 || (size_t)st->field_borrow_id > c->field_borrows.len) return Missing {};
     const FieldBorrowList *fbl = &c->field_borrows[st->field_borrow_id - 1];
     for (int i = 0; i < fbl->count; i = i + 1) {
         if (fbl->entries[i].field_idx == 1024) return Found { .owner_slot = fbl->entries[i].owner_slot };
@@ -1648,7 +1649,7 @@ static void expr_set_list_elem_owner(Checker *c, ExprVal *ev, const FlowState *f
 static void slot_set_list_elem_owner(Checker *c, SlotState *st, const FlowState *fs, int owner_slot, int line) {
     if (owner_slot < 0 || (size_t)owner_slot >= fs->count) return;
     FieldBorrowList list = { .count = 0 };
-    if (st->field_borrow_id > 0 && (size_t)st->field_borrow_id <= c->field_borrow_count) {
+    if (st->field_borrow_id > 0 && (size_t)st->field_borrow_id <= c->field_borrows.len) {
         list = c->field_borrows[st->field_borrow_id - 1];
     }
     for (int i = 0; i < list.count; i = i + 1) {
@@ -1669,17 +1670,6 @@ static void slot_set_list_elem_owner(Checker *c, SlotState *st, const FlowState 
     list.entries[list.count].owner_version = fs->slots[owner_slot].version;
     list.count = list.count + 1;
     st->field_borrow_id = field_borrow_alloc(c, &list);
-}
-
-static void *checker_arena_grow_cb(void *ctx, void *ptr, size_t old_bytes, size_t new_bytes) {
-    CeArena *a = (CeArena *)ctx;
-    void *np = arena_alloc(a, new_bytes);
-    if (ptr && old_bytes > 0) memcpy(np, ptr, old_bytes);
-    return np;
-}
-
-static void drop_checker_alloc(linear Allocator a) {
-    forget(a);
 }
 
 static TypeSym *ensure_list_move_result_type(Checker *c, const TypeRef *list_ty) {
@@ -3254,7 +3244,7 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                         if (fv.borrow_owner_slot >= 0 && (size_t)fv.borrow_owner_slot < fs->count) {
                             expr_add_field_borrow_owner(c, &res, fidx, fv.borrow_owner_slot, fs->slots[fv.borrow_owner_slot].version, e->line);
                         }
-                        if (fv.field_borrow_id > 0 && (size_t)(fv.field_borrow_id - 1) < c->field_borrow_count) {
+                        if (fv.field_borrow_id > 0 && (size_t)(fv.field_borrow_id - 1) < c->field_borrows.len) {
                             const FieldBorrowList *fl = &c->field_borrows[fv.field_borrow_id - 1];
                             for (int k = 0; k < fl->count; k = k + 1) {
                                 int os = fl->entries[k].owner_slot;
@@ -4447,17 +4437,19 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
 
         case STMT_DEFER: {
             DeferEntry de = { .name = s->name, .stmt = s->stmt1, .scope_depth = c->scope_depth };
-            size_t idx = c->defer_count;
-            c->defers = (DeferEntry *)arena_da_grow(c->scratch, c->defers, c->defer_count, &c->defer_cap, sizeof(DeferEntry));
-            c->defers[c->defer_count] = de;
-            c->defer_count = c->defer_count + 1;
+            size_t idx = c->defers.len;
+            {
+                linear Allocator al = Allocator { .ctx = (void *)c->scratch, .grow = checker_arena_grow_cb, .free = NULL };
+                defer drop_checker_alloc(al);
+                list_push(al, &c->defers, de);
+            }
             if (idx < 64) fs->defer_active_mask |= ((uint64_t)1) << idx;
             return;
         }
 
         case STMT_CANCEL: {
             int found = -1;
-            for (int i = (int)c->defer_count - 1; i >= 0; i = i - 1) {
+            for (int i = (int)c->defers.len - 1; i >= 0; i = i - 1) {
                 if (c->defers[i].name && strcmp(c->defers[i].name, s->name) == 0) {
                     found = i;
                     break;
@@ -4850,9 +4842,11 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
 
         case STMT_GOTO: {
             GotoRecord gr = { .label = arena_strdup(c->arena, s->name), .line = s->line, .state = flow_clone(c, fs) };
-            c->gotos = (GotoRecord *)arena_da_grow(c->scratch, c->gotos, c->goto_count, &c->goto_cap, sizeof(GotoRecord));
-            c->gotos[c->goto_count] = gr;
-            c->goto_count = c->goto_count + 1;
+            {
+                linear Allocator al = Allocator { .ctx = (void *)c->scratch, .grow = checker_arena_grow_cb, .free = NULL };
+                defer drop_checker_alloc(al);
+                list_push(al, &c->gotos, gr);
+            }
             fs->terminated = true;
             return;
         }
@@ -4860,7 +4854,7 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
         case STMT_LABEL: {
             bool has_incoming = !fs->terminated;
             FlowState merged = flow_clone(c, fs);
-            for (size_t i = 0; i < c->goto_count; i = i + 1) {
+            for (size_t i = 0; i < c->gotos.len; i = i + 1) {
                 if (strcmp(c->gotos[i].label, s->name) == 0) {
                     if (!has_incoming) {
                         merged = flow_clone(c, &c->gotos[i].state);
@@ -4875,9 +4869,11 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
             flow_grow(c, fs, c->var_count);
 
             LabelRecord lr = { .label = arena_strdup(c->arena, s->name), .line = s->line, .entry_state = flow_clone(c, fs) };
-            c->labels = (LabelRecord *)arena_da_grow(c->scratch, c->labels, c->label_count, &c->label_cap, sizeof(LabelRecord));
-            c->labels[c->label_count] = lr;
-            c->label_count = c->label_count + 1;
+            {
+                linear Allocator al = Allocator { .ctx = (void *)c->scratch, .grow = checker_arena_grow_cb, .free = NULL };
+                defer drop_checker_alloc(al);
+                list_push(al, &c->labels, lr);
+            }
 
             if (s->stmt1) check_stmt(c, s->stmt1, fs);
             return;
@@ -4894,9 +4890,9 @@ static void check_function(Checker *c, Decl *fd) {
     c->var_count = 0;
     c->scope_depth = 0;
     c->ctx_count = 0;
-    c->goto_count = 0;
-    c->label_count = 0;
-    c->defer_count = 0;
+    c->gotos.len = 0;
+    c->labels.len = 0;
+    c->defers.len = 0;
     c->called_choice_fn = false;
     c->cur_func_borrow_slot = -1;
 
@@ -4932,10 +4928,10 @@ static void check_function(Checker *c, Decl *fd) {
 
     check_stmt(c, fd->body, &fs);
 
-    for (size_t i = 0; i < c->goto_count; i = i + 1) {
+    for (size_t i = 0; i < c->gotos.len; i = i + 1) {
         GotoRecord *gr = &c->gotos[i];
         LabelRecord *lr = NULL;
-        for (size_t j = 0; j < c->label_count; j = j + 1) {
+        for (size_t j = 0; j < c->labels.len; j = j + 1) {
             if (strcmp(c->labels[j].label, gr->label) == 0) {
                 lr = &c->labels[j];
                 break;
@@ -5054,9 +5050,11 @@ static int ce_check_with_scratch(CeArena *arena, CeArena *scratch, Program *prog
                 }
                 for (size_t k = 0; k < d->enum_items.len; k = k + 1) {
                     GlobalSym gs = { .name = d->enum_items[k], .type = NULL };
-                    c.globals = (GlobalSym *)arena_da_grow(c.scratch, c.globals, c.global_count, &c.global_cap, sizeof(GlobalSym));
-                    c.globals[c.global_count] = gs;
-                    c.global_count = c.global_count + 1;
+                    {
+                        linear Allocator al = Allocator { .ctx = (void *)c.scratch, .grow = checker_arena_grow_cb, .free = NULL };
+                        defer drop_checker_alloc(al);
+                        list_push(al, &c.globals, gs);
+                    }
                 }
                 break;
             }
@@ -5101,9 +5099,11 @@ static int ce_check_with_scratch(CeArena *arena, CeArena *scratch, Program *prog
             }
             case DECL_GLOBAL_VAR: {
                 GlobalSym gs = { .name = d->name, .type = d->type };
-                c.globals = (GlobalSym *)arena_da_grow(c.scratch, c.globals, c.global_count, &c.global_cap, sizeof(GlobalSym));
-                c.globals[c.global_count] = gs;
-                c.global_count = c.global_count + 1;
+                {
+                    linear Allocator al = Allocator { .ctx = (void *)c.scratch, .grow = checker_arena_grow_cb, .free = NULL };
+                    defer drop_checker_alloc(al);
+                    list_push(al, &c.globals, gs);
+                }
                 break;
             }
             case DECL_PREPROC: {
