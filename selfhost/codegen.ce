@@ -24,6 +24,17 @@ struct CgCtrl {
     bool is_switch;
 };
 
+static void *cg_arena_grow_cb(void *ctx, void *ptr, size_t old_bytes, size_t new_bytes) {
+    CeArena *a = (CeArena *)ctx;
+    void *np = arena_alloc(a, new_bytes);
+    if (ptr && old_bytes > 0) memcpy(np, ptr, old_bytes);
+    return np;
+}
+
+static void drop_cg_alloc(linear Allocator a) {
+    forget(a);
+}
+
 struct Codegen {
     CeArena *scratch;
     FILE *out;
@@ -35,22 +46,22 @@ struct Codegen {
     const TypeRef *cur_ret_type;
     int scope_depth;
 
-    CgDefer *defers;
-    size_t defer_count;
-    size_t defer_cap;
+    [..](CgDefer) defers;
     uint64_t defer_active_mask;
 
-    CgCtrl *ctrls;
-    size_t ctrl_count;
-    size_t ctrl_cap;
+    [..](CgCtrl) ctrls;
 
-    const char **fwd_typedefs;
-    size_t fwd_count;
-    size_t fwd_cap;
+    [..](const char *) fwd_typedefs;
 
     const char *with_alias_name;
     const char *with_alias_expr;
 };
+
+static void cg_push_ctrl(Codegen *cg, CgCtrl ctrl) {
+    linear Allocator al = Allocator { .ctx = (void *)cg->scratch, .grow = cg_arena_grow_cb, .free = NULL };
+    defer drop_cg_alloc(al);
+    list_push(al, &cg->ctrls, ctrl);
+}
 
 static void emit_indent(Codegen *cg) {
     for (int i = 0; i < cg->indent; i = i + 1) {
@@ -573,7 +584,7 @@ static bool stmt_terminates(const Stmt *s, bool allow_break) {
 }
 
 static void cg_emit_defers(Codegen *cg, int min_depth) {
-    size_t saved = cg->defer_count;
+    size_t saved = cg->defers.len;
     for (int i = (int)saved - 1; i >= 0; i = i - 1) {
         if (cg->defers[i].scope_depth < min_depth) break;
         if (i < 64 && (cg->defer_active_mask & (((uint64_t)1) << i)) == 0) continue;
@@ -582,7 +593,7 @@ static void cg_emit_defers(Codegen *cg, int min_depth) {
 }
 
 static bool cg_has_defers(const Codegen *cg, int min_depth) {
-    for (int i = (int)cg->defer_count - 1; i >= 0; i = i - 1) {
+    for (int i = (int)cg->defers.len - 1; i >= 0; i = i - 1) {
         if (cg->defers[i].scope_depth < min_depth) break;
         if (i < 64 && (cg->defer_active_mask & (((uint64_t)1) << i)) == 0) continue;
         return true;
@@ -611,8 +622,8 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
             if (!terminated) {
                 cg_emit_defers(cg, cg->scope_depth);
             }
-            while (cg->defer_count > 0 && cg->defers[cg->defer_count - 1].scope_depth == cg->scope_depth) {
-                cg->defer_count = cg->defer_count - 1;
+            while (cg->defers.len > 0 && cg->defers[cg->defers.len - 1].scope_depth == cg->scope_depth) {
+                cg->defers.len = cg->defers.len - 1;
             }
             cg->scope_depth = cg->scope_depth - 1;
             cg->indent = cg->indent - 1;
@@ -647,16 +658,18 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
 
         case STMT_DEFER: {
             CgDefer d = { .name = s->name, .stmt = s->stmt1, .scope_depth = cg->scope_depth };
-            size_t idx = cg->defer_count;
-            cg->defers = (CgDefer *)arena_da_grow(cg->scratch, cg->defers, cg->defer_count, &cg->defer_cap, sizeof(CgDefer));
-            cg->defers[cg->defer_count] = d;
-            cg->defer_count = cg->defer_count + 1;
+            size_t idx = cg->defers.len;
+            {
+                linear Allocator al = Allocator { .ctx = (void *)cg->scratch, .grow = cg_arena_grow_cb, .free = NULL };
+                defer drop_cg_alloc(al);
+                list_push(al, &cg->defers, d);
+            }
             if (idx < 64) cg->defer_active_mask = cg->defer_active_mask | (((uint64_t)1) << idx);
             break;
         }
 
         case STMT_CANCEL: {
-            for (int i = (int)cg->defer_count - 1; i >= 0; i = i - 1) {
+            for (int i = (int)cg->defers.len - 1; i >= 0; i = i - 1) {
                 if (cg->defers[i].name && strcmp(cg->defers[i].name, s->name) == 0) {
                     if (i < 64) cg->defer_active_mask = cg->defer_active_mask & ~(((uint64_t)1) << i);
                     break;
@@ -705,11 +718,9 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
             emit_expr(cg, s->expr1);
             fputs(")\n", cg->out);
             CgCtrl ctrl = { .scope_depth = cg->scope_depth + 1, .is_switch = false };
-            cg->ctrls = (CgCtrl *)arena_da_grow(cg->scratch, cg->ctrls, cg->ctrl_count, &cg->ctrl_cap, sizeof(CgCtrl));
-            cg->ctrls[cg->ctrl_count] = ctrl;
-            cg->ctrl_count = cg->ctrl_count + 1;
+            cg_push_ctrl(cg, ctrl);
             emit_stmt(cg, s->stmt1);
-            cg->ctrl_count = cg->ctrl_count - 1;
+            cg->ctrls.len = cg->ctrls.len - 1;
             break;
         }
 
@@ -717,11 +728,9 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
             emit_indent(cg);
             fputs("do\n", cg->out);
             CgCtrl ctrl = { .scope_depth = cg->scope_depth + 1, .is_switch = false };
-            cg->ctrls = (CgCtrl *)arena_da_grow(cg->scratch, cg->ctrls, cg->ctrl_count, &cg->ctrl_cap, sizeof(CgCtrl));
-            cg->ctrls[cg->ctrl_count] = ctrl;
-            cg->ctrl_count = cg->ctrl_count + 1;
+            cg_push_ctrl(cg, ctrl);
             emit_stmt(cg, s->stmt1);
-            cg->ctrl_count = cg->ctrl_count - 1;
+            cg->ctrls.len = cg->ctrls.len - 1;
             emit_indent(cg);
             fputs("while (", cg->out);
             emit_expr(cg, s->expr1);
@@ -749,11 +758,9 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
             if (s->expr2) emit_expr(cg, s->expr2);
             fputs(")\n", cg->out);
             CgCtrl ctrl = { .scope_depth = cg->scope_depth + 1, .is_switch = false };
-            cg->ctrls = (CgCtrl *)arena_da_grow(cg->scratch, cg->ctrls, cg->ctrl_count, &cg->ctrl_cap, sizeof(CgCtrl));
-            cg->ctrls[cg->ctrl_count] = ctrl;
-            cg->ctrl_count = cg->ctrl_count + 1;
+            cg_push_ctrl(cg, ctrl);
             emit_stmt(cg, s->stmt2);
-            cg->ctrl_count = cg->ctrl_count - 1;
+            cg->ctrls.len = cg->ctrls.len - 1;
             break;
         }
 
@@ -806,8 +813,8 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
                     for (size_t j = 0; j < sc->stmts.len; j = j + 1) {
                         emit_stmt(cg, sc->stmts[j]);
                     }
-                    while (cg->defer_count > 0 && cg->defers[cg->defer_count - 1].scope_depth == cg->scope_depth) {
-                        cg->defer_count = cg->defer_count - 1;
+                    while (cg->defers.len > 0 && cg->defers[cg->defers.len - 1].scope_depth == cg->scope_depth) {
+                        cg->defers.len = cg->defers.len - 1;
                     }
                     cg->defer_active_mask = saved_mask;
                     cg->scope_depth = cg->scope_depth - 1;
@@ -824,8 +831,8 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
                     for (size_t j = 0; j < def_case->stmts.len; j = j + 1) {
                         emit_stmt(cg, def_case->stmts[j]);
                     }
-                    while (cg->defer_count > 0 && cg->defers[cg->defer_count - 1].scope_depth == cg->scope_depth) {
-                        cg->defer_count = cg->defer_count - 1;
+                    while (cg->defers.len > 0 && cg->defers[cg->defers.len - 1].scope_depth == cg->scope_depth) {
+                        cg->defers.len = cg->defers.len - 1;
                     }
                     cg->defer_active_mask = saved_mask;
                     cg->scope_depth = cg->scope_depth - 1;
@@ -881,9 +888,7 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
                     cg->scope_depth = cg->scope_depth + 1;
                     uint64_t case_saved_mask = cg->defer_active_mask;
                     CgCtrl ctrl = { .scope_depth = cg->scope_depth, .is_switch = true };
-                    cg->ctrls = (CgCtrl *)arena_da_grow(cg->scratch, cg->ctrls, cg->ctrl_count, &cg->ctrl_cap, sizeof(CgCtrl));
-                    cg->ctrls[cg->ctrl_count] = ctrl;
-                    cg->ctrl_count = cg->ctrl_count + 1;
+                    cg_push_ctrl(cg, ctrl);
 
                     if (!sc->is_default && sc->state_bind_name && sc->state_type) {
                         emit_indent(cg);
@@ -921,11 +926,11 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
                         emit_indent(cg);
                         fputs("break;\n", cg->out);
                     }
-                    while (cg->defer_count > 0 && cg->defers[cg->defer_count - 1].scope_depth == cg->scope_depth) {
-                        cg->defer_count = cg->defer_count - 1;
+                    while (cg->defers.len > 0 && cg->defers[cg->defers.len - 1].scope_depth == cg->scope_depth) {
+                        cg->defers.len = cg->defers.len - 1;
                     }
                     cg->defer_active_mask = case_saved_mask;
-                    cg->ctrl_count = cg->ctrl_count - 1;
+                    cg->ctrls.len = cg->ctrls.len - 1;
                     cg->scope_depth = cg->scope_depth - 1;
 
                     cg->indent = cg->indent - 1;
@@ -999,9 +1004,7 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
                     cg->scope_depth = cg->scope_depth + 1;
                     uint64_t case_saved_mask = cg->defer_active_mask;
                     CgCtrl ctrl = { .scope_depth = cg->scope_depth, .is_switch = true };
-                    cg->ctrls = (CgCtrl *)arena_da_grow(cg->scratch, cg->ctrls, cg->ctrl_count, &cg->ctrl_cap, sizeof(CgCtrl));
-                    cg->ctrls[cg->ctrl_count] = ctrl;
-                    cg->ctrl_count = cg->ctrl_count + 1;
+                    cg_push_ctrl(cg, ctrl);
 
                     for (size_t b = 0; b < sc->bindings.len; b = b + 1) {
                         if (strcmp(sc->bindings[b], "_") == 0) continue;
@@ -1024,11 +1027,11 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
                         emit_indent(cg);
                         fputs("break;\n", cg->out);
                     }
-                    while (cg->defer_count > 0 && cg->defers[cg->defer_count - 1].scope_depth == cg->scope_depth) {
-                        cg->defer_count = cg->defer_count - 1;
+                    while (cg->defers.len > 0 && cg->defers[cg->defers.len - 1].scope_depth == cg->scope_depth) {
+                        cg->defers.len = cg->defers.len - 1;
                     }
                     cg->defer_active_mask = case_saved_mask;
-                    cg->ctrl_count = cg->ctrl_count - 1;
+                    cg->ctrls.len = cg->ctrls.len - 1;
                     cg->scope_depth = cg->scope_depth - 1;
 
                     cg->indent = cg->indent - 1;
@@ -1084,9 +1087,7 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
                     cg->scope_depth = cg->scope_depth + 1;
                     uint64_t case_saved_mask = cg->defer_active_mask;
                     CgCtrl ctrl = { .scope_depth = cg->scope_depth, .is_switch = true };
-                    cg->ctrls = (CgCtrl *)arena_da_grow(cg->scratch, cg->ctrls, cg->ctrl_count, &cg->ctrl_cap, sizeof(CgCtrl));
-                    cg->ctrls[cg->ctrl_count] = ctrl;
-                    cg->ctrl_count = cg->ctrl_count + 1;
+                    cg_push_ctrl(cg, ctrl);
 
                     if (!sc->is_default && sc->state_bind_name && sc->state_type) {
                         emit_indent(cg);
@@ -1124,11 +1125,11 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
                         emit_indent(cg);
                         fputs("break;\n", cg->out);
                     }
-                    while (cg->defer_count > 0 && cg->defers[cg->defer_count - 1].scope_depth == cg->scope_depth) {
-                        cg->defer_count = cg->defer_count - 1;
+                    while (cg->defers.len > 0 && cg->defers[cg->defers.len - 1].scope_depth == cg->scope_depth) {
+                        cg->defers.len = cg->defers.len - 1;
                     }
                     cg->defer_active_mask = case_saved_mask;
-                    cg->ctrl_count = cg->ctrl_count - 1;
+                    cg->ctrls.len = cg->ctrls.len - 1;
                     cg->scope_depth = cg->scope_depth - 1;
 
                     cg->indent = cg->indent - 1;
@@ -1296,9 +1297,7 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
                     cg->scope_depth = cg->scope_depth + 1;
                     uint64_t case_saved_mask = cg->defer_active_mask;
                     CgCtrl ctrl = { .scope_depth = cg->scope_depth, .is_switch = true };
-                    cg->ctrls = (CgCtrl *)arena_da_grow(cg->scratch, cg->ctrls, cg->ctrl_count, &cg->ctrl_cap, sizeof(CgCtrl));
-                    cg->ctrls[cg->ctrl_count] = ctrl;
-                    cg->ctrl_count = cg->ctrl_count + 1;
+                    cg_push_ctrl(cg, ctrl);
 
                     if (!sc->is_default && sc->state_bind_name && sc->state_type) {
                         emit_indent(cg);
@@ -1336,11 +1335,11 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
                         emit_indent(cg);
                         fputs("break;\n", cg->out);
                     }
-                    while (cg->defer_count > 0 && cg->defers[cg->defer_count - 1].scope_depth == cg->scope_depth) {
-                        cg->defer_count = cg->defer_count - 1;
+                    while (cg->defers.len > 0 && cg->defers[cg->defers.len - 1].scope_depth == cg->scope_depth) {
+                        cg->defers.len = cg->defers.len - 1;
                     }
                     cg->defer_active_mask = case_saved_mask;
-                    cg->ctrl_count = cg->ctrl_count - 1;
+                    cg->ctrls.len = cg->ctrls.len - 1;
                     cg->scope_depth = cg->scope_depth - 1;
 
                     cg->indent = cg->indent - 1;
@@ -1371,8 +1370,8 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
             break;
 
         case STMT_BREAK:
-            if (cg->ctrl_count > 0) {
-                int min_d = cg->ctrls[cg->ctrl_count - 1].scope_depth;
+            if (cg->ctrls.len > 0) {
+                int min_d = cg->ctrls[cg->ctrls.len - 1].scope_depth;
                 cg_emit_defers(cg, min_d);
             }
             if (s->state_auto_rebind && s->expr1 && s->rebind_tsym && s->rebind_bind_name) {
@@ -1390,7 +1389,7 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
             break;
 
         case STMT_CONTINUE:
-            for (int k = (int)cg->ctrl_count - 1; k >= 0; k = k - 1) {
+            for (int k = (int)cg->ctrls.len - 1; k >= 0; k = k - 1) {
                 if (!cg->ctrls[k].is_switch) {
                     cg_emit_defers(cg, cg->ctrls[k].scope_depth);
                     break;
@@ -1535,7 +1534,7 @@ static void emit_decl(Codegen *cg, const Decl *d) {
         case DECL_STRUCT: {
             bool already_td = false;
             if (d->name) {
-                for (size_t k = 0; k < cg->fwd_count; k = k + 1) {
+                for (size_t k = 0; k < cg->fwd_typedefs.len; k = k + 1) {
                     if (strcmp(cg->fwd_typedefs[k], d->name) == 0) {
                         already_td = true;
                         break;
@@ -1573,7 +1572,7 @@ static void emit_decl(Codegen *cg, const Decl *d) {
             const char *cname = d->name;
             bool already_td = false;
             if (cname) {
-                for (size_t k = 0; k < cg->fwd_count; k = k + 1) {
+                for (size_t k = 0; k < cg->fwd_typedefs.len; k = k + 1) {
                     if (strcmp(cg->fwd_typedefs[k], cname) == 0) {
                         already_td = true;
                         break;
@@ -1625,9 +1624,11 @@ static void emit_decl(Codegen *cg, const Decl *d) {
 
         case DECL_TYPEDEF:
             if (d->name && d->type->is_struct_kw) {
-                cg->fwd_typedefs = (const char **)arena_da_grow(cg->scratch, cg->fwd_typedefs, cg->fwd_count, &cg->fwd_cap, sizeof(const char *));
-                cg->fwd_typedefs[cg->fwd_count] = d->name;
-                cg->fwd_count = cg->fwd_count + 1;
+                {
+                    linear Allocator al = Allocator { .ctx = (void *)cg->scratch, .grow = cg_arena_grow_cb, .free = NULL };
+                    defer drop_cg_alloc(al);
+                    list_push(al, &cg->fwd_typedefs, d->name);
+                }
             }
             emit_line_directive(cg, d->line);
             fputs("typedef ", cg->out);
@@ -1689,9 +1690,9 @@ static void emit_decl(Codegen *cg, const Decl *d) {
                 cg->indent = 0;
                 cg->cur_ret_type = d->type;
                 cg->scope_depth = 0;
-                cg->defer_count = 0;
+                cg->defers.len = 0;
                 cg->defer_active_mask = 0;
-                cg->ctrl_count = 0;
+                cg->ctrls.len = 0;
                 emit_stmt(cg, d->body);
                 cg->cur_ret_type = NULL;
                 fputc('\n', cg->out);
@@ -1714,17 +1715,6 @@ static void emit_decl(Codegen *cg, const Decl *d) {
             fputs(";\n\n", cg->out);
             break;
     }
-}
-
-static void *cg_arena_grow_cb(void *ctx, void *ptr, size_t old_bytes, size_t new_bytes) {
-    CeArena *a = (CeArena *)ctx;
-    void *np = arena_alloc(a, new_bytes);
-    if (ptr && old_bytes > 0) memcpy(np, ptr, old_bytes);
-    return np;
-}
-
-static void drop_cg_alloc(linear Allocator a) {
-    forget(a);
 }
 
 struct SliceSet {
