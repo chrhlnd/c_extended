@@ -20,7 +20,7 @@ Check the file against current [`AGENTS.md`](AGENTS.md) and [`ARCHITECTURE.md`](
 - **`choice` returns instead of magic values or mutating `bool`:**
   - Anonymous inline `choice { ... }` for single-function returns.
   - **1-variant anonymous inline `choice`** for single-use multi-value returns (no `typedef struct` just to return 2+ values — destructure flatly with `Range(a, b) = fn(...);`).
-  - Reserve `bool` strictly for pure predicates (`is_*`, `matches_*`, `has_*`, `eq_ci`, `contains_ci`, `hit_rect`).
+  - Reserve `bool` strictly for pure predicates (`is_*`, `matches_*`, `has_*`, `eq_*`, `contains_*`).
   - No sentinel `-1` index returns, magic ints, or temporary `bool _ok` flags unwrapping a `choice`.
   - Return updated counts/state in `choice` variants rather than `int *count` / `bool *dirty` / `out_*` parameters.
   - Split mode-switching `bool` parameters into focused functions.
@@ -74,8 +74,8 @@ Select-String -Path src\*.ce, src\*\*.ce -Pattern "else \{ case \w+: fprintf\("
 # Temporary bool flags used to unwrap a choice
 Select-String -Path src\*.ce, src\*\*.ce -Pattern "bool _\w+\s*=|switch \([^)]+\) \{ case \w+: _\w+ = true"
 
-# Temporary <fn>.Result variables in loops (re-bind consumed linear handles directly)
-Select-String -Path src\*.ce, src\*\*.ce -Pattern "file_read_line\.Result|dir_next\.Result"
+# Temporary <fn>.Result variables (candidates to re-bind consumed linear handles directly)
+Select-String -Path src\*.ce, src\*\*.ce -Pattern "\b\w+\.Result\s+\w+\s*="
 
 # Redundant f1/fn/nf linear rebind temporaries (re-bind f directly)
 Select-String -Path src\*.ce, src\*\*.ce -Pattern "Ok\((f1|fn|nf|f_next)\)|^\s*f\s*=\s*(f1|fn|nf);"
@@ -90,7 +90,7 @@ Select-String -Path src\*.ce, src\*\*.ce -Pattern "\brename\("
 - 0-field happy-path unwrap uses empty parens (`Saved() = expr else { ... };`). `Saved(_)` fails (`expects 0 binding(s), got 1`), and bare `Saved =` is a parse error.
 - `else` arms in 0-binding `Variant()` unwraps can fall through without diverging; binding unwraps (`Ok(x) = ...`) still require diverging `else` arms.
 - Consumed linear handles can be re-bound in place inside loops, sequential calls, and `else` arms (`case Error(f): return ...;`).
-- Unpacking an embedded array field from a `choice` uses `&field` (`Atom(sz, &tag, hlen) = ...`) with `span_from(tag, N)`.
+- Unpacking an embedded array field from a `choice` uses `&field` (`Ok(&buf, n) = ...`) with `span_from(buf, N)`.
 - `span_array(x)` requires a fixed-size array; for 2D array rows use `span_from(row, CAP)`.
 - When returning a named `choice` inside a function returning a different `choice`, construct the inner `choice` via a small helper function so bare variant names aren't ambiguous.
 - Genuine boundaries intentionally left alone: top-level entrypoints returning process exit codes (`main`), `extern` C APIs, and C function-pointer callbacks.
