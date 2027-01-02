@@ -1515,18 +1515,10 @@ static Decl *parse_enum_decl(Parser *p, bool is_typedef, const Token *start) {
         if (expect(p, TOK_IDENT, "enum item")) {
             Expr *val = NULL;
             if (match(p, TOK_ASSIGN)) val = parse_assign_expr(p);
-            size_t old_cap = d->enum_cap;
-            d->enum_items = (char **)arena_da_grow(p->arena, d->enum_items, d->enum_count, &d->enum_cap, sizeof(char *));
-            if (d->enum_cap != old_cap) {
-                Expr **nv = (Expr **)arena_alloc(p->arena, d->enum_cap * sizeof(Expr *));
-                if (d->enum_values && d->enum_count > 0) {
-                    memcpy(nv, d->enum_values, d->enum_count * sizeof(Expr *));
-                }
-                d->enum_values = nv;
-            }
-            d->enum_items[d->enum_count] = arena_strdup(p->arena, it->text);
-            d->enum_values[d->enum_count] = val;
-            d->enum_count = d->enum_count + 1;
+            linear Allocator a = Allocator { .ctx = (void *)p->arena, .grow = parser_arena_grow_cb, .free = NULL };
+            defer drop_parser_alloc(a);
+            list_push(a, &d->enum_items, arena_strdup(p->arena, it->text));
+            list_push(a, &d->enum_values, val);
         }
         if (!match(p, TOK_COMMA)) break;
     }

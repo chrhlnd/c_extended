@@ -5026,7 +5026,7 @@ static int ce_check_with_scratch(CeArena *arena, CeArena *scratch, Program *prog
                     c.types[c.type_count] = ts;
                     c.type_count = c.type_count + 1;
                 }
-                for (size_t k = 0; k < d->enum_count; k = k + 1) {
+                for (size_t k = 0; k < d->enum_items.len; k = k + 1) {
                     GlobalSym gs = { .name = d->enum_items[k], .type = NULL };
                     c.globals = (GlobalSym *)arena_da_grow(c.scratch, c.globals, c.global_count, &c.global_cap, sizeof(GlobalSym));
                     c.globals[c.global_count] = gs;

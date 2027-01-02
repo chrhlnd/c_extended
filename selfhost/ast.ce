@@ -417,10 +417,8 @@ compact struct Decl {
     size_t param_count;
     size_t param_cap;
 
-    char **enum_items;
-    Expr **enum_values;
-    size_t enum_count;
-    size_t enum_cap;
+    [..](char *) enum_items;
+    [..](Expr *) enum_values;
 };
 
 struct Program {

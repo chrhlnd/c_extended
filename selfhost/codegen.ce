@@ -1641,13 +1641,13 @@ static void emit_decl(Codegen *cg, const Decl *d) {
             } else {
                 fputs("enum {\n", cg->out);
             }
-            for (size_t i = 0; i < d->enum_count; i = i + 1) {
+            for (size_t i = 0; i < d->enum_items.len; i = i + 1) {
                 fprintf(cg->out, "    %s", d->enum_items[i]);
                 if (d->enum_values[i]) {
                     fputs(" = ", cg->out);
                     emit_expr(cg, d->enum_values[i]);
                 }
-                fputs((i + 1 < d->enum_count) ? ",\n" : "\n", cg->out);
+                fputs((i + 1 < d->enum_items.len) ? ",\n" : "\n", cg->out);
             }
             if (d->name) {
                 fprintf(cg->out, "} %s;\n\n", d->name);
