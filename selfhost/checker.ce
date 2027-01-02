@@ -472,13 +472,6 @@ struct_find_field(const TypeSym *ts, const char *fname) {
     return Missing {};
 }
 
-static int struct_find_field_or_neg(const TypeSym *ts, const char *fname) {
-    switch (struct_find_field(ts, fname)) {
-        case Found(idx): return idx;
-        case Missing:    return -1;
-    }
-}
-
 /* =========================================================================
  * FlowState Helpers
  * ========================================================================= */
@@ -690,13 +683,6 @@ state_mask_first_bit(uint64_t mask) {
         if (concrete & (1ULL << i)) return Found { .bit = i };
     }
     return Missing {};
-}
-
-static int state_mask_first_bit_or_neg(uint64_t mask) {
-    switch (state_mask_first_bit(mask)) {
-        case Found(bit): return bit;
-        case Missing:    return -1;
-    }
 }
 
 static bool typeref_is_explicit_union(const TypeRef *tr) {
@@ -1615,13 +1601,6 @@ expr_get_list_fidx_owner(Checker *c, const ExprVal *ev, int fidx) {
     return Missing {};
 }
 
-static int expr_get_list_elem_owner(Checker *c, const ExprVal *ev) {
-    switch (expr_get_list_fidx_owner(c, ev, 1024)) {
-        case Found(owner_slot): return owner_slot;
-        case Missing:           return -1;
-    }
-}
-
 choice {
     Found   { int owner_slot; };
     Missing {};
@@ -1635,10 +1614,18 @@ slot_get_list_elem_owner(Checker *c, const SlotState *st) {
     return Missing {};
 }
 
-static int slot_get_list_elem_owner_or_neg(Checker *c, const SlotState *st) {
-    switch (slot_get_list_elem_owner(c, st)) {
-        case Found(owner_slot): return owner_slot;
-        case Missing:           return -1;
+static int resolve_list_elem_owner(Checker *c, const ExprVal *lv, const FlowState *fs) {
+    switch (expr_get_list_fidx_owner(c, lv, 1024)) {
+        case Found(owner_slot):
+            return owner_slot;
+        case Missing:
+            if (lv->var_idx >= 0 && (size_t)lv->var_idx < fs->count) {
+                switch (slot_get_list_elem_owner(c, &fs->slots[lv->var_idx])) {
+                    case Found(owner_slot): return owner_slot;
+                    case Missing:           return -1;
+                }
+            }
+            return -1;
     }
 }
 
@@ -2029,45 +2016,49 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                                 check_expr(c, rhs, fs);
                                 return res;
                             }
-                            int fidx = struct_find_field_or_neg(v->tsym, mmember);
-                            if (fidx >= 0) {
-                                FieldDecl *fd = &v->tsym->decl->fields[fidx];
-                                if (is_type_linear(c, fd->type, false)) {
-                                    ExprVal rv = check_expr(c, rhs, fs);
-                                    uint64_t fbit = ((uint64_t)1) << fidx;
-                                    if (fs->slots[lhs_idx].status == VSTATE_LIVE &&
-                                        (fs->slots[lhs_idx].field_live_mask & fbit) != 0) {
-                                        fprintf(stderr, "%s:%d: error: cannot overwrite live linear field '%s.%s' without consuming it first\n",
-                                                c->filename, e->line, v->name, fd->name);
-                                        err_done(c, e->line);
+                            switch (struct_find_field(v->tsym, mmember)) {
+                                case Found(fidx): {
+                                    FieldDecl *fd = &v->tsym->decl->fields[fidx];
+                                    if (is_type_linear(c, fd->type, false)) {
+                                        ExprVal rv = check_expr(c, rhs, fs);
+                                        uint64_t fbit = ((uint64_t)1) << fidx;
+                                        if (fs->slots[lhs_idx].status == VSTATE_LIVE &&
+                                            (fs->slots[lhs_idx].field_live_mask & fbit) != 0) {
+                                            fprintf(stderr, "%s:%d: error: cannot overwrite live linear field '%s.%s' without consuming it first\n",
+                                                    c->filename, e->line, v->name, fd->name);
+                                            err_done(c, e->line);
+                                        }
+                                        TypeSym *fts = find_type(c, fd->type->base_name);
+                                        uint64_t fmask = resolve_state_mask(c, fd->type, fts, fd->line);
+                                        consume_val(c, &rv, fs, fmask, fts, e->line, "field assignment");
+                                        maybe_annotate_state_wrap(rhs, fts, fd->type, fmask, rv.state_mask, rv.type);
+                                        fs->slots[lhs_idx].field_live_mask |= fbit;
+                                        if (fs->slots[lhs_idx].status != VSTATE_LIVE) {
+                                            fs->slots[lhs_idx].version = fs->slots[lhs_idx].version + 1;
+                                        }
+                                        fs->slots[lhs_idx].status = VSTATE_LIVE;
+                                        slot_set_field_borrow_from_expr(c, &fs->slots[lhs_idx], fs, fidx, &rv, e->line);
+                                        return res;
+                                    } else if (v->is_linear && op == TOK_ASSIGN) {
+                                        ExprVal rv = check_expr(c, rhs, fs);
+                                        if (rv.is_cloned) {
+                                            fprintf(stderr, "%s:%d: error: cloned value can only initialize a field of a linear struct or choice\n",
+                                                    c->filename, e->line);
+                                            err_done(c, e->line);
+                                        }
+                                        if (rv.is_borrow_alias && !expr_has_any_borrow_owner(&rv)) {
+                                            fprintf(stderr, "%s:%d: error: cannot assign borrowed variable '%s' (borrowed aliases cannot escape)\n",
+                                                    c->filename, e->line,
+                                                    rv.borrow_var_name ? rv.borrow_var_name : "?");
+                                            err_done(c, e->line);
+                                        }
+                                        slot_set_field_borrow_from_expr(c, &fs->slots[lhs_idx], fs, fidx, &rv, e->line);
+                                        return res;
                                     }
-                                    TypeSym *fts = find_type(c, fd->type->base_name);
-                                    uint64_t fmask = resolve_state_mask(c, fd->type, fts, fd->line);
-                                    consume_val(c, &rv, fs, fmask, fts, e->line, "field assignment");
-                                    maybe_annotate_state_wrap(rhs, fts, fd->type, fmask, rv.state_mask, rv.type);
-                                    fs->slots[lhs_idx].field_live_mask |= fbit;
-                                    if (fs->slots[lhs_idx].status != VSTATE_LIVE) {
-                                        fs->slots[lhs_idx].version = fs->slots[lhs_idx].version + 1;
-                                    }
-                                    fs->slots[lhs_idx].status = VSTATE_LIVE;
-                                    slot_set_field_borrow_from_expr(c, &fs->slots[lhs_idx], fs, fidx, &rv, e->line);
-                                    return res;
-                                } else if (v->is_linear && op == TOK_ASSIGN) {
-                                    ExprVal rv = check_expr(c, rhs, fs);
-                                    if (rv.is_cloned) {
-                                        fprintf(stderr, "%s:%d: error: cloned value can only initialize a field of a linear struct or choice\n",
-                                                c->filename, e->line);
-                                        err_done(c, e->line);
-                                    }
-                                    if (rv.is_borrow_alias && !expr_has_any_borrow_owner(&rv)) {
-                                        fprintf(stderr, "%s:%d: error: cannot assign borrowed variable '%s' (borrowed aliases cannot escape)\n",
-                                                c->filename, e->line,
-                                                rv.borrow_var_name ? rv.borrow_var_name : "?");
-                                        err_done(c, e->line);
-                                    }
-                                    slot_set_field_borrow_from_expr(c, &fs->slots[lhs_idx], fs, fidx, &rv, e->line);
-                                    return res;
+                                    break;
                                 }
+                                case Missing:
+                                    break;
                             }
                         }
                     }
@@ -2254,10 +2245,7 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                     return res;
                 }
                 bool elem_lin = is_list_of_linear(c, lv.type);
-                int elem_owner = expr_get_list_elem_owner(c, &lv);
-                if (elem_owner < 0 && lv.var_idx >= 0 && (size_t)lv.var_idx < fs->count) {
-                    elem_owner = slot_get_list_elem_owner_or_neg(c, &fs->slots[lv.var_idx]);
-                }
+                int elem_owner = resolve_list_elem_owner(c, &lv, fs);
                 if (elem_lin && !lv.type->is_linear_list) {
                     fprintf(stderr, "%s:%d: error: list of linear type '%s' must be declared with 'linear [..]%s'\n", c->filename, e->line, lv.type->base_name, lv.type->base_name);
                     err_done(c, e->line);
@@ -2319,10 +2307,7 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                     err_done(c, e->line);
                     return res;
                 }
-                int elem_owner = expr_get_list_elem_owner(c, &lv);
-                if (elem_owner < 0 && lv.var_idx >= 0 && (size_t)lv.var_idx < fs->count) {
-                    elem_owner = slot_get_list_elem_owner_or_neg(c, &fs->slots[lv.var_idx]);
-                }
+                int elem_owner = resolve_list_elem_owner(c, &lv, fs);
                 if (sav.var_idx >= 0 && (!lv.is_borrow_alias || !expr_has_borrow_owner(c, &lv, sav.var_idx))) {
                     fprintf(stderr, "%s:%d: error: argument 3 in call to 'list_move' must be borrowed from '%s'\n", c->filename, e->line, c->vars[sav.var_idx].name);
                     err_done(c, e->line);
@@ -2358,10 +2343,7 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                     err_done(c, e->line);
                     return res;
                 }
-                int elem_owner = expr_get_list_elem_owner(c, &lv);
-                if (elem_owner < 0 && lv.var_idx >= 0 && (size_t)lv.var_idx < fs->count) {
-                    elem_owner = slot_get_list_elem_owner_or_neg(c, &fs->slots[lv.var_idx]);
-                }
+                int elem_owner = resolve_list_elem_owner(c, &lv, fs);
                 consume_val(c, &lv, fs, 0, NULL, e->line, "list_pop()");
                 char mbuf[128];
                 ce_list_mangle(lv.type, mbuf, 128);
@@ -2391,10 +2373,7 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                     err_done(c, e->line);
                     return res;
                 }
-                int elem_owner = expr_get_list_elem_owner(c, &lv);
-                if (elem_owner < 0 && lv.var_idx >= 0 && (size_t)lv.var_idx < fs->count) {
-                    elem_owner = slot_get_list_elem_owner_or_neg(c, &fs->slots[lv.var_idx]);
-                }
+                int elem_owner = resolve_list_elem_owner(c, &lv, fs);
                 consume_val(c, &lv, fs, 0, NULL, e->line, "list_take()");
                 char mbuf[128];
                 ce_list_mangle(lv.type, mbuf, 128);
@@ -2483,10 +2462,7 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                     err_done(c, e->line);
                     return res;
                 }
-                int rel_elem_owner = expr_get_list_elem_owner(c, &lv);
-                if (rel_elem_owner < 0 && lv.var_idx >= 0 && (size_t)lv.var_idx < fs->count) {
-                    rel_elem_owner = slot_get_list_elem_owner_or_neg(c, &fs->slots[lv.var_idx]);
-                }
+                int rel_elem_owner = resolve_list_elem_owner(c, &lv, fs);
                 if (lv.type->is_linear_list) {
                     if (av.var_idx >= 0 && (!lv.is_borrow_alias || !expr_has_borrow_owner(c, &lv, av.var_idx))) {
                         fprintf(stderr, "%s:%d: error: argument 2 in call to 'list_release' must be borrowed from '%s'\n", c->filename, e->line, c->vars[av.var_idx].name);
@@ -2547,10 +2523,7 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                     err_done(c, e->line);
                     return res;
                 }
-                int rsv_elem_owner = expr_get_list_elem_owner(c, &lv);
-                if (rsv_elem_owner < 0 && lv.var_idx >= 0 && (size_t)lv.var_idx < fs->count) {
-                    rsv_elem_owner = slot_get_list_elem_owner_or_neg(c, &fs->slots[lv.var_idx]);
-                }
+                int rsv_elem_owner = resolve_list_elem_owner(c, &lv, fs);
                 if (lv.type->is_linear_list) {
                     if (av.var_idx >= 0 && (!lv.is_borrow_alias || !expr_has_borrow_owner(c, &lv, av.var_idx))) {
                         fprintf(stderr, "%s:%d: error: argument 2 in call to 'list_reserve' must be borrowed from '%s'\n", c->filename, e->line, c->vars[av.var_idx].name);
@@ -2611,10 +2584,7 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                     err_done(c, e->line);
                     return res;
                 }
-                int cmp_elem_owner = expr_get_list_elem_owner(c, &lv);
-                if (cmp_elem_owner < 0 && lv.var_idx >= 0 && (size_t)lv.var_idx < fs->count) {
-                    cmp_elem_owner = slot_get_list_elem_owner_or_neg(c, &fs->slots[lv.var_idx]);
-                }
+                int cmp_elem_owner = resolve_list_elem_owner(c, &lv, fs);
                 if (lv.type->is_linear_list) {
                     if (av.var_idx >= 0 && (!lv.is_borrow_alias || !expr_has_borrow_owner(c, &lv, av.var_idx))) {
                         fprintf(stderr, "%s:%d: error: argument 2 in call to 'list_try_compact' must be borrowed from '%s'\n", c->filename, e->line, c->vars[av.var_idx].name);
@@ -3000,26 +2970,30 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                         err_done(c, e->line);
                         return res;
                     }
-                    int fidx = struct_find_field_or_neg(v->tsym, member);
-                    if (fidx >= 0) {
-                        FieldDecl *fd = &v->tsym->decl->fields[fidx];
-                        if (is_type_linear(c, fd->type, false)) {
-                            TypeSym *fts = find_type(c, fd->type->base_name);
-                            res.type = fd->type;
-                            res.tsym = fts;
-                            res.is_linear = true;
-                            res.state_mask = resolve_state_mask(c, fd->type, fts, fd->line);
-                            res.var_idx = idx;
-                            res.field_idx = fidx;
-                            if (slot_has_any_borrow_owner(&fs->slots[idx])) {
-                                check_borrow_alias_liveness(c, idx, fs, e->line);
-                                res.is_borrow_alias = true;
-                                res.borrow_from_borrow = true;
-                                expr_extract_field_borrow_from_slot(c, &res, &fs->slots[idx], fidx, e->line);
-                                res.borrow_var_name = v->name;
+                    switch (struct_find_field(v->tsym, member)) {
+                        case Found(fidx): {
+                            FieldDecl *fd = &v->tsym->decl->fields[fidx];
+                            if (is_type_linear(c, fd->type, false)) {
+                                TypeSym *fts = find_type(c, fd->type->base_name);
+                                res.type = fd->type;
+                                res.tsym = fts;
+                                res.is_linear = true;
+                                res.state_mask = resolve_state_mask(c, fd->type, fts, fd->line);
+                                res.var_idx = idx;
+                                res.field_idx = fidx;
+                                if (slot_has_any_borrow_owner(&fs->slots[idx])) {
+                                    check_borrow_alias_liveness(c, idx, fs, e->line);
+                                    res.is_borrow_alias = true;
+                                    res.borrow_from_borrow = true;
+                                    expr_extract_field_borrow_from_slot(c, &res, &fs->slots[idx], fidx, e->line);
+                                    res.borrow_var_name = v->name;
+                                }
+                                return res;
                             }
-                            return res;
+                            break;
                         }
+                        case Missing:
+                            break;
                     }
                 }
             }
@@ -3040,27 +3014,31 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                 }
             }
             if (ov.tsym && ov.tsym->kind == TSYM_STRUCT) {
-                int fidx = struct_find_field_or_neg(ov.tsym, member);
-                if (fidx >= 0) {
-                    FieldDecl *fd = &ov.tsym->decl->fields[fidx];
-                    if (typeref_is_explicit_union(ov.type)) {
-                        obj->unwrap_state_val = true;
-                    }
-                    res.type = fd->type;
-                    res.tsym = find_type(c, fd->type->base_name);
-                    if (!is_arrow && (fd->type->pointer_depth > 0 || fd->type->is_slice)) {
-                        if (ov.is_linear && ov.var_idx >= 0) {
-                            res.is_borrow_alias = true;
-                            res.borrow_from_borrow = c->vars[ov.var_idx].is_borrowed || slot_has_any_borrow_owner(&fs->slots[ov.var_idx]);
-                            res.borrow_owner_slot = ov.var_idx;
-                            res.borrow_var_name = c->vars[ov.var_idx].name;
-                        } else if (ov.is_borrow_alias) {
-                            res.is_borrow_alias = true;
-                            res.borrow_from_borrow = ov.borrow_from_borrow;
-                            res.borrow_owner_slot = ov.borrow_owner_slot;
-                            res.borrow_var_name = ov.borrow_var_name;
+                switch (struct_find_field(ov.tsym, member)) {
+                    case Found(fidx): {
+                        FieldDecl *fd = &ov.tsym->decl->fields[fidx];
+                        if (typeref_is_explicit_union(ov.type)) {
+                            obj->unwrap_state_val = true;
                         }
+                        res.type = fd->type;
+                        res.tsym = find_type(c, fd->type->base_name);
+                        if (!is_arrow && (fd->type->pointer_depth > 0 || fd->type->is_slice)) {
+                            if (ov.is_linear && ov.var_idx >= 0) {
+                                res.is_borrow_alias = true;
+                                res.borrow_from_borrow = c->vars[ov.var_idx].is_borrowed || slot_has_any_borrow_owner(&fs->slots[ov.var_idx]);
+                                res.borrow_owner_slot = ov.var_idx;
+                                res.borrow_var_name = c->vars[ov.var_idx].name;
+                            } else if (ov.is_borrow_alias) {
+                                res.is_borrow_alias = true;
+                                res.borrow_from_borrow = ov.borrow_from_borrow;
+                                res.borrow_owner_slot = ov.borrow_owner_slot;
+                                res.borrow_var_name = ov.borrow_var_name;
+                            }
+                        }
+                        break;
                     }
+                    case Missing:
+                        break;
                 }
             } else if (!is_arrow && ov.type && (ov.type->is_slice || ov.type->is_list) &&
                        strcmp(member, "ptr") == 0 && ov.is_borrow_alias) {
@@ -3579,7 +3557,10 @@ static bool try_auto_rebind_state_switch(Checker *c, const ControlCtx *ctx, Flow
                 ctrl_stmt->state_auto_rebind = true;
                 ctrl_stmt->rebind_is_union = is_union_state_mask(c->vars[bslot].declared_mask);
                 ctrl_stmt->rebind_tsym = arena_strdup(c->arena, ctx->state_tsym->name);
-                ctrl_stmt->rebind_tag = state_mask_first_bit_or_neg(fs->slots[sslot].state_mask);
+                switch (state_mask_first_bit(fs->slots[sslot].state_mask)) {
+                    case Found(bit): ctrl_stmt->rebind_tag = bit; break;
+                    case Missing:    ctrl_stmt->rebind_tag = -1;  break;
+                }
                 ctrl_stmt->rebind_bind_name = arena_strdup(c->arena, c->vars[bslot].name);
                 ctrl_stmt->expr1 = ctx->state_scrutinee_expr;
             }
@@ -3602,7 +3583,10 @@ static bool try_auto_rebind_state_switch(Checker *c, const ControlCtx *ctx, Flow
                 ctrl_stmt->state_auto_rebind = true;
                 ctrl_stmt->rebind_is_union = is_union_state_mask(c->vars[bslot].declared_mask);
                 ctrl_stmt->rebind_tsym = arena_strdup(c->arena, ctx->state_tsym->name);
-                ctrl_stmt->rebind_tag = state_mask_first_bit_or_neg(rmask);
+                switch (state_mask_first_bit(rmask)) {
+                    case Found(bit): ctrl_stmt->rebind_tag = bit; break;
+                    case Missing:    ctrl_stmt->rebind_tag = -1;  break;
+                }
                 ctrl_stmt->rebind_bind_name = arena_strdup(c->arena, c->vars[bslot].name);
                 ctrl_stmt->expr1 = ctx->state_scrutinee_expr;
             }
@@ -3646,18 +3630,24 @@ static void check_state_switch(Checker *c, Stmt *s, ExprVal *sv, FlowState *fs) 
                             err_done(c, s->line);
                             return;
                         }
-                        int fidx = ov->tsym ? struct_find_field_or_neg(ov->tsym, mmem) : -1;
-                        if (fidx >= 0) {
-                            FieldDecl *fd = &ov->tsym->decl->fields[fidx];
-                            uint64_t fbit = 1ULL << fidx;
-                            if (fs->slots[oslot].status != VSTATE_LIVE || (fs->slots[oslot].field_live_mask & fbit) == 0) {
-                                fprintf(stderr, "%s:%d: error: cannot switch on consumed linear field '%s.%s'\n", c->filename, s->line, ov->name, fd->name);
-                                err_done(c, s->line);
-                                return;
+                        if (ov->tsym) {
+                            switch (struct_find_field(ov->tsym, mmem)) {
+                                case Found(fidx): {
+                                    FieldDecl *fd = &ov->tsym->decl->fields[fidx];
+                                    uint64_t fbit = 1ULL << fidx;
+                                    if (fs->slots[oslot].status != VSTATE_LIVE || (fs->slots[oslot].field_live_mask & fbit) == 0) {
+                                        fprintf(stderr, "%s:%d: error: cannot switch on consumed linear field '%s.%s'\n", c->filename, s->line, ov->name, fd->name);
+                                        err_done(c, s->line);
+                                        return;
+                                    }
+                                    mem_obj_slot = oslot;
+                                    mem_field_idx = fidx;
+                                    scr_decl_mask = resolve_state_mask(c, fd->type, ts, fd->line);
+                                    break;
+                                }
+                                case Missing:
+                                    break;
                             }
-                            mem_obj_slot = oslot;
-                            mem_field_idx = fidx;
-                            scr_decl_mask = resolve_state_mask(c, fd->type, ts, fd->line);
                         }
                     }
                 }
@@ -4005,7 +3995,13 @@ static void check_choice_bind(Checker *c, Stmt *s, FlowState *fs) {
                     sc->binding_types = (TypeRef **)arena_alloc(c->arena, vd->field_count * sizeof(TypeRef *));
                     sc->binding_is_reassign = (bool *)arena_alloc(c->arena, vd->field_count * sizeof(bool));
                     bool is_list_choice = (strncmp(cs->name, "ce_list_", 8) == 0);
-                    int list_elem_owner = is_list_choice ? expr_get_list_elem_owner(c, &sv) : -1;
+                    int list_elem_owner = -1;
+                    if (is_list_choice) {
+                        switch (expr_get_list_fidx_owner(c, &sv, 1024)) {
+                            case Found(owner_slot): list_elem_owner = owner_slot; break;
+                            case Missing:           break;
+                        }
+                    }
                     int arm_owner_slot = bind_owner_slot;
                     if (is_list_choice && strcmp(vd->name, "Oom") == 0) {
                         switch (expr_get_list_fidx_owner(c, &sv, 1025)) {
@@ -4096,7 +4092,13 @@ static void check_choice_bind(Checker *c, Stmt *s, FlowState *fs) {
 
     if (happy_vd && bc->binding_count == happy_vd->field_count) {
         bool is_list_choice = (strncmp(cs->name, "ce_list_", 8) == 0);
-        int list_elem_owner = is_list_choice ? expr_get_list_elem_owner(c, &sv) : -1;
+        int list_elem_owner = -1;
+        if (is_list_choice) {
+            switch (expr_get_list_fidx_owner(c, &sv, 1024)) {
+                case Found(owner_slot): list_elem_owner = owner_slot; break;
+                case Missing:           break;
+            }
+        }
         for (size_t b = 0; b < happy_vd->field_count; b = b + 1) {
             FieldDecl *fd = &happy_vd->fields[b];
             if (strcmp(bc->bindings[b], "_") == 0 && !is_type_linear(c, bc->binding_types[b], false)) {
