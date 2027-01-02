@@ -1671,6 +1671,17 @@ static void slot_set_list_elem_owner(Checker *c, SlotState *st, const FlowState 
     st->field_borrow_id = field_borrow_alloc(c, &list);
 }
 
+static void *checker_arena_grow_cb(void *ctx, void *ptr, size_t old_bytes, size_t new_bytes) {
+    CeArena *a = (CeArena *)ctx;
+    void *np = arena_alloc(a, new_bytes);
+    if (ptr && old_bytes > 0) memcpy(np, ptr, old_bytes);
+    return np;
+}
+
+static void drop_checker_alloc(linear Allocator a) {
+    forget(a);
+}
+
 static TypeSym *ensure_list_move_result_type(Checker *c, const TypeRef *list_ty) {
     char mbuf[128], rname[160];
     ce_list_mangle(list_ty, mbuf, 128);
@@ -1682,22 +1693,23 @@ static TypeSym *ensure_list_move_result_type(Checker *c, const TypeRef *list_ty)
     cd->kind = DECL_CHOICE;
     cd->name = arena_strdup(c->arena, rname);
     cd->is_linear = true;
-    cd->variant_count = 2;
-    cd->variants = (VariantDecl *)arena_alloc(c->arena, 2 * sizeof(VariantDecl));
 
     const char *vnames[2] = { "Ok", "Oom" };
+    linear Allocator al = Allocator { .ctx = (void *)c->arena, .grow = checker_arena_grow_cb, .free = NULL };
+    defer drop_checker_alloc(al);
     for (int i = 0; i < 2; i = i + 1) {
-        VariantDecl *vd = &cd->variants[i];
-        vd->name = arena_strdup(c->arena, vnames[i]);
-        vd->field_count = 1;
-        vd->fields = (FieldDecl *)arena_alloc(c->arena, sizeof(FieldDecl));
-        vd->fields[0].name = arena_strdup(c->arena, "list");
-        vd->fields[0].is_borrow = true;
-        vd->fields[0].type = (TypeRef *)arena_alloc(c->arena, sizeof(TypeRef));
-        *vd->fields[0].type = *list_ty;
-        vd->fields[0].type->base_name = arena_strdup(c->arena, list_ty->base_name);
-        vd->fields[0].type->pointer_depth = 0;
-        vd->fields[0].type->is_list = true;
+        VariantDecl vd = { 0 };
+        vd.name = arena_strdup(c->arena, vnames[i]);
+        vd.field_count = 1;
+        vd.fields = (FieldDecl *)arena_alloc(c->arena, sizeof(FieldDecl));
+        vd.fields[0].name = arena_strdup(c->arena, "list");
+        vd.fields[0].is_borrow = true;
+        vd.fields[0].type = (TypeRef *)arena_alloc(c->arena, sizeof(TypeRef));
+        *vd.fields[0].type = *list_ty;
+        vd.fields[0].type->base_name = arena_strdup(c->arena, list_ty->base_name);
+        vd.fields[0].type->pointer_depth = 0;
+        vd.fields[0].type->is_list = true;
+        list_push(al, &cd->variants, vd);
     }
 
     c->types = (TypeSym *)arena_da_grow(c->scratch, c->types, c->type_count, &c->type_cap, sizeof(TypeSym));
@@ -1719,32 +1731,33 @@ static TypeSym *ensure_list_result_type(Checker *c, const TypeRef *list_ty) {
     cd->kind = DECL_CHOICE;
     cd->name = arena_strdup(c->arena, rname);
     cd->is_linear = list_ty->is_linear_list;
-    cd->variant_count = 2;
-    cd->variants = (VariantDecl *)arena_alloc(c->arena, 2 * sizeof(VariantDecl));
 
     const char *vnames[2] = { "Ok", "Oom" };
+    linear Allocator al = Allocator { .ctx = (void *)c->arena, .grow = checker_arena_grow_cb, .free = NULL };
+    defer drop_checker_alloc(al);
     for (int i = 0; i < 2; i = i + 1) {
-        VariantDecl *vd = &cd->variants[i];
-        vd->name = arena_strdup(c->arena, vnames[i]);
-        vd->field_count = (elem_lin && i == 1) ? 2 : 1;
-        vd->fields = (FieldDecl *)arena_alloc(c->arena, vd->field_count * sizeof(FieldDecl));
-        vd->fields[0].name = arena_strdup(c->arena, "list");
-        vd->fields[0].is_borrow = list_ty->is_linear_list;
-        vd->fields[0].type = (TypeRef *)arena_alloc(c->arena, sizeof(TypeRef));
-        *vd->fields[0].type = *list_ty;
-        vd->fields[0].type->base_name = arena_strdup(c->arena, list_ty->base_name);
-        vd->fields[0].type->pointer_depth = 0;
-        vd->fields[0].type->is_list = true;
+        VariantDecl vd = { 0 };
+        vd.name = arena_strdup(c->arena, vnames[i]);
+        vd.field_count = (elem_lin && i == 1) ? 2 : 1;
+        vd.fields = (FieldDecl *)arena_alloc(c->arena, vd.field_count * sizeof(FieldDecl));
+        vd.fields[0].name = arena_strdup(c->arena, "list");
+        vd.fields[0].is_borrow = list_ty->is_linear_list;
+        vd.fields[0].type = (TypeRef *)arena_alloc(c->arena, sizeof(TypeRef));
+        *vd.fields[0].type = *list_ty;
+        vd.fields[0].type->base_name = arena_strdup(c->arena, list_ty->base_name);
+        vd.fields[0].type->pointer_depth = 0;
+        vd.fields[0].type->is_list = true;
         if (elem_lin && i == 1) {
-            vd->fields[1].name = arena_strdup(c->arena, "value");
-            vd->fields[1].is_borrow = false;
-            vd->fields[1].type = (TypeRef *)arena_alloc(c->arena, sizeof(TypeRef));
-            vd->fields[1].type->base_name = arena_strdup(c->arena, list_ty->base_name);
-            vd->fields[1].type->is_const = list_ty->is_const;
-            vd->fields[1].type->is_volatile = list_ty->is_volatile;
-            vd->fields[1].type->is_struct_kw = list_ty->is_struct_kw;
-            vd->fields[1].type->pointer_depth = list_ty->elem_ptr_depth;
+            vd.fields[1].name = arena_strdup(c->arena, "value");
+            vd.fields[1].is_borrow = false;
+            vd.fields[1].type = (TypeRef *)arena_alloc(c->arena, sizeof(TypeRef));
+            vd.fields[1].type->base_name = arena_strdup(c->arena, list_ty->base_name);
+            vd.fields[1].type->is_const = list_ty->is_const;
+            vd.fields[1].type->is_volatile = list_ty->is_volatile;
+            vd.fields[1].type->is_struct_kw = list_ty->is_struct_kw;
+            vd.fields[1].type->pointer_depth = list_ty->elem_ptr_depth;
         }
+        list_push(al, &cd->variants, vd);
     }
 
     c->types = (TypeSym *)arena_da_grow(c->scratch, c->types, c->type_count, &c->type_cap, sizeof(TypeSym));
@@ -1765,32 +1778,33 @@ static TypeSym *ensure_list_pop_result_type(Checker *c, const TypeRef *list_ty) 
     cd->kind = DECL_CHOICE;
     cd->name = arena_strdup(c->arena, rname);
     cd->is_linear = true;
-    cd->variant_count = 2;
-    cd->variants = (VariantDecl *)arena_alloc(c->arena, 2 * sizeof(VariantDecl));
 
     const char *vnames[2] = { "Some", "Empty" };
+    linear Allocator al = Allocator { .ctx = (void *)c->arena, .grow = checker_arena_grow_cb, .free = NULL };
+    defer drop_checker_alloc(al);
     for (int i = 0; i < 2; i = i + 1) {
-        VariantDecl *vd = &cd->variants[i];
-        vd->name = arena_strdup(c->arena, vnames[i]);
-        vd->field_count = (i == 0) ? 2 : 1;
-        vd->fields = (FieldDecl *)arena_alloc(c->arena, vd->field_count * sizeof(FieldDecl));
-        vd->fields[0].name = arena_strdup(c->arena, "list");
-        vd->fields[0].is_borrow = true;
-        vd->fields[0].type = (TypeRef *)arena_alloc(c->arena, sizeof(TypeRef));
-        *vd->fields[0].type = *list_ty;
-        vd->fields[0].type->base_name = arena_strdup(c->arena, list_ty->base_name);
-        vd->fields[0].type->pointer_depth = 0;
-        vd->fields[0].type->is_list = true;
+        VariantDecl vd = { 0 };
+        vd.name = arena_strdup(c->arena, vnames[i]);
+        vd.field_count = (i == 0) ? 2 : 1;
+        vd.fields = (FieldDecl *)arena_alloc(c->arena, vd.field_count * sizeof(FieldDecl));
+        vd.fields[0].name = arena_strdup(c->arena, "list");
+        vd.fields[0].is_borrow = true;
+        vd.fields[0].type = (TypeRef *)arena_alloc(c->arena, sizeof(TypeRef));
+        *vd.fields[0].type = *list_ty;
+        vd.fields[0].type->base_name = arena_strdup(c->arena, list_ty->base_name);
+        vd.fields[0].type->pointer_depth = 0;
+        vd.fields[0].type->is_list = true;
         if (i == 0) {
-            vd->fields[1].name = arena_strdup(c->arena, "value");
-            vd->fields[1].is_borrow = false;
-            vd->fields[1].type = (TypeRef *)arena_alloc(c->arena, sizeof(TypeRef));
-            vd->fields[1].type->base_name = arena_strdup(c->arena, list_ty->base_name);
-            vd->fields[1].type->is_const = list_ty->is_const;
-            vd->fields[1].type->is_volatile = list_ty->is_volatile;
-            vd->fields[1].type->is_struct_kw = list_ty->is_struct_kw;
-            vd->fields[1].type->pointer_depth = list_ty->elem_ptr_depth;
+            vd.fields[1].name = arena_strdup(c->arena, "value");
+            vd.fields[1].is_borrow = false;
+            vd.fields[1].type = (TypeRef *)arena_alloc(c->arena, sizeof(TypeRef));
+            vd.fields[1].type->base_name = arena_strdup(c->arena, list_ty->base_name);
+            vd.fields[1].type->is_const = list_ty->is_const;
+            vd.fields[1].type->is_volatile = list_ty->is_volatile;
+            vd.fields[1].type->is_struct_kw = list_ty->is_struct_kw;
+            vd.fields[1].type->pointer_depth = list_ty->elem_ptr_depth;
         }
+        list_push(al, &cd->variants, vd);
     }
 
     c->types = (TypeSym *)arena_da_grow(c->scratch, c->types, c->type_count, &c->type_cap, sizeof(TypeSym));
@@ -1811,22 +1825,27 @@ static TypeSym *ensure_list_release_result_type(Checker *c, const TypeRef *list_
     cd->kind = DECL_CHOICE;
     cd->name = arena_strdup(c->arena, rname);
     cd->is_linear = true;
-    cd->variant_count = 2;
-    cd->variants = (VariantDecl *)arena_alloc(c->arena, 2 * sizeof(VariantDecl));
 
-    cd->variants[0].name = arena_strdup(c->arena, "Ok");
-    cd->variants[0].field_count = 0;
+    linear Allocator al = Allocator { .ctx = (void *)c->arena, .grow = checker_arena_grow_cb, .free = NULL };
+    defer drop_checker_alloc(al);
 
-    cd->variants[1].name = arena_strdup(c->arena, "NotEmpty");
-    cd->variants[1].field_count = 1;
-    cd->variants[1].fields = (FieldDecl *)arena_alloc(c->arena, sizeof(FieldDecl));
-    cd->variants[1].fields[0].name = arena_strdup(c->arena, "list");
-    cd->variants[1].fields[0].is_borrow = true;
-    cd->variants[1].fields[0].type = (TypeRef *)arena_alloc(c->arena, sizeof(TypeRef));
-    *cd->variants[1].fields[0].type = *list_ty;
-    cd->variants[1].fields[0].type->base_name = arena_strdup(c->arena, list_ty->base_name);
-    cd->variants[1].fields[0].type->pointer_depth = 0;
-    cd->variants[1].fields[0].type->is_list = true;
+    VariantDecl v0 = { 0 };
+    v0.name = arena_strdup(c->arena, "Ok");
+    v0.field_count = 0;
+    list_push(al, &cd->variants, v0);
+
+    VariantDecl v1 = { 0 };
+    v1.name = arena_strdup(c->arena, "NotEmpty");
+    v1.field_count = 1;
+    v1.fields = (FieldDecl *)arena_alloc(c->arena, sizeof(FieldDecl));
+    v1.fields[0].name = arena_strdup(c->arena, "list");
+    v1.fields[0].is_borrow = true;
+    v1.fields[0].type = (TypeRef *)arena_alloc(c->arena, sizeof(TypeRef));
+    *v1.fields[0].type = *list_ty;
+    v1.fields[0].type->base_name = arena_strdup(c->arena, list_ty->base_name);
+    v1.fields[0].type->pointer_depth = 0;
+    v1.fields[0].type->is_list = true;
+    list_push(al, &cd->variants, v1);
 
     c->types = (TypeSym *)arena_da_grow(c->scratch, c->types, c->type_count, &c->type_cap, sizeof(TypeSym));
     TypeSym ts = { .name = cd->name, .kind = TSYM_CHOICE, .is_linear = true, .decl = cd };
@@ -3298,7 +3317,7 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
             if (!choice_name) e->resolved_name = arena_strdup(c->arena, cs->name);
             Decl *cd = cs->decl;
             VariantDecl *vd = NULL;
-            for (size_t i = 0; i < cd->variant_count; i = i + 1) {
+            for (size_t i = 0; i < cd->variants.len; i = i + 1) {
                 if (strcmp(cd->variants[i].name, variant_name) == 0) {
                     vd = &cd->variants[i];
                     break;
@@ -3434,13 +3453,13 @@ static VariantDecl *match_choice_variant(Decl *cd, SwitchCase *sc) {
     }
     if (!vname) return NULL;
 
-    for (size_t i = 0; i < cd->variant_count; i = i + 1) {
+    for (size_t i = 0; i < cd->variants.len; i = i + 1) {
         if (strcmp(cd->variants[i].name, vname) == 0) return &cd->variants[i];
     }
     size_t clen = strlen(cd->name);
     if (strncmp(vname, cd->name, clen) == 0 && vname[clen] == '_') {
         const char *short_v = vname + clen + 1;
-        for (size_t i = 0; i < cd->variant_count; i = i + 1) {
+        for (size_t i = 0; i < cd->variants.len; i = i + 1) {
             if (strcmp(cd->variants[i].name, short_v) == 0) return &cd->variants[i];
         }
     }
@@ -3455,7 +3474,7 @@ static void check_choice_switch(Checker *c, Stmt *s, ExprVal *sv, FlowState *fs)
 
     if (sv->is_linear) consume_val(c, sv, fs, 0, cs, s->line, "switch");
 
-    size_t vcount = cd->variant_count;
+    size_t vcount = cd->variants.len;
     bool *covered = (bool *)arena_alloc(c->scratch, (vcount ? vcount : 1) * sizeof(bool));
     bool has_default = false;
 
@@ -3488,7 +3507,7 @@ static void check_choice_switch(Checker *c, Stmt *s, ExprVal *sv, FlowState *fs)
                 fprintf(stderr, "%s:%d: error: unknown variant in switch on '%s'\n", c->filename, sc->line, cs->name);
                 err_done(c, sc->line);
             } else {
-                size_t vidx = (size_t)(vd - cd->variants);
+                size_t vidx = (size_t)(vd - cd->variants.ptr);
                 if (covered[vidx]) {
                     fprintf(stderr, "%s:%d: error: duplicate case '%s::%s'\n", c->filename, sc->line, cs->name, vd->name);
                     err_done(c, sc->line);
@@ -3966,7 +3985,7 @@ static void check_choice_bind(Checker *c, Stmt *s, FlowState *fs) {
         consume_val(c, &sv, fs, 0, cs, s->line, "choice destructuring");
     }
 
-    size_t vcount = cd->variant_count;
+    size_t vcount = cd->variants.len;
     bool *covered = (bool *)arena_alloc(c->scratch, (vcount ? vcount : 1) * sizeof(bool));
     bool has_default = false;
 
@@ -3982,7 +4001,7 @@ static void check_choice_bind(Checker *c, Stmt *s, FlowState *fs) {
                 c->filename, bc->line, bc->variant_name ? bc->variant_name : "<none>", cs->name);
         err_done(c, bc->line);
     } else {
-        size_t hidx = (size_t)(happy_vd - cd->variants);
+        size_t hidx = (size_t)(happy_vd - cd->variants.ptr);
         covered[hidx] = true;
         bc->resolved_choice_name = arena_strdup(c->arena, cs->name);
         if (!bc->variant_name || strcmp(bc->variant_name, happy_vd->name) != 0) {
@@ -4042,7 +4061,7 @@ static void check_choice_bind(Checker *c, Stmt *s, FlowState *fs) {
                 err_done(c, sc->line);
             } else {
                 arm_label = vd->name;
-                size_t vidx = (size_t)(vd - cd->variants);
+                size_t vidx = (size_t)(vd - cd->variants.ptr);
                 if (covered[vidx]) {
                     fprintf(stderr, "%s:%d: error: duplicate case '%s::%s' in choice destructuring\n",
                             c->filename, sc->line, cs->name, vd->name);
@@ -4749,7 +4768,7 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
                 } else {
                     Decl *cd = wret_ts->decl;
                     VariantDecl *vd = NULL;
-                    for (size_t vi = 0; vi < cd->variant_count; vi = vi + 1) {
+                    for (size_t vi = 0; vi < cd->variants.len; vi = vi + 1) {
                         if (strcmp(cd->variants[vi].name, wvname) == 0) {
                             vd = &cd->variants[vi];
                             break;
@@ -5122,7 +5141,7 @@ static int ce_check_with_scratch(CeArena *arena, CeArena *scratch, Program *prog
                     }
                 }
             } else if (ts->kind == TSYM_CHOICE) {
-                for (size_t v = 0; v < ts->decl->variant_count; v = v + 1) {
+                for (size_t v = 0; v < ts->decl->variants.len; v = v + 1) {
                     VariantDecl *vd = &ts->decl->variants[v];
                     for (size_t f = 0; f < vd->field_count; f = f + 1) {
                         if (is_type_linear(&c, vd->fields[f].type, false)) {
@@ -5262,7 +5281,7 @@ static int ce_check_with_scratch(CeArena *arena, CeArena *scratch, Program *prog
                 if (d->fields[f].type) find_type(&c, d->fields[f].type->base_name);
             }
         } else if (d->kind == DECL_CHOICE) {
-            for (size_t v = 0; v < d->variant_count; v = v + 1) {
+            for (size_t v = 0; v < d->variants.len; v = v + 1) {
                 for (size_t f = 0; f < d->variants[v].field_count; f = f + 1) {
                     if (d->variants[v].fields[f].type) find_type(&c, d->variants[v].fields[f].type->base_name);
                 }

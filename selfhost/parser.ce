@@ -1378,9 +1378,11 @@ static void parse_choice_variants(Parser *p, Decl *d) {
             expect(p, TOK_RBRACE, "'}' after variant fields");
         }
         match(p, TOK_SEMI);
-        d->variants = (VariantDecl *)arena_da_grow(p->arena, d->variants, d->variant_count, &d->variant_cap, sizeof(VariantDecl));
-        d->variants[d->variant_count] = vd;
-        d->variant_count = d->variant_count + 1;
+        {
+            linear Allocator a = Allocator { .ctx = (void *)p->arena, .grow = parser_arena_grow_cb, .free = NULL };
+            defer drop_parser_alloc(a);
+            list_push(a, &d->variants, vd);
+        }
         if (p->pos == before) recover_and_skip(p);
     }
     expect(p, TOK_RBRACE, "'}' after choice");

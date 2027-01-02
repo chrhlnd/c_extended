@@ -1468,7 +1468,7 @@ static int estimate_type_align(const Program *prog, const TypeRef *t, int depth)
             }
             if (d->kind == DECL_CHOICE && d->name && strcmp(d->name, b) == 0) {
                 int max_a = 4;
-                for (size_t v = 0; v < d->variant_count; v = v + 1) {
+                for (size_t v = 0; v < d->variants.len; v = v + 1) {
                     for (size_t f = 0; f < d->variants[v].field_count; f = f + 1) {
                         int fa = estimate_type_align(prog, d->variants[v].fields[f].type, depth + 1);
                         if (fa > max_a) max_a = fa;
@@ -1581,14 +1581,14 @@ static void emit_decl(Codegen *cg, const Decl *d) {
             }
             emit_line_directive(cg, d->line);
             fprintf(cg->out, "typedef enum {\n");
-            for (size_t i = 0; i < d->variant_count; i = i + 1) {
+            for (size_t i = 0; i < d->variants.len; i = i + 1) {
                 fprintf(cg->out, "    %s_%s%s\n", cname, d->variants[i].name,
-                        (i + 1 < d->variant_count) ? "," : "");
+                        (i + 1 < d->variants.len) ? "," : "");
             }
             fprintf(cg->out, "} %s_Tag;\n", cname);
 
             bool any_fields = false;
-            for (size_t i = 0; i < d->variant_count; i = i + 1) {
+            for (size_t i = 0; i < d->variants.len; i = i + 1) {
                 if (d->variants[i].field_count > 0) {
                     any_fields = true;
                     break;
@@ -1603,7 +1603,7 @@ static void emit_decl(Codegen *cg, const Decl *d) {
             fprintf(cg->out, "    %s_Tag tag;\n", cname);
             if (any_fields) {
                 fprintf(cg->out, "    union {\n");
-                for (size_t i = 0; i < d->variant_count; i = i + 1) {
+                for (size_t i = 0; i < d->variants.len; i = i + 1) {
                     const VariantDecl *vd = &d->variants[i];
                     if (vd->field_count == 0) continue;
                     fprintf(cg->out, "        struct {\n");
@@ -1831,7 +1831,7 @@ static void collect_slices_prog(SliceSet *ss, const Program *prog) {
                     collect_slice_type(ss, d->fields[f].type);
                 break;
             case DECL_CHOICE:
-                for (size_t v = 0; v < d->variant_count; v = v + 1)
+                for (size_t v = 0; v < d->variants.len; v = v + 1)
                     for (size_t f = 0; f < d->variants[v].field_count; f = f + 1)
                         collect_slice_type(ss, d->variants[v].fields[f].type);
                 break;

@@ -409,9 +409,7 @@ compact struct Decl {
     size_t field_count;
     size_t field_cap;
 
-    VariantDecl *variants;
-    size_t variant_count;
-    size_t variant_cap;
+    [..](VariantDecl) variants;
 
     [..](ParamDecl) params;
 
