@@ -557,7 +557,7 @@ static bool stmt_terminates(const Stmt *s, bool allow_break) {
             for (size_t i = 0; i < s->cases.len; i = i + 1) {
                 const SwitchCase *sc = &compact s->cases[i];
                 bool ct = false;
-                for (size_t j = 0; j < sc->stmt_count; j = j + 1) {
+                for (size_t j = 0; j < sc->stmts.len; j = j + 1) {
                     if (stmt_terminates(sc->stmts[j], false)) {
                         ct = true;
                         break;
@@ -802,7 +802,7 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
                             fprintf(cg->out, "(void)%s;\n", sc->bindings[b]);
                         }
                     }
-                    for (size_t j = 0; j < sc->stmt_count; j = j + 1) {
+                    for (size_t j = 0; j < sc->stmts.len; j = j + 1) {
                         emit_stmt(cg, sc->stmts[j]);
                     }
                     while (cg->defer_count > 0 && cg->defers[cg->defer_count - 1].scope_depth == cg->scope_depth) {
@@ -820,7 +820,7 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
                     cg->indent = cg->indent + 1;
                     cg->scope_depth = cg->scope_depth + 1;
                     uint64_t saved_mask = cg->defer_active_mask;
-                    for (size_t j = 0; j < def_case->stmt_count; j = j + 1) {
+                    for (size_t j = 0; j < def_case->stmts.len; j = j + 1) {
                         emit_stmt(cg, def_case->stmts[j]);
                     }
                     while (cg->defer_count > 0 && cg->defers[cg->defer_count - 1].scope_depth == cg->scope_depth) {
@@ -897,7 +897,7 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
                     }
 
                     bool case_term = false;
-                    for (size_t j = 0; j < sc->stmt_count; j = j + 1) {
+                    for (size_t j = 0; j < sc->stmts.len; j = j + 1) {
                         emit_stmt(cg, sc->stmts[j]);
                         if (stmt_terminates(sc->stmts[j], true)) case_term = true;
                     }
@@ -1014,7 +1014,7 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
                         fprintf(cg->out, "(void)%s;\n", sc->bindings[b]);
                     }
                     bool case_term = false;
-                    for (size_t j = 0; j < sc->stmt_count; j = j + 1) {
+                    for (size_t j = 0; j < sc->stmts.len; j = j + 1) {
                         emit_stmt(cg, sc->stmts[j]);
                         if (stmt_terminates(sc->stmts[j], true)) case_term = true;
                     }
@@ -1100,7 +1100,7 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
                     }
 
                     bool case_term = false;
-                    for (size_t j = 0; j < sc->stmt_count; j = j + 1) {
+                    for (size_t j = 0; j < sc->stmts.len; j = j + 1) {
                         emit_stmt(cg, sc->stmts[j]);
                         if (stmt_terminates(sc->stmts[j], true)) case_term = true;
                     }
@@ -1163,7 +1163,7 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
                         fputs(":\n", cg->out);
                     }
                     cg->indent = cg->indent + 1;
-                    for (size_t j = 0; j < sc->stmt_count; j = j + 1) {
+                    for (size_t j = 0; j < sc->stmts.len; j = j + 1) {
                         emit_stmt(cg, sc->stmts[j]);
                     }
                     cg->indent = cg->indent - 1;
@@ -1312,7 +1312,7 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
                     }
 
                     bool case_term = false;
-                    for (size_t j = 0; j < sc->stmt_count; j = j + 1) {
+                    for (size_t j = 0; j < sc->stmts.len; j = j + 1) {
                         emit_stmt(cg, sc->stmts[j]);
                         if (stmt_terminates(sc->stmts[j], true)) case_term = true;
                     }
@@ -1799,7 +1799,7 @@ static void collect_slices_stmt(SliceSet *ss, const Stmt *s) {
                 for (size_t b = 0; b < sc->bindings.len; b = b + 1) {
                     if (sc->binding_types) collect_slice_type(ss, sc->binding_types[b]);
                 }
-                for (size_t j = 0; j < sc->stmt_count; j = j + 1) collect_slices_stmt(ss, sc->stmts[j]);
+                for (size_t j = 0; j < sc->stmts.len; j = j + 1) collect_slices_stmt(ss, sc->stmts[j]);
             }
             break;
         case STMT_SWITCH:
@@ -1808,7 +1808,7 @@ static void collect_slices_stmt(SliceSet *ss, const Stmt *s) {
                 for (size_t b = 0; b < sc->bindings.len; b = b + 1) {
                     if (sc->binding_types) collect_slice_type(ss, sc->binding_types[b]);
                 }
-                for (size_t j = 0; j < sc->stmt_count; j = j + 1) collect_slices_stmt(ss, sc->stmts[j]);
+                for (size_t j = 0; j < sc->stmts.len; j = j + 1) collect_slices_stmt(ss, sc->stmts[j]);
             }
             break;
         case STMT_DEFER:
@@ -2110,7 +2110,10 @@ static void emit_slice_preamble(const Program *prog, SliceSet *ss, FILE *out, bo
 
     for (size_t i = 0; i < ss->count; i = i + 1) {
         const TypeRef *tr = ss->items[i];
-        if (defer_local_types && is_local_type_decl(prog, tr->base_name)) continue;
+        if (defer_local_types && tr->elem_ptr_depth == 0 && is_local_type_decl(prog, tr->base_name)) continue;
+        if (defer_local_types && tr->elem_ptr_depth > 0 && is_local_type_decl(prog, tr->base_name)) {
+            fprintf(out, "typedef struct %s %s;\n", tr->base_name, tr->base_name);
+        }
         emit_one_slice_def(tr, out);
     }
     if (ss->uses_allocator || ss->list_count > 0) {
@@ -2150,7 +2153,10 @@ static void emit_slice_preamble(const Program *prog, SliceSet *ss, FILE *out, bo
     }
     for (size_t i = 0; i < ss->list_count; i = i + 1) {
         const TypeRef *tr = ss->lists[i];
-        if (defer_local_types && is_local_type_decl(prog, tr->base_name)) continue;
+        if (defer_local_types && tr->elem_ptr_depth == 0 && is_local_type_decl(prog, tr->base_name)) continue;
+        if (defer_local_types && tr->elem_ptr_depth > 0 && is_local_type_decl(prog, tr->base_name)) {
+            fprintf(out, "typedef struct %s %s;\n", tr->base_name, tr->base_name);
+        }
         emit_one_list_def(prog, tr, out);
     }
     fputc('\n', out);

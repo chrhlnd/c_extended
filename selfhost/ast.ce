@@ -286,9 +286,7 @@ compact struct SwitchCase {
 
     Expr *case_expr;
 
-    Stmt **stmts;
-    size_t stmt_count;
-    size_t stmt_cap;
+    [..](Stmt *) stmts;
     int line;
     int col;
 };

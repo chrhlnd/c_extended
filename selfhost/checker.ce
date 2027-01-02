@@ -3562,7 +3562,7 @@ static void check_choice_switch(Checker *c, Stmt *s, ExprVal *sv, FlowState *fs)
             }
         }
 
-        for (size_t j = 0; j < sc->stmt_count; j = j + 1) check_stmt(c, sc->stmts[j], &cstate);
+        for (size_t j = 0; j < sc->stmts.len; j = j + 1) check_stmt(c, sc->stmts[j], &cstate);
 
         pop_scope(c, &cstate, sc->line, "end of switch case");
         c->ctx_count = c->ctx_count - 1;
@@ -3836,7 +3836,7 @@ static void check_state_switch(Checker *c, Stmt *s, ExprVal *sv, FlowState *fs) 
         c->ctx_stack[c->ctx_count] = ctx;
         c->ctx_count = c->ctx_count + 1;
 
-        for (size_t j = 0; j < sc->stmt_count; j = j + 1) {
+        for (size_t j = 0; j < sc->stmts.len; j = j + 1) {
             check_stmt(c, sc->stmts[j], &cstate);
         }
 
@@ -4150,7 +4150,7 @@ static void check_choice_bind(Checker *c, Stmt *s, FlowState *fs) {
             }
         }
 
-        for (size_t j = 0; j < sc->stmt_count; j = j + 1) {
+        for (size_t j = 0; j < sc->stmts.len; j = j + 1) {
             check_stmt(c, sc->stmts[j], &cstate);
         }
 
@@ -4676,7 +4676,7 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
                 c->ctx_stack[c->ctx_count] = ctx;
                 c->ctx_count = c->ctx_count + 1;
                 c->scope_depth = c->scope_depth + 1;
-                for (size_t j = 0; j < sc->stmt_count; j = j + 1) check_stmt(c, sc->stmts[j], &cs);
+                for (size_t j = 0; j < sc->stmts.len; j = j + 1) check_stmt(c, sc->stmts[j], &cs);
                 pop_scope(c, &cs, sc->line, "end of switch case");
                 c->ctx_count = c->ctx_count - 1;
                 ControlCtx popped = c->ctx_stack[c->ctx_count];

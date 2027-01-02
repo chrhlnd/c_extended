@@ -2066,7 +2066,10 @@ static void emit_slice_preamble(const Program *prog, SliceSet *ss, FILE *out, bo
 
     for (size_t i = 0; i < ss->count; i++) {
         const TypeRef *tr = ss->items[i];
-        if (defer_local_types && is_local_type_decl(prog, tr->base_name)) continue;
+        if (defer_local_types && tr->elem_ptr_depth == 0 && is_local_type_decl(prog, tr->base_name)) continue;
+        if (defer_local_types && tr->elem_ptr_depth > 0 && is_local_type_decl(prog, tr->base_name)) {
+            fprintf(out, "typedef struct %s %s;\n", tr->base_name, tr->base_name);
+        }
         emit_one_slice_def(tr, out);
     }
     if (ss->uses_allocator || ss->list_count > 0) {
@@ -2107,7 +2110,10 @@ static void emit_slice_preamble(const Program *prog, SliceSet *ss, FILE *out, bo
     }
     for (size_t i = 0; i < ss->list_count; i++) {
         const TypeRef *tr = ss->lists[i];
-        if (defer_local_types && is_local_type_decl(prog, tr->base_name)) continue;
+        if (defer_local_types && tr->elem_ptr_depth == 0 && is_local_type_decl(prog, tr->base_name)) continue;
+        if (defer_local_types && tr->elem_ptr_depth > 0 && is_local_type_decl(prog, tr->base_name)) {
+            fprintf(out, "typedef struct %s %s;\n", tr->base_name, tr->base_name);
+        }
         emit_one_list_def(prog, tr, out);
     }
     fputc('\n', out);

@@ -1012,9 +1012,11 @@ static void parse_switch_cases(Parser *p, Stmt *s) {
             size_t before = p->pos;
             Stmt *st = parse_stmt(p);
             if (p->pos == before) recover_and_skip(p);
-            sc.stmts = (Stmt **)arena_da_grow(p->arena, sc.stmts, sc.stmt_count, &sc.stmt_cap, sizeof(Stmt *));
-            sc.stmts[sc.stmt_count] = st;
-            sc.stmt_count = sc.stmt_count + 1;
+            {
+                linear Allocator al = Allocator { .ctx = (void *)p->arena, .grow = parser_arena_grow_cb, .free = NULL };
+                defer drop_parser_alloc(al);
+                list_push(al, &sc.stmts, st);
+            }
         }
 
         {
