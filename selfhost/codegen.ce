@@ -1668,16 +1668,16 @@ static void emit_decl(Codegen *cg, const Decl *d) {
             if (d->type->pointer_depth == 0) fputc(' ', cg->out);
             if (d->call_conv) fprintf(cg->out, "%s ", d->call_conv);
             fprintf(cg->out, "%s(", d->name);
-            if (d->param_count == 0 && !d->is_variadic) {
+            if (d->params.len == 0 && !d->is_variadic) {
                 fputs("void", cg->out);
             } else {
-                for (size_t i = 0; i < d->param_count; i = i + 1) {
+                for (size_t i = 0; i < d->params.len; i = i + 1) {
                     if (i > 0) fputs(", ", cg->out);
                     emit_type_and_name(cg, d->params[i].type, d->params[i].name);
                     if (d->params[i].attrs) fprintf(cg->out, " %s", d->params[i].attrs);
                 }
                 if (d->is_variadic) {
-                    if (d->param_count > 0) fputs(", ", cg->out);
+                    if (d->params.len > 0) fputs(", ", cg->out);
                     fputs("...", cg->out);
                 }
             }
@@ -1837,7 +1837,7 @@ static void collect_slices_prog(SliceSet *ss, const Program *prog) {
                 break;
             case DECL_FUNC:
                 collect_slice_type(ss, d->type);
-                for (size_t p = 0; p < d->param_count; p = p + 1)
+                for (size_t p = 0; p < d->params.len; p = p + 1)
                     collect_slice_type(ss, d->params[p].type);
                 collect_slices_stmt(ss, d->body);
                 break;
@@ -2274,16 +2274,16 @@ static void ce_codegen_header_with_scratch(CeArena *scratch, const Program *prog
                 if (d->type->pointer_depth == 0) fputc(' ', out);
                 if (d->call_conv) fprintf(out, "%s ", d->call_conv);
                 fprintf(out, "%s(", d->name);
-                if (d->param_count == 0 && !d->is_variadic) {
+                if (d->params.len == 0 && !d->is_variadic) {
                     fputs("void", out);
                 } else {
-                    for (size_t p = 0; p < d->param_count; p = p + 1) {
+                    for (size_t p = 0; p < d->params.len; p = p + 1) {
                         if (p > 0) fputs(", ", out);
                         emit_type_and_name(&cg, d->params[p].type, d->params[p].name);
                         if (d->params[p].attrs) fprintf(out, " %s", d->params[p].attrs);
                     }
                     if (d->is_variadic) {
-                        if (d->param_count > 0) fputs(", ", out);
+                        if (d->params.len > 0) fputs(", ", out);
                         fputs("...", out);
                     }
                 }

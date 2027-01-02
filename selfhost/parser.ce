@@ -1439,9 +1439,11 @@ static Decl *parse_func_tail(Parser *p, const Token *start, bool is_extern, bool
                 }
                 char *ppost = parse_attr_text(p);
                 pd.attrs = join_attrs(p, ppre, ppost);
-                d->params = (ParamDecl *)arena_da_grow(p->arena, d->params, d->param_count, &d->param_cap, sizeof(ParamDecl));
-                d->params[d->param_count] = pd;
-                d->param_count = d->param_count + 1;
+                {
+                    linear Allocator a = Allocator { .ctx = (void *)p->arena, .grow = parser_arena_grow_cb, .free = NULL };
+                    defer drop_parser_alloc(a);
+                    list_push(a, &d->params, pd);
+                }
             } while (match(p, TOK_COMMA));
         }
     }

@@ -413,9 +413,7 @@ compact struct Decl {
     size_t variant_count;
     size_t variant_cap;
 
-    ParamDecl *params;
-    size_t param_count;
-    size_t param_cap;
+    [..](ParamDecl) params;
 
     [..](char *) enum_items;
     [..](Expr *) enum_values;

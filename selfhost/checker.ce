@@ -2837,7 +2837,7 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
             }
 
             Decl *fd = fsym->decl;
-            size_t pcount = fd->param_count;
+            size_t pcount = fd->params.len;
             if (!fd->is_variadic && arg_count != pcount) {
                 fprintf(stderr, "%s:%d: error: function '%s' expects %zu argument(s), got %zu\n",
                         c->filename, e->line, fname, pcount, arg_count);
@@ -4876,7 +4876,7 @@ static void check_function(Checker *c, Decl *fd) {
 
     FlowState fs = { .slots = NULL, .count = 0, .defer_active_mask = 0, .terminated = false };
 
-    for (size_t i = 0; i < fd->param_count; i = i + 1) {
+    for (size_t i = 0; i < fd->params.len; i = i + 1) {
         ParamDecl *pd = &compact fd->params[i];
         if (!pd->name) continue;
         TypeSym *ts = find_type(c, pd->type->base_name);
@@ -5039,7 +5039,7 @@ static int ce_check_with_scratch(CeArena *arena, CeArena *scratch, Program *prog
                 if (d->borrow_ret_param) {
                     const char *bp = d->borrow_ret_param;
                     int found_idx = -1;
-                    for (size_t p = 0; p < d->param_count; p = p + 1) {
+                    for (size_t p = 0; p < d->params.len; p = p + 1) {
                         if (d->params[p].name && strcmp(d->params[p].name, bp) == 0) {
                             found_idx = (int)p;
                             break;
@@ -5209,7 +5209,7 @@ static int ce_check_with_scratch(CeArena *arena, CeArena *scratch, Program *prog
                         c.filename, d->line, d->name, d->type->base_name);
                 err_done(&c, d->line);
             }
-            for (size_t p = 0; p < d->param_count; p = p + 1) {
+            for (size_t p = 0; p < d->params.len; p = p + 1) {
                 ParamDecl *pd = &compact d->params[p];
                 if (is_slice_of_linear(&c, pd->type)) {
                     fprintf(stderr, "%s:%d: error: slice of linear type '%s' is not allowed\n",
@@ -5273,7 +5273,7 @@ static int ce_check_with_scratch(CeArena *arena, CeArena *scratch, Program *prog
             if (d->type) find_type(&c, d->type->base_name);
         } else if (d->kind == DECL_FUNC && d->body) {
             if (d->type) find_type(&c, d->type->base_name);
-            for (size_t p = 0; p < d->param_count; p = p + 1) {
+            for (size_t p = 0; p < d->params.len; p = p + 1) {
                 if (d->params[p].type) find_type(&c, d->params[p].type->base_name);
             }
         }
