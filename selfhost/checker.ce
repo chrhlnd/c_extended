@@ -2216,7 +2216,8 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
             return res;
         }
 
-        case Call(callee, args, arg_count, arg_cap): {
+        case Call(callee, args): {
+            size_t arg_count = args.len;
             const char *fname = expr_ident_name(callee);
             if (!fname) {
                 check_expr(c, callee, fs);
@@ -3209,14 +3210,15 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
             return res;
         }
 
-        case StructLit(type, inits, init_count, init_cap): {
+        case StructLit(type, inits): {
+            size_t init_count = inits.len;
             TypeSym *ts = type ? find_type(c, type->base_name) : NULL;
             bool struct_is_lin = type ? is_type_linear(c, type, false) : false;
             bool has_cloned = false;
             int lit_borrow_owner = -1;
             bool lit_borrow_from_borrow = false;
             const char *lit_borrow_name = NULL;
-            expand_compact_struct_inits(ts, inits, init_count);
+            expand_compact_struct_inits(ts, inits.ptr, init_count);
             if (is_encapsulated_external(ts)) {
                 fprintf(stderr, "%s:%d: error: cannot construct linear struct '%s' outside its defining module '%s'\n",
                         c->filename, e->line, ts->name, ts->decl->origin_file);
@@ -3307,7 +3309,8 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
             return res;
         }
 
-        case ChoiceLit(choice_name, variant_name, inits, init_count, init_cap): {
+        case ChoiceLit(choice_name, variant_name, inits): {
+            size_t init_count = inits.len;
             const char *cname = choice_name;
             if (!cname && c->cur_func && c->cur_func->type) cname = c->cur_func->type->base_name;
             TypeSym *cs = find_type(c, cname);
@@ -4276,10 +4279,10 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
                 Expr *init = s->expr1;
                 bool init_is_untyped_struct_lit = false;
                 switch (init->data) {
-                    case StructLit(st_ty, st_inits, st_cnt, st_cap):
+                    case StructLit(st_ty, st_inits):
                         if (!st_ty) {
                             init_is_untyped_struct_lit = true;
-                            expand_compact_struct_inits(ts, st_inits, st_cnt);
+                            expand_compact_struct_inits(ts, st_inits.ptr, st_inits.len);
                         }
                         if (!st_ty && is_encapsulated_external(ts)) {
                             fprintf(stderr, "%s:%d: error: cannot construct linear struct '%s' outside its defining module '%s'\n",
@@ -4300,7 +4303,8 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
                     iv = check_expr(c, init, fs);
                     if (ty->is_list) {
                         switch (init->data) {
-                            case Call(cc, ca, cac, ccap): {
+                            case Call(cc, ca): {
+                                size_t cac = ca.len;
                                 const char *cn = expr_ident_name(cc);
                                 if (cn && strcmp(cn, "list_new") == 0 && cac == 0) {
                                     char mbuf[128];
@@ -4316,7 +4320,7 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
                     }
                     if (ty->is_slice && init->resolved_name) {
                         switch (init->data) {
-                            case Call(cc, ca, cac, ccap): {
+                            case Call(cc, ca): {
                                 char mbuf[128];
                                 ce_slice_mangle(ty, mbuf, 128);
                                 init->resolved_name = arena_strdup(c->arena, mbuf);
@@ -4359,7 +4363,8 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
                 }
                 if (ts && ts->kind == TSYM_STRUCT && ts->decl) {
                     switch (init->data) {
-                        case StructLit(stype, inits, init_count, init_cap): {
+                        case StructLit(stype, inits): {
+                            size_t init_count = inits.len;
                             if (!stype) {
                                 for (size_t fi = 0; fi < init_count; fi = fi + 1) {
                                     FieldDecl *tfd = NULL;
@@ -4757,7 +4762,7 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
                 Expr *wre = s->expr1;
                 const char *wvname = NULL;
                 switch (wre->data) {
-                    case ChoiceLit(wc_opt, wvn, winits, wcnt, wcap):
+                    case ChoiceLit(wc_opt, wvn, winits):
                         wvname = wvn;
                         break;
                     default:

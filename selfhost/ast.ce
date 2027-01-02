@@ -168,15 +168,15 @@ compact choice ExprData {
     Unary      { TokenKind op; bool is_postfix; Expr *operand; };
     Binary     { TokenKind op; Expr *lhs; Expr *rhs; };
     Assign     { TokenKind op; Expr *lhs; Expr *rhs; };
-    Call       { Expr *callee; Expr **args; size_t arg_count; size_t arg_cap; };
+    Call       { Expr *callee; [..](Expr *) args; };
     Member     { Expr *obj; char *member; bool is_arrow; };
     Index      { Expr *obj; Expr *index; };
     SliceOp    { Expr *obj; Expr *start; Expr *end; };
     Cast       { TypeRef *type; Expr *operand; };
     Sizeof     { bool is_type; TypeRef *type; Expr *operand; };
     VaArg      { Expr *ap; TypeRef *type; };
-    StructLit  { TypeRef *type; FieldInit *inits; size_t init_count; size_t init_cap; };
-    ChoiceLit  { char *choice_name; char *variant_name; FieldInit *inits; size_t init_count; size_t init_cap; };
+    StructLit  { TypeRef *type; [..](FieldInit) inits; };
+    ChoiceLit  { char *choice_name; char *variant_name; [..](FieldInit) inits; };
     Transition { Expr *target; TypeRef *new_type; };
     Ternary    { Expr *cond; Expr *then_e; Expr *else_e; };
 };

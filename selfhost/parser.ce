@@ -494,13 +494,11 @@ static void parse_optional_array_suffix(Parser *p, TypeRef *tr) {
  * Expressions
  * ========================================================================= */
 struct FieldInitList {
-    FieldInit *inits;
-    size_t count;
-    size_t cap;
+    [..](FieldInit) inits;
 };
 
 static FieldInitList parse_field_inits(Parser *p) {
-    FieldInitList list = { .inits = NULL, .count = 0, .cap = 0 };
+    FieldInitList list = { 0 };
     expect(p, TOK_LBRACE, "'{'");
     while (!check(p, TOK_RBRACE) && !check(p, TOK_EOF)) {
         FieldInit fi = { .field_name = NULL, .value = NULL };
@@ -512,9 +510,11 @@ static FieldInitList parse_field_inits(Parser *p) {
             expect(p, TOK_ASSIGN, "'='");
         }
         fi.value = parse_assign_expr(p);
-        list.inits = (FieldInit *)arena_da_grow(p->arena, list.inits, list.count, &list.cap, sizeof(FieldInit));
-        list.inits[list.count] = fi;
-        list.count = list.count + 1;
+        {
+            linear Allocator al = Allocator { .ctx = (void *)p->arena, .grow = parser_arena_grow_cb, .free = NULL };
+            defer drop_parser_alloc(al);
+            list_push(al, &list.inits, fi);
+        }
         if (!match(p, TOK_COMMA)) break;
     }
     expect(p, TOK_RBRACE, "'}'");
@@ -587,7 +587,7 @@ static Expr *parse_primary(Parser *p) {
 
     if (check(p, TOK_LBRACE)) {
         FieldInitList fl = parse_field_inits(p);
-        return new_expr(p, t, ExprData::StructLit { .type = NULL, .inits = fl.inits, .init_count = fl.count, .init_cap = fl.cap });
+        return new_expr(p, t, ExprData::StructLit { .type = NULL, .inits = fl.inits });
     }
 
     if (match(p, TOK_LPAREN)) {
@@ -596,7 +596,7 @@ static Expr *parse_primary(Parser *p) {
             expect(p, TOK_RPAREN, "')' after type");
             if (check(p, TOK_LBRACE)) {
                 FieldInitList fl = parse_field_inits(p);
-                return new_expr(p, t, ExprData::StructLit { .type = ty, .inits = fl.inits, .init_count = fl.count, .init_cap = fl.cap });
+                return new_expr(p, t, ExprData::StructLit { .type = ty, .inits = fl.inits });
             }
             Expr *op = parse_unary(p);
             return new_expr(p, t, ExprData::Cast { .type = ty, .operand = op });
@@ -615,14 +615,14 @@ static Expr *parse_primary(Parser *p) {
         expect(p, TOK_IDENT, "variant name after '::'");
         char buf[256];
         snprintf(buf, 256, "%s_Result", fn->text);
-        FieldInitList fl = { .inits = NULL, .count = 0, .cap = 0 };
+        FieldInitList fl = { 0 };
         if (check(p, TOK_LBRACE)) {
             fl = parse_field_inits(p);
         }
         return new_expr(p, t, ExprData::ChoiceLit {
             .choice_name = arena_strdup(p->arena, buf),
             .variant_name = arena_strdup(p->arena, v->text),
-            .inits = fl.inits, .init_count = fl.count, .init_cap = fl.cap
+            .inits = fl.inits
         });
     }
 
@@ -630,21 +630,21 @@ static Expr *parse_primary(Parser *p) {
         (peek_n(p, 1)->kind == TOK_LT || peek_n(p, 1)->kind == TOK_LBRACE)) {
         TypeRef *ty = parse_type(p);
         FieldInitList fl = parse_field_inits(p);
-        return new_expr(p, t, ExprData::StructLit { .type = ty, .inits = fl.inits, .init_count = fl.count, .init_cap = fl.cap });
+        return new_expr(p, t, ExprData::StructLit { .type = ty, .inits = fl.inits });
     }
 
     if (match(p, TOK_IDENT)) {
         if (match(p, TOK_COLONCOLON)) {
             const Token *v = peek(p);
             expect(p, TOK_IDENT, "variant name after '::'");
-            FieldInitList fl = { .inits = NULL, .count = 0, .cap = 0 };
+            FieldInitList fl = { 0 };
             if (check(p, TOK_LBRACE)) {
                 fl = parse_field_inits(p);
             }
             return new_expr(p, t, ExprData::ChoiceLit {
                 .choice_name = arena_strdup(p->arena, t->text),
                 .variant_name = arena_strdup(p->arena, v->text),
-                .inits = fl.inits, .init_count = fl.count, .init_cap = fl.cap
+                .inits = fl.inits
             });
         }
         if (check(p, TOK_LBRACE)) {
@@ -652,7 +652,7 @@ static Expr *parse_primary(Parser *p) {
             return new_expr(p, t, ExprData::ChoiceLit {
                 .choice_name = NULL,
                 .variant_name = arena_strdup(p->arena, t->text),
-                .inits = fl.inits, .init_count = fl.count, .init_cap = fl.cap
+                .inits = fl.inits
             });
         }
         return new_expr(p, t, ExprData::Ident { .lit = arena_strdup(p->arena, t->text) });
@@ -663,24 +663,26 @@ static Expr *parse_primary(Parser *p) {
     return new_expr(p, t, ExprData::Int { .lit = arena_strdup(p->arena, "0") });
 }
 
+struct ExprArgList {
+    [..](Expr *) items;
+};
+
 static Expr *parse_postfix(Parser *p) {
     Expr *e = parse_primary(p);
     while (1) {
         const Token *t = peek(p);
         if (match(p, TOK_LPAREN)) {
-            Expr **args = NULL;
-            size_t arg_count = 0;
-            size_t arg_cap = 0;
+            ExprArgList args = { 0 };
             if (!check(p, TOK_RPAREN)) {
+                linear Allocator al = Allocator { .ctx = (void *)p->arena, .grow = parser_arena_grow_cb, .free = NULL };
+                defer drop_parser_alloc(al);
                 do {
                     Expr *arg = parse_assign_expr(p);
-                    args = (Expr **)arena_da_grow(p->arena, args, arg_count, &arg_cap, sizeof(Expr *));
-                    args[arg_count] = arg;
-                    arg_count = arg_count + 1;
+                    list_push(al, &args.items, arg);
                 } while (match(p, TOK_COMMA));
             }
             expect(p, TOK_RPAREN, "')' after call arguments");
-            e = new_expr(p, t, ExprData::Call { .callee = e, .args = args, .arg_count = arg_count, .arg_cap = arg_cap });
+            e = new_expr(p, t, ExprData::Call { .callee = e, .args = args.items });
         } else if (match(p, TOK_DOT) || match(p, TOK_ARROW)) {
             bool is_arrow = (t->kind == TOK_ARROW);
             const Token *m = peek(p);

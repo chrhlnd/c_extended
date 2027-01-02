@@ -262,7 +262,8 @@ static void emit_expr_raw(Codegen *cg, const Expr *e) {
             emit_expr(cg, rhs);
             break;
 
-        case Call(callee, args, arg_count, arg_cap): {
+        case Call(callee, args): {
+            size_t arg_count = args.len;
             const char *fn = expr_ident_name(callee);
             if (fn && strcmp(fn, "clone") == 0 && arg_count == 1) {
                 fputc('(', cg->out);
@@ -498,21 +499,21 @@ static void emit_expr_raw(Codegen *cg, const Expr *e) {
             fputc(')', cg->out);
             break;
 
-        case StructLit(type, inits, init_count, init_cap):
+        case StructLit(type, inits):
             if (type) {
                 fputc('(', cg->out);
                 emit_type(cg, type);
                 fputc(')', cg->out);
             }
-            emit_field_inits(cg, inits, init_count);
+            emit_field_inits(cg, inits.ptr, inits.len);
             break;
 
-        case ChoiceLit(choice_name, variant_name, inits, init_count, init_cap): {
+        case ChoiceLit(choice_name, variant_name, inits): {
             const char *cn = e->resolved_name ? e->resolved_name : choice_name;
             fprintf(cg->out, "((%s){ .tag = %s_%s", cn, cn, variant_name);
-            if (init_count > 0) {
+            if (inits.len > 0) {
                 fprintf(cg->out, ", .as.%s = ", variant_name);
-                emit_field_inits(cg, inits, init_count);
+                emit_field_inits(cg, inits.ptr, inits.len);
             }
             fputs(" })", cg->out);
             break;
@@ -1179,7 +1180,7 @@ static void emit_stmt(Codegen *cg, const Stmt *s) {
             if (s->name && s->expr1 && cg->cur_ret_type) {
                 const char *wvname = NULL;
                 switch (s->expr1->data) {
-                    case ChoiceLit(wc_opt, wvn, winits, wcnt, wcap):
+                    case ChoiceLit(wc_opt, wvn, winits):
                         wvname = wvn;
                         break;
                     default:
