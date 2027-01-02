@@ -1663,12 +1663,12 @@ static bool import_in_chain(const char *path) {
 }
 
 static void add_imported_path(Parser *p, Program *prog, const char *path) {
-    for (size_t i = 0; i < prog->imported_count; i = i + 1) {
+    for (size_t i = 0; i < prog->imported_paths.len; i = i + 1) {
         if (strcmp(prog->imported_paths[i], path) == 0) return;
     }
-    prog->imported_paths = (char **)arena_da_grow(p->arena, prog->imported_paths, prog->imported_count, &prog->imported_cap, sizeof(char *));
-    prog->imported_paths[prog->imported_count] = arena_strdup(p->arena, path);
-    prog->imported_count = prog->imported_count + 1;
+    linear Allocator a = Allocator { .ctx = (void *)p->arena, .grow = parser_arena_grow_cb, .free = NULL };
+    defer drop_parser_alloc(a);
+    list_push(a, &prog->imported_paths, arena_strdup(p->arena, path));
 }
 
 static void handle_import(Parser *p, Program *prog, const Token *start) {
@@ -1713,7 +1713,7 @@ static void handle_import(Parser *p, Program *prog, const Token *start) {
     Program *iprog = ce_parse(p->arena, &itoks, arena_strdup(p->arena, full_path), p->err_count);
     import_chain_pop();
 
-    for (size_t i = 0; i < iprog->imported_count; i = i + 1) {
+    for (size_t i = 0; i < iprog->imported_paths.len; i = i + 1) {
         add_imported_path(p, prog, iprog->imported_paths[i]);
     }
     add_imported_path(p, prog, full_path);
