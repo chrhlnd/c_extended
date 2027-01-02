@@ -1284,12 +1284,12 @@ static Stmt *parse_block(Parser *p) {
  * ========================================================================= */
 static void parse_state_list(Parser *p, Decl *d) {
     if (match(p, TOK_LT)) {
+        linear Allocator a = Allocator { .ctx = (void *)p->arena, .grow = parser_arena_grow_cb, .free = NULL };
+        defer drop_parser_alloc(a);
         do {
             const Token *st = peek(p);
             if (expect(p, TOK_IDENT, "state name")) {
-                d->states = (char **)arena_da_grow(p->arena, d->states, d->state_count, &d->state_cap, sizeof(char *));
-                d->states[d->state_count] = arena_strdup(p->arena, st->text);
-                d->state_count = d->state_count + 1;
+                list_push(a, &d->states, arena_strdup(p->arena, st->text));
             }
         } while (match(p, TOK_COMMA));
         expect(p, TOK_GT, "'>' after state list");

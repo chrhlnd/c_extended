@@ -405,9 +405,7 @@ compact struct Decl {
     char *borrow_ret_param;
     int borrow_param_idx;
 
-    char **states;
-    size_t state_count;
-    size_t state_cap;
+    [..](char *) states;
 
     FieldDecl *fields;
     size_t field_count;

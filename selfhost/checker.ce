@@ -4958,7 +4958,7 @@ static int ce_check_with_scratch(CeArena *arena, CeArena *scratch, Program *prog
             case DECL_EXTERN_TYPE: {
                 if (find_type(&c, d->name)) break;
                 TypeSym ts = { .name = d->name, .kind = TSYM_EXTERN, .is_linear = d->is_linear,
-                               .states = d->states, .state_count = d->state_count, .decl = d };
+                               .states = d->states.ptr, .state_count = d->states.len, .decl = d };
                 c.types = (TypeSym *)arena_da_grow(c.scratch, c.types, c.type_count, &c.type_cap, sizeof(TypeSym));
                 c.types[c.type_count] = ts;
                 c.type_count = c.type_count + 1;
@@ -4977,14 +4977,14 @@ static int ce_check_with_scratch(CeArena *arena, CeArena *scratch, Program *prog
                         existing->kind = TSYM_STRUCT;
                         existing->is_linear = d->is_linear;
                         existing->is_explicit_linear = d->is_linear;
-                        existing->states = d->states;
-                        existing->state_count = d->state_count;
+                        existing->states = d->states.ptr;
+                        existing->state_count = d->states.len;
                         existing->decl = d;
                     }
                     break;
                 }
                 TypeSym ts = { .name = d->name, .kind = TSYM_STRUCT, .is_linear = d->is_linear,
-                               .is_explicit_linear = d->is_linear, .states = d->states, .state_count = d->state_count, .decl = d };
+                               .is_explicit_linear = d->is_linear, .states = d->states.ptr, .state_count = d->states.len, .decl = d };
                 c.types = (TypeSym *)arena_da_grow(c.scratch, c.types, c.type_count, &c.type_cap, sizeof(TypeSym));
                 c.types[c.type_count] = ts;
                 c.type_count = c.type_count + 1;

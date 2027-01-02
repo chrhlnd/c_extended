@@ -1559,7 +1559,7 @@ static void emit_decl(Codegen *cg, const Decl *d) {
             } else {
                 fprintf(cg->out, " %s;\n\n", d->name ? d->name : "");
             }
-            if (d->state_count > 0 && d->name) {
+            if (d->states.len > 0 && d->name) {
                 fprintf(cg->out, "#ifndef CeState_%s_DEFINED\n#define CeState_%s_DEFINED\n", d->name, d->name);
                 fprintf(cg->out, "typedef struct CeState_%s { int tag; %s val; } CeState_%s;\n",
                         d->name, d->name, d->name);
