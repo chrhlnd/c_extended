@@ -124,12 +124,8 @@ struct FlowState {
 };
 
 struct ControlCtx {
-    FlowState *break_states;
-    size_t break_count;
-    size_t break_cap;
-    FlowState *cont_states;
-    size_t cont_count;
-    size_t cont_cap;
+    [..](FlowState) break_states;
+    [..](FlowState) cont_states;
     int loop_scope_depth;
     bool is_switch;
     bool is_state_switch;
@@ -167,25 +163,15 @@ struct Checker {
     const char *source;
     int err_count;
 
-    TypeSym *types;
-    size_t type_count;
-    size_t type_cap;
-
-    FuncSym *funcs;
-    size_t func_count;
-    size_t func_cap;
-
+    [..](TypeSym) types;
+    [..](FuncSym) funcs;
     [..](GlobalSym) globals;
 
     Decl *cur_func;
-    VarSlot *vars;
-    size_t var_count;
-    size_t var_cap;
+    [..](VarSlot) vars;
     int scope_depth;
 
-    ControlCtx *ctx_stack;
-    size_t ctx_count;
-    size_t ctx_cap;
+    [..](ControlCtx) ctx_stack;
 
     [..](GotoRecord) gotos;
     [..](LabelRecord) labels;
@@ -262,9 +248,33 @@ static void drop_checker_alloc(linear Allocator a) {
     forget(a);
 }
 
+static void checker_push_type(Checker *c, TypeSym ts) {
+    linear Allocator al = Allocator { .ctx = (void *)c->scratch, .grow = checker_arena_grow_cb, .free = NULL };
+    defer drop_checker_alloc(al);
+    list_push(al, &c->types, ts);
+}
+
+static void checker_push_ctx(Checker *c, ControlCtx ctx) {
+    linear Allocator al = Allocator { .ctx = (void *)c->scratch, .grow = checker_arena_grow_cb, .free = NULL };
+    defer drop_checker_alloc(al);
+    list_push(al, &c->ctx_stack, ctx);
+}
+
+static void checker_push_break(Checker *c, ControlCtx *ctx, FlowState fs) {
+    linear Allocator al = Allocator { .ctx = (void *)c->scratch, .grow = checker_arena_grow_cb, .free = NULL };
+    defer drop_checker_alloc(al);
+    list_push(al, &ctx->break_states, fs);
+}
+
+static void checker_push_cont(Checker *c, ControlCtx *ctx, FlowState fs) {
+    linear Allocator al = Allocator { .ctx = (void *)c->scratch, .grow = checker_arena_grow_cb, .free = NULL };
+    defer drop_checker_alloc(al);
+    list_push(al, &ctx->cont_states, fs);
+}
+
 static TypeSym *find_type(Checker *c, const char *name) {
     if (!name) return NULL;
-    for (size_t i = 0; i < c->type_count; i = i + 1) {
+    for (size_t i = 0; i < c->types.len; i = i + 1) {
         if (strcmp(c->types[i].name, name) == 0) {
             if (c->track_uses) c->types[i].is_used = true;
             if (c->types[i].kind == TSYM_TYPEDEF && c->types[i].decl &&
@@ -280,7 +290,7 @@ static TypeSym *find_type(Checker *c, const char *name) {
 
 static FuncSym *find_func(Checker *c, const char *name) {
     if (!name) return NULL;
-    for (size_t i = 0; i < c->func_count; i = i + 1) {
+    for (size_t i = 0; i < c->funcs.len; i = i + 1) {
         if (strcmp(c->funcs[i].name, name) == 0) {
             if (c->track_uses) c->funcs[i].is_used = true;
             return &c->funcs[i];
@@ -561,11 +571,13 @@ static int add_var_slot(Checker *c, FlowState *fs, const char *name, TypeRef *ty
     VarSlot vs = { .name = arena_strdup(c->arena, name), .type = type, .tsym = type ? find_type(c, type->base_name) : NULL,
                    .is_linear = is_linear, .is_borrowed = false,
                    .declared_mask = decl_mask, .scope_depth = c->scope_depth, .decl_line = line };
-    int idx = (int)c->var_count;
-    c->vars = (VarSlot *)arena_da_grow(c->scratch, c->vars, c->var_count, &c->var_cap, sizeof(VarSlot));
-    c->vars[c->var_count] = vs;
-    c->var_count = c->var_count + 1;
-    flow_grow(c, fs, c->var_count);
+    int idx = (int)c->vars.len;
+    {
+        linear Allocator al = Allocator { .ctx = (void *)c->scratch, .grow = checker_arena_grow_cb, .free = NULL };
+        defer drop_checker_alloc(al);
+        list_push(al, &c->vars, vs);
+    }
+    flow_grow(c, fs, c->vars.len);
     fs->slots[idx].status = init_status;
     fs->slots[idx].state_mask = init_mask;
     fs->slots[idx].field_live_mask = (init_status == VSTATE_LIVE) ? struct_linear_fields_mask(c, vs.tsym) : 0;
@@ -584,7 +596,7 @@ choice {
     Missing {};
 }
 find_var_slot(Checker *c, const char *name) {
-    for (int i = (int)c->var_count - 1; i >= 0; i = i - 1) {
+    for (int i = (int)c->vars.len - 1; i >= 0; i = i - 1) {
         if (c->vars[i].scope_depth >= 0 && strcmp(c->vars[i].name, name) == 0) {
             return Found { .slot = i };
         }
@@ -595,7 +607,7 @@ find_var_slot(Checker *c, const char *name) {
 static void check_stmt(Checker *c, Stmt *s, FlowState *fs);
 
 static void check_scope_leaks(Checker *c, const FlowState *fs, int min_depth, int line, const char *reason) {
-    for (size_t i = 0; i < c->var_count && i < fs->count; i = i + 1) {
+    for (size_t i = 0; i < c->vars.len && i < fs->count; i = i + 1) {
         VarSlot *v = &c->vars[i];
         if (v->scope_depth < min_depth || !v->is_linear || v->is_borrowed) continue;
         if (fs->slots[i].status == VSTATE_LIVE) {
@@ -652,7 +664,7 @@ static void pop_scope(Checker *c, FlowState *fs, int line, const char *reason) {
             fs->defer_active_mask &= ~(((uint64_t)1) << c->defers.len);
         }
     }
-    for (size_t i = 0; i < c->var_count; i = i + 1) {
+    for (size_t i = 0; i < c->vars.len; i = i + 1) {
         if (c->vars[i].scope_depth == c->scope_depth) {
             c->vars[i].scope_depth = -1;
         }
@@ -1056,7 +1068,7 @@ static void expr_add_field_borrow_owner(Checker *c, ExprVal *ev, int fidx, int o
         ev->is_borrow_alias = true;
         ev->borrow_owner_slot = -1;
     }
-    if (!ev->borrow_var_name && (size_t)owner_slot < c->var_count) {
+    if (!ev->borrow_var_name && (size_t)owner_slot < c->vars.len) {
         ev->borrow_var_name = c->vars[owner_slot].name;
     }
     FieldBorrowList next = { .count = 0 };
@@ -1073,7 +1085,7 @@ static void expr_add_borrow_owner(Checker *c, ExprVal *ev, int owner_slot, int l
     if (!ev->is_borrow_alias || (ev->borrow_owner_slot < 0 && ev->field_borrow_id == 0)) {
         ev->is_borrow_alias = true;
         ev->borrow_owner_slot = owner_slot;
-        if (!ev->borrow_var_name && (size_t)owner_slot < c->var_count) {
+        if (!ev->borrow_var_name && (size_t)owner_slot < c->vars.len) {
             ev->borrow_var_name = c->vars[owner_slot].name;
         }
     } else {
@@ -1179,7 +1191,7 @@ static void expr_copy_borrow_owners_from_expr(Checker *c, ExprVal *dst, const Ex
 }
 
 static void check_borrow_alias_liveness(Checker *c, int slot_idx, const FlowState *fs, int line) {
-    if (slot_idx < 0 || (size_t)slot_idx >= c->var_count || (size_t)slot_idx >= fs->count) return;
+    if (slot_idx < 0 || (size_t)slot_idx >= c->vars.len || (size_t)slot_idx >= fs->count) return;
     VarSlot *v = &c->vars[slot_idx];
     c->check_seq = c->check_seq + 1;
     v->last_borrow_use_seq = c->check_seq;
@@ -1416,7 +1428,7 @@ static void consume_val(Checker *c, const ExprVal *val, FlowState *fs,
             }
             st->clone_pending_line = 0;
         }
-        for (size_t j = 0; j < c->var_count && j < fs->count; j = j + 1) {
+        for (size_t j = 0; j < c->vars.len && j < fs->count; j = j + 1) {
             if ((int)j == val->var_idx) continue;
             if (c->vars[j].scope_depth < 0 || !c->vars[j].is_linear) continue;
             if (fs->slots[j].status == VSTATE_LIVE &&
@@ -1562,7 +1574,7 @@ static SliceProv compute_subslice_prov(Checker *c, SliceProv base, const Expr *s
 }
 
 static const char *slice_root_name(Checker *c, int root_id) {
-    if (root_id > 0 && (size_t)(root_id - 1) < c->var_count) {
+    if (root_id > 0 && (size_t)(root_id - 1) < c->vars.len) {
         return c->vars[root_id - 1].name;
     }
     if (root_id < 0 && (size_t)((-root_id) - 1) < c->globals.len) {
@@ -1702,11 +1714,9 @@ static TypeSym *ensure_list_move_result_type(Checker *c, const TypeRef *list_ty)
         list_push(al, &cd->variants, vd);
     }
 
-    c->types = (TypeSym *)arena_da_grow(c->scratch, c->types, c->type_count, &c->type_cap, sizeof(TypeSym));
     TypeSym ts = { .name = cd->name, .kind = TSYM_CHOICE, .is_linear = true, .decl = cd };
-    c->types[c->type_count] = ts;
-    c->type_count = c->type_count + 1;
-    return &c->types[c->type_count - 1];
+    checker_push_type(c, ts);
+    return &c->types[c->types.len - 1];
 }
 
 static TypeSym *ensure_list_result_type(Checker *c, const TypeRef *list_ty) {
@@ -1752,11 +1762,9 @@ static TypeSym *ensure_list_result_type(Checker *c, const TypeRef *list_ty) {
         list_push(al, &cd->variants, vd);
     }
 
-    c->types = (TypeSym *)arena_da_grow(c->scratch, c->types, c->type_count, &c->type_cap, sizeof(TypeSym));
     TypeSym ts = { .name = cd->name, .kind = TSYM_CHOICE, .is_linear = list_ty->is_linear_list, .decl = cd };
-    c->types[c->type_count] = ts;
-    c->type_count = c->type_count + 1;
-    return &c->types[c->type_count - 1];
+    checker_push_type(c, ts);
+    return &c->types[c->types.len - 1];
 }
 
 static TypeSym *ensure_list_pop_result_type(Checker *c, const TypeRef *list_ty) {
@@ -1801,11 +1809,9 @@ static TypeSym *ensure_list_pop_result_type(Checker *c, const TypeRef *list_ty) 
         list_push(al, &cd->variants, vd);
     }
 
-    c->types = (TypeSym *)arena_da_grow(c->scratch, c->types, c->type_count, &c->type_cap, sizeof(TypeSym));
     TypeSym ts = { .name = cd->name, .kind = TSYM_CHOICE, .is_linear = true, .decl = cd };
-    c->types[c->type_count] = ts;
-    c->type_count = c->type_count + 1;
-    return &c->types[c->type_count - 1];
+    checker_push_type(c, ts);
+    return &c->types[c->types.len - 1];
 }
 
 static TypeSym *ensure_list_release_result_type(Checker *c, const TypeRef *list_ty) {
@@ -1840,11 +1846,9 @@ static TypeSym *ensure_list_release_result_type(Checker *c, const TypeRef *list_
     list_push(al, &v1.fields, f0);
     list_push(al, &cd->variants, v1);
 
-    c->types = (TypeSym *)arena_da_grow(c->scratch, c->types, c->type_count, &c->type_cap, sizeof(TypeSym));
     TypeSym ts = { .name = cd->name, .kind = TSYM_CHOICE, .is_linear = true, .decl = cd };
-    c->types[c->type_count] = ts;
-    c->type_count = c->type_count + 1;
-    return &c->types[c->type_count - 1];
+    checker_push_type(c, ts);
+    return &c->types[c->types.len - 1];
 }
 
 static void check_allocator_arg(Checker *c, const ExprVal *av, int line, const char *what) {
@@ -1966,7 +1970,7 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
             if (op == TOK_AND || op == TOK_OR) {
                 FlowState rhs_state = flow_clone(c, fs);
                 rv = check_expr(c, rhs, &rhs_state);
-                verify_states_match(c, fs, &rhs_state, c->var_count, e->line,
+                verify_states_match(c, fs, &rhs_state, c->vars.len, e->line,
                                     op == TOK_AND ? "short-circuit '&&'" : "short-circuit '||'");
                 if (lv.is_cloned || rv.is_cloned) {
                     fprintf(stderr, "%s:%d: error: cloned value can only initialize a field of a linear struct or choice\n",
@@ -2005,7 +2009,7 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
             FlowState s2 = flow_clone(c, fs);
             ExprVal v1 = check_expr(c, then_e, &s1);
             ExprVal v2 = check_expr(c, else_e, &s2);
-            verify_states_match(c, &s1, &s2, c->var_count, e->line, "ternary expression");
+            verify_states_match(c, &s1, &s2, c->vars.len, e->line, "ternary expression");
             *fs = s1;
             if (!v1.is_borrow_alias && v2.is_borrow_alias) {
                 v1.is_borrow_alias = true;
@@ -2141,7 +2145,7 @@ static ExprVal check_expr(Checker *c, Expr *e, FlowState *fs) {
                 }
             } else {
                 if (rv.is_borrow_alias) {
-                    const char *oname = (rv.borrow_owner_slot >= 0 && (size_t)rv.borrow_owner_slot < c->var_count)
+                    const char *oname = (rv.borrow_owner_slot >= 0 && (size_t)rv.borrow_owner_slot < c->vars.len)
                                         ? c->vars[rv.borrow_owner_slot].name
                                         : (rv.borrow_var_name ? rv.borrow_var_name : "?");
                     if (lhs_idx < 0 || expr_ident_name(rhs) != NULL) {
@@ -3474,7 +3478,7 @@ static void check_choice_switch(Checker *c, Stmt *s, ExprVal *sv, FlowState *fs)
     bool *covered = (bool *)arena_alloc(c->scratch, (vcount ? vcount : 1) * sizeof(bool));
     bool has_default = false;
 
-    size_t outer_var_count = c->var_count;
+    size_t outer_var_count = c->vars.len;
     FlowState base_state = flow_clone(c, fs);
 
     FlowState *exit_states = NULL;
@@ -3485,9 +3489,7 @@ static void check_choice_switch(Checker *c, Stmt *s, ExprVal *sv, FlowState *fs)
         FlowState cstate = flow_clone(c, &base_state);
 
         ControlCtx ctx = { .loop_scope_depth = c->scope_depth + 1, .is_switch = true };
-        c->ctx_stack = (ControlCtx *)arena_da_grow(c->scratch, c->ctx_stack, c->ctx_count, &c->ctx_cap, sizeof(ControlCtx));
-        c->ctx_stack[c->ctx_count] = ctx;
-        c->ctx_count = c->ctx_count + 1;
+        checker_push_ctx(c, ctx);
         c->scope_depth = c->scope_depth + 1;
 
         if (sc->is_default) {
@@ -3558,9 +3560,9 @@ static void check_choice_switch(Checker *c, Stmt *s, ExprVal *sv, FlowState *fs)
         for (size_t j = 0; j < sc->stmts.len; j = j + 1) check_stmt(c, sc->stmts[j], &cstate);
 
         pop_scope(c, &cstate, sc->line, "end of switch case");
-        c->ctx_count = c->ctx_count - 1;
-        ControlCtx popped = c->ctx_stack[c->ctx_count];
-        for (size_t b = 0; b < popped.break_count; b = b + 1) {
+        ControlCtx popped = c->ctx_stack[c->ctx_stack.len - 1];
+        c->ctx_stack.len = c->ctx_stack.len - 1;
+        for (size_t b = 0; b < popped.break_states.len; b = b + 1) {
             exit_states = (FlowState *)arena_da_grow(c->scratch, exit_states, exit_count, &exit_cap, sizeof(FlowState));
             exit_states[exit_count] = popped.break_states[b];
             exit_count = exit_count + 1;
@@ -3595,13 +3597,13 @@ static void check_choice_switch(Checker *c, Stmt *s, ExprVal *sv, FlowState *fs)
     if (exit_count == 0) {
         FlowState empty_fs = { .slots = NULL, .count = 0, .defer_active_mask = 0, .terminated = true };
         *fs = empty_fs;
-        flow_grow(c, fs, c->var_count);
+        flow_grow(c, fs, c->vars.len);
     } else {
         for (size_t i = 1; i < exit_count; i = i + 1) {
             verify_states_match(c, &exit_states[0], &exit_states[i], outer_var_count, s->line, "switch merge");
         }
         *fs = exit_states[0];
-        flow_grow(c, fs, c->var_count);
+        flow_grow(c, fs, c->vars.len);
     }
 }
 
@@ -3744,7 +3746,7 @@ static void check_state_switch(Checker *c, Stmt *s, ExprVal *sv, FlowState *fs) 
     s->is_state_switch = true;
     s->resolved_state_tsym = arena_strdup(c->arena, ts->name);
 
-    size_t outer_var_count = c->var_count;
+    size_t outer_var_count = c->vars.len;
     FlowState base_state = flow_clone(c, fs);
     FlowState *exit_states = NULL;
     size_t exit_count = 0, exit_cap = 0;
@@ -3825,15 +3827,13 @@ static void check_state_switch(Checker *c, Stmt *s, ExprVal *sv, FlowState *fs) 
             }
         }
 
-        c->ctx_stack = (ControlCtx *)arena_da_grow(c->scratch, c->ctx_stack, c->ctx_count, &c->ctx_cap, sizeof(ControlCtx));
-        c->ctx_stack[c->ctx_count] = ctx;
-        c->ctx_count = c->ctx_count + 1;
+        checker_push_ctx(c, ctx);
 
         for (size_t j = 0; j < sc->stmts.len; j = j + 1) {
             check_stmt(c, sc->stmts[j], &cstate);
         }
 
-        ControlCtx *top_ctx = &c->ctx_stack[c->ctx_count - 1];
+        ControlCtx *top_ctx = &c->ctx_stack[c->ctx_stack.len - 1];
         if (!cstate.terminated && top_ctx->state_bind_slot >= 0) {
             if (try_auto_rebind_state_switch(c, top_ctx, &cstate, NULL)) {
                 sc->state_auto_rebind_end = true;
@@ -3842,9 +3842,9 @@ static void check_state_switch(Checker *c, Stmt *s, ExprVal *sv, FlowState *fs) 
 
         pop_scope(c, &cstate, sc->line, "end of state switch case");
 
-        c->ctx_count = c->ctx_count - 1;
-        ControlCtx popped = c->ctx_stack[c->ctx_count];
-        for (size_t b = 0; b < popped.break_count; b = b + 1) {
+        ControlCtx popped = c->ctx_stack[c->ctx_stack.len - 1];
+        c->ctx_stack.len = c->ctx_stack.len - 1;
+        for (size_t b = 0; b < popped.break_states.len; b = b + 1) {
             exit_states = (FlowState *)arena_da_grow(c->scratch, exit_states, exit_count, &exit_cap, sizeof(FlowState));
             exit_states[exit_count] = popped.break_states[b];
             exit_count = exit_count + 1;
@@ -3866,14 +3866,14 @@ static void check_state_switch(Checker *c, Stmt *s, ExprVal *sv, FlowState *fs) 
 
     *fs = (FlowState){ .slots = NULL };
     if (exit_count == 0) {
-        flow_grow(c, fs, c->var_count);
+        flow_grow(c, fs, c->vars.len);
         fs->terminated = true;
     } else {
         for (size_t i = 1; i < exit_count; i = i + 1) {
             verify_states_match(c, &exit_states[0], &exit_states[i], outer_var_count, s->line, "switch merge");
         }
         *fs = exit_states[0];
-        flow_grow(c, fs, c->var_count);
+        flow_grow(c, fs, c->vars.len);
     }
 }
 
@@ -3964,7 +3964,7 @@ static void check_choice_bind(Checker *c, Stmt *s, FlowState *fs) {
             case Invalid:      break;
         }
     } else if (sv.is_borrow_alias) {
-        const char *oname = (sv.borrow_owner_slot >= 0 && (size_t)sv.borrow_owner_slot < c->var_count)
+        const char *oname = (sv.borrow_owner_slot >= 0 && (size_t)sv.borrow_owner_slot < c->vars.len)
                             ? c->vars[sv.borrow_owner_slot].name
                             : (sv.borrow_var_name ? sv.borrow_var_name : "?");
         fprintf(stderr, "%s:%d: error: borrowed choice from '%s' must be bound with 'borrow(%s)'\n",
@@ -4214,7 +4214,7 @@ static void check_choice_bind(Checker *c, Stmt *s, FlowState *fs) {
             }
         }
     }
-    flow_grow(c, fs, c->var_count);
+    flow_grow(c, fs, c->vars.len);
 }
 
 static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
@@ -4332,7 +4332,7 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
                         fprintf(stderr, "%s:%d: error: cannot copy borrowed variable '%s' into '%s' (borrowed aliases cannot escape)\n",
                                 c->filename, s->line, oname, s->name);
                     } else {
-                        const char *owner_nm = (iv.borrow_owner_slot >= 0 && (size_t)iv.borrow_owner_slot < c->var_count)
+                        const char *owner_nm = (iv.borrow_owner_slot >= 0 && (size_t)iv.borrow_owner_slot < c->vars.len)
                                                ? c->vars[iv.borrow_owner_slot].name
                                                : oname;
                         fprintf(stderr, "%s:%d: error: borrowed value from '%s' must be bound with 'borrow(%s)'\n",
@@ -4502,7 +4502,7 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
 
         case STMT_IF: {
             check_expr(c, s->expr1, fs);
-            size_t outer_vars = c->var_count;
+            size_t outer_vars = c->vars.len;
             FlowState s_then = flow_clone(c, fs);
             FlowState s_else = flow_clone(c, fs);
             check_stmt(c, s->stmt1, &s_then);
@@ -4518,83 +4518,79 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
                 *fs = s_then;
                 fs->terminated = true;
             }
-            flow_grow(c, fs, c->var_count);
+            flow_grow(c, fs, c->vars.len);
             return;
         }
 
         case STMT_WHILE: {
             uint64_t loop_seq = c->check_seq;
             check_expr(c, s->expr1, fs);
-            size_t outer_vars = c->var_count;
+            size_t outer_vars = c->vars.len;
             widen_union_slots_for_loop(c, fs, outer_vars);
             FlowState entry_state = flow_clone(c, fs);
 
             ControlCtx ctx = { .loop_scope_depth = c->scope_depth + 1, .is_switch = false };
-            c->ctx_stack = (ControlCtx *)arena_da_grow(c->scratch, c->ctx_stack, c->ctx_count, &c->ctx_cap, sizeof(ControlCtx));
-            c->ctx_stack[c->ctx_count] = ctx;
-            c->ctx_count = c->ctx_count + 1;
+            checker_push_ctx(c, ctx);
 
             FlowState body_state = flow_clone(c, &entry_state);
             check_stmt(c, s->stmt1, &body_state);
 
-            c->ctx_count = c->ctx_count - 1;
-            ControlCtx popped = c->ctx_stack[c->ctx_count];
+            ControlCtx popped = c->ctx_stack[c->ctx_stack.len - 1];
+            c->ctx_stack.len = c->ctx_stack.len - 1;
 
             if (!body_state.terminated) {
                 check_loop_rebind_borrows(c, &entry_state, &body_state, outer_vars, loop_seq);
                 verify_states_match(c, &entry_state, &body_state, outer_vars, s->line, "while loop back-edge");
             }
-            for (size_t i = 0; i < popped.cont_count; i = i + 1) {
+            for (size_t i = 0; i < popped.cont_states.len; i = i + 1) {
                 check_loop_rebind_borrows(c, &entry_state, &popped.cont_states[i], outer_vars, loop_seq);
                 verify_states_match(c, &entry_state, &popped.cont_states[i], outer_vars, s->line, "continue back-edge");
             }
-            for (size_t i = 0; i < popped.break_count; i = i + 1) {
+            for (size_t i = 0; i < popped.break_states.len; i = i + 1) {
                 verify_states_match(c, &entry_state, &popped.break_states[i], outer_vars, s->line, "while break merge");
             }
             *fs = entry_state;
             const char *wlit = expr_int_lit(s->expr1);
-            if (wlit && strcmp(wlit, "0") != 0 && popped.break_count == 0) {
+            if (wlit && strcmp(wlit, "0") != 0 && popped.break_states.len == 0) {
                 fs->terminated = true;
             }
-            flow_grow(c, fs, c->var_count);
+            flow_grow(c, fs, c->vars.len);
             return;
         }
 
         case STMT_DO_WHILE: {
             uint64_t loop_seq = c->check_seq;
-            size_t outer_vars = c->var_count;
+            size_t outer_vars = c->vars.len;
             widen_union_slots_for_loop(c, fs, outer_vars);
             FlowState entry_state = flow_clone(c, fs);
 
             ControlCtx ctx = { .loop_scope_depth = c->scope_depth + 1, .is_switch = false };
-            c->ctx_stack = (ControlCtx *)arena_da_grow(c->scratch, c->ctx_stack, c->ctx_count, &c->ctx_cap, sizeof(ControlCtx));
-            c->ctx_stack[c->ctx_count] = ctx;
-            c->ctx_count = c->ctx_count + 1;
+            checker_push_ctx(c, ctx);
 
             FlowState body_state = flow_clone(c, &entry_state);
             check_stmt(c, s->stmt1, &body_state);
             if (!body_state.terminated && s->expr1) check_expr(c, s->expr1, &body_state);
 
-            c->ctx_count = c->ctx_count - 1;
-            ControlCtx popped = c->ctx_stack[c->ctx_count];
+            ControlCtx popped = c->ctx_stack[c->ctx_stack.len - 1];
+            c->ctx_stack.len = c->ctx_stack.len - 1;
 
             if (!body_state.terminated) {
                 check_loop_rebind_borrows(c, &entry_state, &body_state, outer_vars, loop_seq);
                 verify_states_match(c, &entry_state, &body_state, outer_vars, s->line, "do-while back-edge");
             }
-            for (size_t i = 0; i < popped.cont_count; i = i + 1) {
+            for (size_t i = 0; i < popped.cont_states.len; i = i + 1) {
                 check_loop_rebind_borrows(c, &entry_state, &popped.cont_states[i], outer_vars, loop_seq);
                 verify_states_match(c, &entry_state, &popped.cont_states[i], outer_vars, s->line, "do-while continue back-edge");
             }
-            for (size_t i = 0; i < popped.break_count; i = i + 1) {
+            for (size_t i = 0; i < popped.break_states.len; i = i + 1) {
                 verify_states_match(c, &entry_state, &popped.break_states[i], outer_vars, s->line, "do-while break merge");
             }
             *fs = entry_state;
             const char *wlit = expr_int_lit(s->expr1);
-            if (wlit && strcmp(wlit, "0") != 0 && popped.break_count == 0) {
+            if (wlit && strcmp(wlit, "0") != 0 && popped.break_states.len == 0) {
                 fs->terminated = true;
             }
-            flow_grow(c, fs, c->var_count);
+            flow_grow(c, fs, c->vars.len);
             return;
         }
 
@@ -4603,36 +4599,34 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
             if (s->stmt1) check_stmt(c, s->stmt1, fs);
             uint64_t loop_seq = c->check_seq;
             if (s->expr1) check_expr(c, s->expr1, fs);
-            size_t outer_vars = c->var_count;
+            size_t outer_vars = c->vars.len;
             widen_union_slots_for_loop(c, fs, outer_vars);
             FlowState entry_state = flow_clone(c, fs);
 
             ControlCtx ctx = { .loop_scope_depth = c->scope_depth + 1, .is_switch = false };
-            c->ctx_stack = (ControlCtx *)arena_da_grow(c->scratch, c->ctx_stack, c->ctx_count, &c->ctx_cap, sizeof(ControlCtx));
-            c->ctx_stack[c->ctx_count] = ctx;
-            c->ctx_count = c->ctx_count + 1;
+            checker_push_ctx(c, ctx);
 
             FlowState body_state = flow_clone(c, &entry_state);
             check_stmt(c, s->stmt2, &body_state);
             if (!body_state.terminated && s->expr2) check_expr(c, s->expr2, &body_state);
 
-            c->ctx_count = c->ctx_count - 1;
-            ControlCtx popped = c->ctx_stack[c->ctx_count];
+            ControlCtx popped = c->ctx_stack[c->ctx_stack.len - 1];
+            c->ctx_stack.len = c->ctx_stack.len - 1;
 
             if (!body_state.terminated) {
                 check_loop_rebind_borrows(c, &entry_state, &body_state, outer_vars, loop_seq);
                 verify_states_match(c, &entry_state, &body_state, outer_vars, s->line, "for loop back-edge");
             }
-            for (size_t i = 0; i < popped.cont_count; i = i + 1) {
+            for (size_t i = 0; i < popped.cont_states.len; i = i + 1) {
                 check_loop_rebind_borrows(c, &entry_state, &popped.cont_states[i], outer_vars, loop_seq);
                 verify_states_match(c, &entry_state, &popped.cont_states[i], outer_vars, s->line, "continue back-edge");
             }
-            for (size_t i = 0; i < popped.break_count; i = i + 1) {
+            for (size_t i = 0; i < popped.break_states.len; i = i + 1) {
                 verify_states_match(c, &entry_state, &popped.break_states[i], outer_vars, s->line, "for break merge");
             }
             *fs = entry_state;
-            if (!s->expr1 && popped.break_count == 0) fs->terminated = true;
-            flow_grow(c, fs, c->var_count);
+            if (!s->expr1 && popped.break_states.len == 0) fs->terminated = true;
+            flow_grow(c, fs, c->vars.len);
             pop_scope(c, fs, s->line, "end of for loop");
             return;
         }
@@ -4659,7 +4653,7 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
                     err_done(c, s->cases[ci].line);
                 }
             }
-            size_t outer_vars = c->var_count;
+            size_t outer_vars = c->vars.len;
             FlowState base = flow_clone(c, fs);
             FlowState *exits = NULL;
             size_t exit_count = 0, exit_cap = 0;
@@ -4669,15 +4663,13 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
                 if (sc->is_default) has_default = true;
                 FlowState cs = flow_clone(c, &base);
                 ControlCtx ctx = { .loop_scope_depth = c->scope_depth + 1, .is_switch = true };
-                c->ctx_stack = (ControlCtx *)arena_da_grow(c->scratch, c->ctx_stack, c->ctx_count, &c->ctx_cap, sizeof(ControlCtx));
-                c->ctx_stack[c->ctx_count] = ctx;
-                c->ctx_count = c->ctx_count + 1;
+                checker_push_ctx(c, ctx);
                 c->scope_depth = c->scope_depth + 1;
                 for (size_t j = 0; j < sc->stmts.len; j = j + 1) check_stmt(c, sc->stmts[j], &cs);
                 pop_scope(c, &cs, sc->line, "end of switch case");
-                c->ctx_count = c->ctx_count - 1;
-                ControlCtx popped = c->ctx_stack[c->ctx_count];
-                for (size_t b = 0; b < popped.break_count; b = b + 1) {
+                ControlCtx popped = c->ctx_stack[c->ctx_stack.len - 1];
+                c->ctx_stack.len = c->ctx_stack.len - 1;
+                for (size_t b = 0; b < popped.break_states.len; b = b + 1) {
                     exits = (FlowState *)arena_da_grow(c->scratch, exits, exit_count, &exit_cap, sizeof(FlowState));
                     exits[exit_count] = popped.break_states[b];
                     exit_count = exit_count + 1;
@@ -4696,13 +4688,13 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
             if (exit_count == 0) {
                 FlowState empty_fs = { .slots = NULL, .count = 0, .defer_active_mask = 0, .terminated = true };
                 *fs = empty_fs;
-                flow_grow(c, fs, c->var_count);
+                flow_grow(c, fs, c->vars.len);
             } else {
                 for (size_t i = 1; i < exit_count; i = i + 1) {
                     verify_states_match(c, &exits[0], &exits[i], outer_vars, s->line, "switch merge");
                 }
                 *fs = exits[0];
-                flow_grow(c, fs, c->var_count);
+                flow_grow(c, fs, c->vars.len);
             }
             return;
         }
@@ -4803,24 +4795,22 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
         }
 
         case STMT_BREAK: {
-            if (c->ctx_count == 0) {
+            if (c->ctx_stack.len == 0) {
                 fprintf(stderr, "%s:%d: error: 'break' outside loop or switch\n", c->filename, s->line);
                 err_done(c, s->line);
                 return;
             }
-            ControlCtx *ctx = &c->ctx_stack[c->ctx_count - 1];
+            ControlCtx *ctx = &c->ctx_stack[c->ctx_stack.len - 1];
             run_defers_down_to(c, fs, ctx->loop_scope_depth);
             try_auto_rebind_state_switch(c, ctx, fs, s);
             check_scope_leaks(c, fs, ctx->loop_scope_depth, s->line, "break");
-            ctx->break_states = (FlowState *)arena_da_grow(c->scratch, ctx->break_states, ctx->break_count, &ctx->break_cap, sizeof(FlowState));
-            ctx->break_states[ctx->break_count] = flow_clone(c, fs);
-            ctx->break_count = ctx->break_count + 1;
+            checker_push_break(c, ctx, flow_clone(c, fs));
             fs->terminated = true;
             return;
         }
 
         case STMT_CONTINUE: {
-            int k = (int)c->ctx_count - 1;
+            int k = (int)c->ctx_stack.len - 1;
             while (k >= 0 && c->ctx_stack[k].is_switch) k = k - 1;
             if (k < 0) {
                 fprintf(stderr, "%s:%d: error: 'continue' outside loop\n", c->filename, s->line);
@@ -4829,13 +4819,11 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
             }
             ControlCtx *ctx = &c->ctx_stack[k];
             run_defers_down_to(c, fs, ctx->loop_scope_depth);
-            for (int ci = (int)c->ctx_count - 1; ci > k; ci = ci - 1) {
+            for (int ci = (int)c->ctx_stack.len - 1; ci > k; ci = ci - 1) {
                 try_auto_rebind_state_switch(c, &c->ctx_stack[ci], fs, s);
             }
             check_scope_leaks(c, fs, ctx->loop_scope_depth, s->line, "continue");
-            ctx->cont_states = (FlowState *)arena_da_grow(c->scratch, ctx->cont_states, ctx->cont_count, &ctx->cont_cap, sizeof(FlowState));
-            ctx->cont_states[ctx->cont_count] = flow_clone(c, fs);
-            ctx->cont_count = ctx->cont_count + 1;
+            checker_push_cont(c, ctx, flow_clone(c, fs));
             fs->terminated = true;
             return;
         }
@@ -4866,7 +4854,7 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
                 }
             }
             *fs = merged;
-            flow_grow(c, fs, c->var_count);
+            flow_grow(c, fs, c->vars.len);
 
             LabelRecord lr = { .label = arena_strdup(c->arena, s->name), .line = s->line, .entry_state = flow_clone(c, fs) };
             {
@@ -4887,9 +4875,9 @@ static void check_stmt(Checker *c, Stmt *s, FlowState *fs) {
 static void check_function(Checker *c, Decl *fd) {
     if (!fd->body) return;
     c->cur_func = fd;
-    c->var_count = 0;
+    c->vars.len = 0;
     c->scope_depth = 0;
-    c->ctx_count = 0;
+    c->ctx_stack.len = 0;
     c->gotos.len = 0;
     c->labels.len = 0;
     c->defers.len = 0;
@@ -4981,9 +4969,7 @@ static int ce_check_with_scratch(CeArena *arena, CeArena *scratch, Program *prog
                 if (find_type(&c, d->name)) break;
                 TypeSym ts = { .name = d->name, .kind = TSYM_EXTERN, .is_linear = d->is_linear,
                                .states = d->states.ptr, .state_count = d->states.len, .decl = d };
-                c.types = (TypeSym *)arena_da_grow(c.scratch, c.types, c.type_count, &c.type_cap, sizeof(TypeSym));
-                c.types[c.type_count] = ts;
-                c.type_count = c.type_count + 1;
+                checker_push_type(&c, ts);
                 break;
             }
             case DECL_STRUCT: {
@@ -5007,9 +4993,7 @@ static int ce_check_with_scratch(CeArena *arena, CeArena *scratch, Program *prog
                 }
                 TypeSym ts = { .name = d->name, .kind = TSYM_STRUCT, .is_linear = d->is_linear,
                                .is_explicit_linear = d->is_linear, .states = d->states.ptr, .state_count = d->states.len, .decl = d };
-                c.types = (TypeSym *)arena_da_grow(c.scratch, c.types, c.type_count, &c.type_cap, sizeof(TypeSym));
-                c.types[c.type_count] = ts;
-                c.type_count = c.type_count + 1;
+                checker_push_type(&c, ts);
                 break;
             }
             case DECL_CHOICE: {
@@ -5028,25 +5012,19 @@ static int ce_check_with_scratch(CeArena *arena, CeArena *scratch, Program *prog
                     break;
                 }
                 TypeSym ts = { .name = d->name, .kind = TSYM_CHOICE, .is_linear = d->is_linear, .decl = d };
-                c.types = (TypeSym *)arena_da_grow(c.scratch, c.types, c.type_count, &c.type_cap, sizeof(TypeSym));
-                c.types[c.type_count] = ts;
-                c.type_count = c.type_count + 1;
+                checker_push_type(&c, ts);
                 break;
             }
             case DECL_TYPEDEF: {
                 if (find_type(&c, d->name)) break;
                 TypeSym ts = { .name = d->name, .kind = TSYM_TYPEDEF, .decl = d };
-                c.types = (TypeSym *)arena_da_grow(c.scratch, c.types, c.type_count, &c.type_cap, sizeof(TypeSym));
-                c.types[c.type_count] = ts;
-                c.type_count = c.type_count + 1;
+                checker_push_type(&c, ts);
                 break;
             }
             case DECL_ENUM: {
                 if (d->name && !find_type(&c, d->name)) {
                     TypeSym ts = { .name = d->name, .kind = TSYM_ENUM, .decl = d };
-                    c.types = (TypeSym *)arena_da_grow(c.scratch, c.types, c.type_count, &c.type_cap, sizeof(TypeSym));
-                    c.types[c.type_count] = ts;
-                    c.type_count = c.type_count + 1;
+                    checker_push_type(&c, ts);
                 }
                 for (size_t k = 0; k < d->enum_items.len; k = k + 1) {
                     GlobalSym gs = { .name = d->enum_items[k], .type = NULL };
@@ -5091,9 +5069,11 @@ static int ce_check_with_scratch(CeArena *arena, CeArena *scratch, Program *prog
                     if (d->body) existing->decl = d;
                 } else {
                     FuncSym fs = { .name = d->name, .decl = d };
-                    c.funcs = (FuncSym *)arena_da_grow(c.scratch, c.funcs, c.func_count, &c.func_cap, sizeof(FuncSym));
-                    c.funcs[c.func_count] = fs;
-                    c.func_count = c.func_count + 1;
+                    {
+                        linear Allocator al = Allocator { .ctx = (void *)c.scratch, .grow = checker_arena_grow_cb, .free = NULL };
+                        defer drop_checker_alloc(al);
+                        list_push(al, &c.funcs, fs);
+                    }
                 }
                 break;
             }
@@ -5136,7 +5116,7 @@ static int ce_check_with_scratch(CeArena *arena, CeArena *scratch, Program *prog
     bool changed = true;
     while (changed) {
         changed = false;
-        for (size_t i = 0; i < c.type_count; i = i + 1) {
+        for (size_t i = 0; i < c.types.len; i = i + 1) {
             TypeSym *ts = &c.types[i];
             if (ts->is_linear) continue;
             if (ts->kind == TSYM_STRUCT) {
@@ -5191,10 +5171,8 @@ static int ce_check_with_scratch(CeArena *arena, CeArena *scratch, Program *prog
             f2.type->is_fn_ptr = true;
             list_push(al, &ad->fields, f2);
         }
-        c.types = (TypeSym *)arena_da_grow(c.scratch, c.types, c.type_count, &c.type_cap, sizeof(TypeSym));
         TypeSym ats = { .name = ad->name, .kind = TSYM_STRUCT, .is_linear = true, .is_explicit_linear = true, .decl = ad };
-        c.types[c.type_count] = ats;
-        c.type_count = c.type_count + 1;
+        checker_push_type(&c, ats);
     }
 
     /* Reject raw arrays and slices of linear types */
@@ -5319,7 +5297,7 @@ static int ce_check_with_scratch(CeArena *arena, CeArena *scratch, Program *prog
         }
     }
 
-    for (size_t i = 0; i < c.func_count; i = i + 1) {
+    for (size_t i = 0; i < c.funcs.len; i = i + 1) {
         FuncSym *fs = &c.funcs[i];
         if (fs->decl && !fs->decl->is_imported && fs->decl->is_extern && !fs->decl->body && !fs->is_used) {
             fprintf(stderr, "%s:%d: error: unused extern function '%s'\n",
@@ -5327,7 +5305,7 @@ static int ce_check_with_scratch(CeArena *arena, CeArena *scratch, Program *prog
             err_done(&c, fs->decl->line);
         }
     }
-    for (size_t i = 0; i < c.type_count; i = i + 1) {
+    for (size_t i = 0; i < c.types.len; i = i + 1) {
         TypeSym *ts = &c.types[i];
         if (ts->kind == TSYM_EXTERN && ts->decl && !ts->decl->is_imported && !ts->is_used) {
             fprintf(stderr, "%s:%d: error: unused extern type '%s'\n",
